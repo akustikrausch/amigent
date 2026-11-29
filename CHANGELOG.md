@@ -43,6 +43,10 @@ Versions follow [semver](https://semver.org). The number lives in
 - Apollo builds hear an AHI program with `amiga_listen` and the remote desktop's Hear
   button (AUDIO, opcode 49), only where ApolloOS or a 68080 is, and only from a
   source build: no Apollo executable is in the packages. (#50, #58, AmanitaHouse)
+- amigentd copies the task lists with interrupts off before it reads them. An
+  interrupt could move a task meanwhile, so `amiga_tasks`, `amiga_task`,
+  `amiga_loaded` and `amiga_trace` sometimes missed a running program, most on a
+  slow Amiga.
 - `AMIGENT_REQUIRE_TLS=1`: TLS with the pinned certificate or no connection.
   No plain dial, no `amigactld` fallback, no network sweep for a moved Amiga,
   no key on a plain line, and no plain hello read to explain a refused TLS

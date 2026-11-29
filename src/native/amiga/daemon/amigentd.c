@@ -4472,22 +4472,54 @@ static BOOL text_on, debug_on;
 static void measure_pack(void);
 static void hooks_again(void);
 
-/* key=name|name|... of every node on the lists, copied under Forbid: public
- * ports, or tasks ready and waiting (the caller itself is running). */
-static void t_names(struct text *t, const char *key, struct List *a, struct List *b)
+#define TASKS_MAX 1024
+
+struct tasks_now {
+    struct Task *at[TASKS_MAX];  /* the caller, then those ready, then those waiting */
+    LONG ready, count;           /* at[ready] is the first that waits */
+};
+
+/* Every task there is. Call under Forbid, which keeps them alive: that stops
+ * other tasks, but an interrupt's Signal() still moves one from TaskWait to
+ * TaskReady, under a walk of either. Interrupts are off only to copy pointers. */
+static struct tasks_now *tasks_now(void)
+{
+    struct tasks_now *now = AllocVec(sizeof(*now), MEMF_ANY);
+    struct Node *n;
+
+    if (!now)
+        return NULL;
+    Disable();
+    now->count = 0;
+    now->at[now->count++] = SysBase->ThisTask;
+    for (n = SysBase->TaskReady.lh_Head; n->ln_Succ && now->count < TASKS_MAX; n = n->ln_Succ)
+        now->at[now->count++] = (struct Task *)n;
+    now->ready = now->count;
+    for (n = SysBase->TaskWait.lh_Head; n->ln_Succ && now->count < TASKS_MAX; n = n->ln_Succ)
+        now->at[now->count++] = (struct Task *)n;
+    Enable();
+    return now;
+}
+
+/* key=name|name|... copied under Forbid: of every node on the list (public
+ * ports), or with NULL of the tasks ready and waiting (the caller is running). */
+static void t_names(struct text *t, const char *key, struct List *list)
 {
     UBYTE *buf = AllocVec(NAMES_MAX, MEMF_ANY);
-    struct List *lists[2];
+    struct tasks_now *now = NULL;
     struct Node *n;
-    LONG used = 0, i, k;
+    LONG used = 0, i = 1, k;
 
     if (!buf)
         return;
-    lists[0] = a;
-    lists[1] = b;
     Forbid();
-    for (i = 0; i < 2; i++)
-        for (n = lists[i] ? lists[i]->lh_Head : NULL; n && n->ln_Succ; n = n->ln_Succ) {
+    if (!list)
+        now = tasks_now();
+    if (list || now)
+        for (n = list ? list->lh_Head : NULL; list ? n->ln_Succ != NULL : i < now->count;
+             n = list ? n->ln_Succ : n, i++) {
+            if (now)
+                n = (struct Node *)now->at[i];
             const UBYTE *name = (const UBYTE *)n->ln_Name;
             LONG len = 40;
 
@@ -4515,6 +4547,7 @@ static void t_names(struct text *t, const char *key, struct List *a, struct List
             buf[used++] = '|';
         }
     Permit();
+    FreeVec(now);
     t_str(t, (const UBYTE *)key, FALSE);
     if (used)
         t_add(t, buf, used - 1);
@@ -4669,8 +4702,8 @@ static BOOL c_sysinfo(struct link *l)
         t_chr(&t, '\n');
     }
     t_pair(&t, "zz9000", zz.shown);  /* the last look went through a ZZ9000's encoder */
-    t_names(&t, "ports=", &SysBase->PortList, NULL);  /* for the PC to spot other agents */
-    t_names(&t, "tasks=", &SysBase->TaskReady, &SysBase->TaskWait);
+    t_names(&t, "ports=", &SysBase->PortList);  /* for the PC to spot other agents */
+    t_names(&t, "tasks=", NULL);
     return c_text(l, &t);
 }
 
@@ -7092,11 +7125,12 @@ static void t_libs(struct text *t, char kind, struct List *list)
 
 /* H  process  command  hunk  start  size: the code of programs that run, so the
  * PC can name an address (a guru's, a debugger's) as program, hunk and offset. */
-static void t_hunks(struct text *t, struct List *list)
+static void t_hunks(struct text *t, struct tasks_now *now)
 {
-    struct Node *n;
+    LONG i;
 
-    for (n = list->lh_Head; n->ln_Succ; n = n->ln_Succ) {
+    for (i = 1; i < now->count; i++) {  /* not the caller */
+        struct Node *n = (struct Node *)now->at[i];
         struct Process *pr = (struct Process *)n;
         const UBYTE *cmd = NULL;
         BPTR seg = 0;
@@ -7173,15 +7207,20 @@ static void t_residents(struct text *t)
 static BOOL c_loaded(struct link *l)
 {
     struct text t = {0};
+    struct tasks_now *now;
 
     Forbid();
+    if (!(now = tasks_now())) {
+        Permit();
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    }
     t_libs(&t, 'L', &SysBase->LibList);
     t_libs(&t, 'D', &SysBase->DeviceList);
     t_libs(&t, 'R', &SysBase->ResourceList);
-    t_hunks(&t, &SysBase->TaskReady);
-    t_hunks(&t, &SysBase->TaskWait);
+    t_hunks(&t, now);
     t_residents(&t);
     Permit();
+    FreeVec(now);
     return c_text(l, &t);
 }
 
@@ -7295,32 +7334,33 @@ static void t_task(struct text *t, struct Task *task, const char *state)
 static BOOL c_tasks(struct link *l)
 {
     struct text t = {0};
-    struct Node *n;
+    struct tasks_now *now;
+    LONG i;
 
     Forbid();
-    t_task(&t, SysBase->ThisTask, "run");
-    for (n = SysBase->TaskReady.lh_Head; n->ln_Succ; n = n->ln_Succ)
-        t_task(&t, (struct Task *)n, "ready");
-    for (n = SysBase->TaskWait.lh_Head; n->ln_Succ; n = n->ln_Succ)
-        t_task(&t, (struct Task *)n, "wait");
+    if (!(now = tasks_now())) {
+        Permit();
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    }
+    for (i = 0; i < now->count; i++)
+        t_task(&t, now->at[i], i == 0 ? "run" : i < now->ready ? "ready" : "wait");
     Permit();
+    FreeVec(now);
     return c_text(l, &t);
 }
 
 /* A task by address, only if it is one; call under Forbid. */
 static struct Task *real_task(ULONG at)
 {
-    struct Node *n;
+    struct tasks_now *now = tasks_now();
+    struct Task *task = NULL;
+    LONG i;
 
-    if ((ULONG)SysBase->ThisTask == at)
-        return SysBase->ThisTask;
-    for (n = SysBase->TaskReady.lh_Head; n->ln_Succ; n = n->ln_Succ)
-        if ((ULONG)n == at)
-            return (struct Task *)n;
-    for (n = SysBase->TaskWait.lh_Head; n->ln_Succ; n = n->ln_Succ)
-        if ((ULONG)n == at)
-            return (struct Task *)n;
-    return NULL;
+    for (i = 0; now && i < now->count && !task; i++)
+        if ((ULONG)now->at[i] == at)
+            task = now->at[i];
+    FreeVec(now);
+    return task;
 }
 
 /* arg 1: priority y (-128..127); arg 2: break signals y (1 C, 2 D, 4 E, 8 F) */
@@ -7499,38 +7539,38 @@ static LONG trace_hit(ULONG *regs, ULONG usp)
 /* The process whose code holds at, or NULL; call under Forbid. */
 static struct Task *code_owner(ULONG at)
 {
-    struct List *lists[2];
-    struct Node *n;
+    struct tasks_now *now = tasks_now();
+    struct Task *owner = NULL;
     LONG i;
 
-    lists[0] = &SysBase->TaskReady;
-    lists[1] = &SysBase->TaskWait;
-    for (i = 0; i < 2; i++)
-        for (n = lists[i]->lh_Head; n->ln_Succ; n = n->ln_Succ) {
-            struct Process *pr = (struct Process *)n;
-            BPTR seg = 0;
-            LONG hunk;
+    for (i = 1; now && i < now->count && !owner; i++) {
+        struct Process *pr = (struct Process *)now->at[i];
+        BPTR seg = 0;
+        LONG hunk;
 
-            if (n->ln_Type != NT_PROCESS)
-                continue;
-            if (pr->pr_CLI)
-                seg = ((struct CommandLineInterface *)BADDR(pr->pr_CLI))->cli_Module;
-            if (!seg && pr->pr_SegList) {
-                BPTR *array = BADDR(pr->pr_SegList);
-                if (array && TypeOfMem(array) && array[0] >= 3 && array[0] < 16)
-                    seg = array[3];
-            }
-            for (hunk = 0; seg && hunk < 64; hunk++) {
-                ULONG *p = BADDR(seg);
-
-                if (((ULONG)p & 3) || !TypeOfMem(p - 1) || p[-1] < 8 || p[-1] > 0x1000000UL)
-                    break;
-                if (at >= (ULONG)(p + 1) && at + 2 <= (ULONG)(p - 1) + p[-1])
-                    return (struct Task *)pr;
-                seg = *p;
-            }
+        if (pr->pr_Task.tc_Node.ln_Type != NT_PROCESS)
+            continue;
+        if (pr->pr_CLI)
+            seg = ((struct CommandLineInterface *)BADDR(pr->pr_CLI))->cli_Module;
+        if (!seg && pr->pr_SegList) {
+            BPTR *array = BADDR(pr->pr_SegList);
+            if (array && TypeOfMem(array) && array[0] >= 3 && array[0] < 16)
+                seg = array[3];
         }
-    return NULL;
+        for (hunk = 0; seg && hunk < 64; hunk++) {
+            ULONG *p = BADDR(seg);
+
+            if (((ULONG)p & 3) || !TypeOfMem(p - 1) || p[-1] < 8 || p[-1] > 0x1000000UL)
+                break;
+            if (at >= (ULONG)(p + 1) && at + 2 <= (ULONG)(p - 1) + p[-1]) {
+                owner = (struct Task *)pr;
+                break;
+            }
+            seg = *p;
+        }
+    }
+    FreeVec(now);
+    return owner;
 }
 
 static void trace_disarm(struct trace *tr)
