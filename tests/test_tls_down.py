@@ -80,7 +80,8 @@ def test_an_amiga_that_is_off_is_not_asked_twice(private_config, monkeypatch):
     dialled = []
 
     def silent(address, timeout=None, *args, **kwargs):
-        dialled.append(address)
+        if address[0] == "192.0.2.7":  # the patch is global: another test's thread may still dial
+            dialled.append(address)
         raise TimeoutError("timed out")
 
     monkeypatch.setattr(tls.socket, "create_connection", silent)
