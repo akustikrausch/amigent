@@ -162,7 +162,7 @@ enum {
     CMD_AUDIO   /* protocol 6, opcode 49: ARNE mix, "audio=49" in SYSINFO (Apollo builds only) */
 };
 
-const char version[] = "$VER: amigentd 1.6.0 (26.11.2026)";
+const char version[] = "$VER: amigentd 1.6.0 (29.11.2026)";
 
 static void mon_say(UBYTE kind, const char *what, const char *arg);
 static BOOL emu68_present(void);
