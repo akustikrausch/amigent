@@ -14,6 +14,8 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from amigent import setup
 from amigent.client import ExecResult
 from amigent.errors import AmigaError
@@ -180,6 +182,16 @@ def _names_ending(names, filename):
 
 
 def test_wheel_and_sdist_enforce_source_only_apollo_policy(tmp_path):
+    # pyproject.toml builds with setuptools>=77; an older one cannot build this
+    # project at all, so the packaging check has nothing to say there
+    try:
+        import setuptools.command.build  # noqa: F401  (setuptools 62.4+)
+        import setuptools
+        major = int(setuptools.__version__.split('.')[0])
+    except ImportError:
+        major = 0
+    if major < 77:
+        pytest.skip("needs setuptools>=77, as pyproject.toml's build-system says")
     out = tmp_path / "dist"
     work = tmp_path / "work"
     out.mkdir()
