@@ -157,35 +157,22 @@ the network and sets everything up from the PC.
 
 NEW IN THIS VERSION
 
-- Amigent notices a new release by itself, at most once a day, and offers
-  it in the remote desktop and to the AI agent. Once you agree, one step
-  updates both halves: the PC and every saved Amiga.
-- Several Amigas: one AI agent drives every saved Amiga by its name, and
-  the remote desktop switches between them from its Amiga menu.
-- PiStorm and other Emu68 boards: what runs on the Raspberry Pi (Emu68
-  version, temperature, under-voltage, JIT counters); JIT settings tried
-  while the Amiga runs and kept per program; boot options and the Kickstart
-  on the SD card changed with a backup; Emu68 updated from a release, with
-  a way back and a rescue from the PC.
-- The Pi's own Ethernet or Wi-Fi as a second network interface, on
-  probation, and Emu68's serial debug output recorded on the PC.
-- Graphics boards: card, driver, Warp3D and MiniGL, and the Picasso96
-  screen modes with their colour depths, switched on and off with undo.
-- PowerPC boards (CyberStorm PPC, Blizzard PPC): card, kernel and ROM,
-  PowerPC crash windows in words, WarpOS programs built with vbcc. The
-  classic PiStorm emulator under Linux, managed over SSH.
-- The FPU is told from exec's own flags, and a program that needs an FPU
-  is not started on an Amiga without one.
-- The remote desktop has a new layout: an Amiga menu, a keyboard panel with
-  tabs, a game mode that captures the mouse, a dark appearance, and an
-  About page with the connection and the daemon. New languages: Russian,
-  Greek and Turkish.
-- amigentd turns graphics card screens into tiles faster and never packs
-  on a 68000; with TLSONLY it stays closed to plain connections even when
-  TLS fails. amigent-monitor runs on a 68000 again.
-- amigent-setup --update renews the repair scripts as well and can keep a
-  second Amigent folder on another disk.
-- Thanks to reinauer, midwan and AmanitaHouse for their pull requests.
+- Amigent says which video output the picture is on. A chipset screen in
+  front moves it from a graphics card to the Amiga's own output, on a
+  PiStorm from HDMI to the RGB port.
+- A program without the OS, such as a WHDLoad game, is no longer taken for
+  a crash: a lost connection says what runs and which key quits it, and
+  restart and power ask first. It runs at priority 0.
+- An optional USB HDMI capture device shows the Amiga's own video output
+  while such a program runs, in the remote desktop and to the AI agent.
+- Encrypted only (AMIGENT_REQUIRE_TLS) and read only (AMIGENT_READ_ONLY),
+  both enforced by Amigent on the PC.
+- The AI agent pictures and watches one window, waits for a file or for
+  the Amiga to come back, reads the mouse pointer and file protection.
+- Apollo builds hear AHI programs (Hear), from a source build.
+- A job with its own output redirection works.
+- Thanks to reinauer and AmanitaHouse for their pull requests.
+
 
 
 TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
@@ -408,16 +395,15 @@ programs on the Amiga.
 
 @{b}New in this version@{ub}
 
-- Amigent notices a new release and offers to update both halves.
-- One AI agent drives several saved Amigas, each by its name.
-- PiStorm and other Emu68 boards: what runs on the Pi, JIT settings
-  while the Amiga runs, boot options and Kickstart on the SD card with a
-  backup, and Emu68 updates with a way back.
-- Graphics boards and their screen modes; PowerPC boards.
-- The FPU is told from exec's own flags.
-- The remote desktop has a new layout, a game mode, a dark appearance,
-  and Russian, Greek and Turkish.
-- amigent-monitor runs on a 68000 again.
+- It says which video output the picture is on, when a chipset screen
+  moves it from a graphics card to the Amiga's own output.
+- A program without the OS, such as a WHDLoad game, is not a crash. Its
+  quit key is named, and restart asks first.
+- A USB HDMI capture device can show the Amiga's own output meanwhile.
+- Encrypted only and read only modes on the PC.
+- One window can be pictured and watched; waiting for files and for the
+  Amiga to come back; the mouse pointer and file protection.
+- Apollo builds hear AHI programs (source build).
 
 All tools are listed in the guide on the project page.
 """),

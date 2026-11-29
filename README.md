@@ -224,6 +224,10 @@ All numbers, how they were taken and how to repeat them are in
   HDMI capture stick it shows the Amiga's own video output meanwhile. See
   [Programs without the OS](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#programs-without-the-os).
 - **After a big OS update**, `amigent-repair` puts back what the update removed.
+- **Which output is the picture on?** With a graphics card, a chipset screen in
+  front is on the Amiga's own video output; Amigent says so.
+- **Only looking?** `AMIGENT_READ_ONLY=1` gives the AI agent nothing but tools
+  that change nothing, and `AMIGENT_REQUIRE_TLS=1` allows no unencrypted line.
 - **Safe at home.** A key keeps other computers on the network out, and the
   connection can be encrypted. Don't open the Amiga to the internet.
 

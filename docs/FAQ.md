@@ -195,7 +195,19 @@ link free. Chipset screens come in their exact colours, and
 
 **A game doesn't show up in the screenshot.**
 `amigentd` reads the frontmost Intuition screen. Software that takes over the
-hardware won't be in there.
+hardware, such as a WHDLoad game, isn't in there. With a USB HDMI capture stick
+the remote desktop and `amiga_screenshot` can show the Amiga's own video output
+instead; see [Programs without the OS](GUIDE.md#programs-without-the-os).
+
+**A WHDLoad game runs and the Amiga stopped answering.**
+That is expected: the game switches the system off, and the network with it. From
+1.6.0 Amigent names the program and the key that quits it (from the WHDLoad
+icon), and `amiga_restart` and `amiga_power` ask first.
+
+**Which output is the picture on?**
+With a graphics card, the Amiga's own video output may show another picture: a
+chipset screen in front. From 1.6.0 `amiga_screenshot`, `amiga_screens` and
+`amiga_status` say so, and the remote desktop shows a note while it lasts.
 
 **The viewer window doesn't show up.**
 The AI agent gets the address as well. Open it in any browser on the same PC. Under
