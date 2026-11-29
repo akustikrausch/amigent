@@ -198,8 +198,14 @@ class KeyedFake(FakeAmiga):
 
 def _bound(port: int) -> socket.socket:
     s = socket.socket()
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind((HOST, port))
+    # Windows gives a port with SO_REUSEADDR away even while another test still listens on it
+    option = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
+    s.setsockopt(socket.SOL_SOCKET, option, 1)
+    try:
+        s.bind((HOST, port))
+    except OSError:
+        s.close()
+        raise
     return s
 
 
