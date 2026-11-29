@@ -522,7 +522,16 @@ class Run:
             assert waited.startswith("timeout"), waited
         finally:
             if ours:
-                self.s.amiga_task("amigent-monitor", signal="C")
+                for attempt in range(3):  # a 68000's task list can miss a task for a moment
+                    try:
+                        self.s.amiga_task("amigent-monitor", signal="C")
+                        break
+                    except Exception as e:  # AmigaError: no task matches
+                        if "no task matches" not in str(e):
+                            raise
+                        if attempt == 2:
+                            raise
+                        time.sleep(2)
                 gone = self.s.amiga_wait_window(title, timeout=10, gone=True)
                 assert gone.endswith("is gone"), gone
         return f"{len(text.splitlines())} lines from the monitor; {figures}"
