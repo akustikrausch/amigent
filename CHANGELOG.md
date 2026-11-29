@@ -3,7 +3,7 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
-## 1.6.0 (unreleased)
+## 1.6.0 (2026-11-29)
 
 - Amigent says which video output the picture is on. With a graphics card, a
   chipset screen in front moves the picture to the Amiga's own output (on a

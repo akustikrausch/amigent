@@ -175,7 +175,6 @@ NEW IN THIS VERSION
 - Thanks to reinauer and AmanitaHouse for their pull requests.
 
 
-
 TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
 
 Chipset screens go out as the bitplanes the Amiga keeps anyway, graphics card
