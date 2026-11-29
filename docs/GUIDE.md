@@ -230,16 +230,17 @@ starts the old one again.
 |---|---|
 | `amiga_exec`, `amiga_job`, `amiga_start` | run commands, long jobs and programs |
 | `amiga_jobs`, `amiga_job_output` | the background jobs with number and return code; what a job printed so far |
-| `amiga_list`, `amiga_read_text`, `amiga_write_text` | read directories and files |
+| `amiga_list`, `amiga_read_text`, `amiga_write_text` | read directories and files; `amiga_list(protection=True)` with the protection flags |
 | `amiga_put`, `amiga_get` | copy files and directory trees in both directions |
 | `amiga_mkdir`, `amiga_move`, `amiga_delete` | manage files |
 | `amiga_screen_text` | the text on the screen, window by window, with positions; far cheaper than a picture |
 | `amiga_click_text` | click on visible text, such as a button label |
-| `amiga_screenshot` | look at the screen or a part of it, 256 colours; or only what changed |
+| `amiga_screenshot` | look at the screen, a part of it or one window (`window=`), 256 colours or JPEG; or only what changed |
 | `amiga_screenshot_color` | a region in full colour, for small text and exact colours |
-| `amiga_wait_change` | wait until something on the screen changes, without sending pictures |
+| `amiga_wait_change` | wait until something on the screen, or in a window, changes, matches a checksum or has been still for a while, without sending pictures |
 | `amiga_wait_window`, `amiga_wait_text` | wait on the Amiga until a window or a text appears or goes |
 | `amiga_wait_task` | wait until a task or program runs, or until it has ended |
+| `amiga_wait_file`, `amiga_wait_up` | wait until a file is there, gone or complete (CRC-32), or until the Amiga answers again |
 | `amiga_do` | several clicks, keys, waits and commands in one call, then one look |
 | `amiga_pause_screen` | stop all screen reading for a while, so a test or benchmark has the CPU |
 | `amiga_screens`, `amiga_screen_front` | list all screens and which one the chipset output shows, bring one to the front; `amiga_screenshot(screen=...)` pictures one behind without moving it |
@@ -272,7 +273,7 @@ starts the old one again.
 | `amiga_hrtmon` | load HRTmon (Aminet dev/debug/HRTmon) for the user at the Amiga; entering it halts the system, so the agent never does |
 | `amiga_gurus` | guru codes in words, the last one and those MCP logged; a line-F guru against this Amiga's FPU |
 | `amiga_state` | before and after: memory, open libraries, tasks and ports, to find leaks |
-| `amiga_screen_diff` | compare the screen with a saved picture: share changed, boxes, a picture of it |
+| `amiga_screen_diff` | compare the screen, or one window, with a saved picture: share changed, boxes, a picture of it; or the region's checksum |
 | `amiga_create_project`, `amiga_build` | a new C program with a vbcc build script, compiled on the Amiga; `fpu="auto"` builds FPU code for the FPU this Amiga has, `target="warpos"` a PowerPC program for WarpOS |
 | `amiga_pointer` | read the Intuition pointer in pixels on the front screen |
 | `amiga_everywhere` | one command on every Amiga Amigent knows, the results compared |
@@ -943,7 +944,7 @@ or the close gadget ends it, C clears the log.
   opens no screen connection (that one carries mouse and keys), and
   `amigent-monitor` gets no line per tool. `amiga_tasks` leaves out the
   PowerPC section (it runs WarpOS's `stat`), and the server does not look for
-  a new Amigent release. Its instructions to the AI name only those six tools.
+  a new Amigent release. Its instructions to the AI name only those seven tools.
   `amiga_list` lists one directory at a time there, never recursively. With
   mcp 1.7 or later these tools carry the MCP hint `readOnlyHint`; hints are
   for the AI app, the server does the enforcing. These tools do show the

@@ -30,20 +30,33 @@ Versions follow [semver](https://semver.org). The number lives in
 - Capture device: ⋯ → *Capture picture in a corner* shows it small next to the
   live picture, for setups where both outputs carry something. Chipset screens
   say that sprites and copper colour changes are missing from amigentd's picture. (#1, #3)
+- `amiga_screenshot`, `amiga_wait_change` and `amiga_screen_diff` take `window=` for one
+  window, with coordinates counted from its corner; `amiga_screenshot` also makes JPEG
+  (`jpeg_quality`), `amiga_wait_change` also waits for a checksum or for stillness, and
+  `amiga_screen_diff(action="checksum")` gives one. On the front screen they go through
+  the tile cache. (#56, reinauer)
+- `amiga_wait_file` waits until a file is there, gone or complete (CRC-32), and
+  `amiga_wait_up` until the Amiga answers again. (#57, reinauer)
+- `amiga_pointer` says where the mouse pointer is, read-only too, and
+  `amiga_list(protection=True)` shows each entry's protection flags. amigentd 1.6.0
+  adds the pointer to SYSINFO. (#53, reinauer)
+- Apollo builds hear an AHI program with `amiga_listen` and the remote desktop's Hear
+  button (AUDIO, opcode 49), only where ApolloOS or a 68080 is, and only from a
+  source build: no Apollo executable is in the packages. (#50, #58, AmanitaHouse)
 - `AMIGENT_REQUIRE_TLS=1`: TLS with the pinned certificate or no connection.
   No plain dial, no `amigactld` fallback, no network sweep for a moved Amiga,
   no key on a plain line, and no plain hello read to explain a refused TLS
   port; `amiga_restart` waits on the TLS port, with time for a slow handshake,
   and `amiga_machines` and the overview check reachability there.
 - `AMIGENT_READ_ONLY=1`: `amigent-server` lists and runs only `amiga_list`,
-  `amiga_screen_text`, `amiga_tasks`, `amiga_loaded`, `amiga_notes` and
-  `amiga_installs`, on every saved Amiga, refuses every other name, and will
+  `amiga_pointer`, `amiga_screen_text`, `amiga_tasks`, `amiga_loaded`, `amiga_notes`
+  and `amiga_installs`, on every saved Amiga, refuses every other name, and will
   not start with anything else registered. Its channel sends only the commands
   those tools need; `amiga_tasks` leaves out the PowerPC section, which runs
   commands. There is no update check either, and the server's instructions to
-  the AI name only those six tools.
+  the AI name only those seven tools.
   `amiga_list` lists one directory at a time there. With mcp 1.7 or later
-  these six tools carry the MCP hint `readOnlyHint`; the default server gives
+  these seven tools carry the MCP hint `readOnlyHint`; the default server gives
   no hints, as before.
 - `amiga_job` puts its output redirection right after the command word, where
   AmigaDOS takes it. At the end of the line it reached the program as one more

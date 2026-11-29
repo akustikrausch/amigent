@@ -15,7 +15,7 @@ class Screen:
         self.front = True
 
     def screens(self):
-        return [{"title": "Workbench", "front": self.front, "handle": 8, "display": True,
+        return [{"title": "Workbench", "front": self.front, "handle": 8, "display": True, "rtg": False,
                  "width": 320, "height": 256}]
 
     def ui_tree(self, handle):
@@ -24,6 +24,10 @@ class Screen:
     def capture_screen(self, target, box):
         self.boxes.append(box)
         return Image.new("RGB", box[2:], (50, 65, 80))
+
+    def capture(self, x, y, w, h):  # the front screen: through the tile cache
+        self.boxes.append(("cache", x, y, w, h))
+        return Image.new("RGB", (w, h), (50 + len(self.boxes), 65, 80))
 
 
 @pytest.fixture
@@ -45,13 +49,36 @@ def test_named_window_uses_visible_bounds(device):
     assert "(6,7)" in note and image.data.startswith(b"\xff\xd8")
 
 
-def test_ambiguous_window_or_wrong_screen_refuses(device):
-    device.windows.append(dict(device.windows[0], id="0002"))
-    with pytest.raises(AmigaError, match="2 windows match"):
-        server.amiga_screen_diff("checksum", window="Shell")
+def test_frontmost_window_of_several_and_a_wrong_screen_refuses(device):
+    device.windows.append(dict(device.windows[0], id="0002", x=40))
+    assert json.loads(server.amiga_screen_diff("checksum", window="Shell")[0])["region"] == [0, 7, 16, 10]
+    assert json.loads(server.amiga_screen_diff("checksum", window="0002")[0])["region"] == [40, 7, 20, 10]
+    with pytest.raises(AmigaError, match="no window matches"):
+        server.amiga_screen_diff("checksum", window="Clock")
+    device.boxes.clear()
     device.ui_tree = lambda handle: [{"kind": "screen", "handle": 9}]
     with pytest.raises(AmigaError, match="screen changed"):
         server.amiga_screen_diff("checksum", window="0001")
+    assert device.boxes == []
+
+
+def test_front_screen_goes_through_the_tile_cache_and_counts_as_a_look(device):
+    server.amiga_screenshot(window="Shell", jpeg_quality=85)
+    assert device.boxes == [("cache", 0, 7, 16, 10)]
+    assert server._session().last_look and server._session().last_shot[0] == (0, 7, 16, 10)
+
+
+def test_wait_for_a_window_counts_from_the_last_look(device, monkeypatch):
+    seen = []
+    monkeypatch.setattr(server.watch, "wait_change", lambda *a, **k: seen.append(a[4]) or ("changed", True))
+    server._session().last_look = 123.0
+    assert server.amiga_wait_change(window="Shell") == "changed"
+    assert seen == [123.0] and server._session().last_look != 123.0
+
+
+def test_unknown_action_captures_nothing(device):
+    with pytest.raises(AmigaError, match="save, compare or checksum"):
+        server.amiga_screen_diff("erase", window="Shell")
     assert device.boxes == []
 
 

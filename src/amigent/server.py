@@ -28,7 +28,7 @@ from .sessions import Sessions, active, bound, bind_callback, current as _sessio
 from .client import join_path
 from .errors import AmigaError
 from .amigentd import Amigentd, AmigentdError
-from .channel import Commands, Request, pc_outdated, perform
+from .channel import Commands, Request, pc_outdated, peer_is_loopback, perform
 from .power import BOOT_WAIT, RESTART_WAIT, power_cycle, set_power, wait_for_port, flush_volumes, reboot, wait_gone
 from .power import available as power_available
 from .viewer import Viewer, open_window
@@ -1327,13 +1327,13 @@ def _task_hits(tasks: list, which: str) -> list:
     return memory.match_tasks(tasks, w)
 
 
-def _wait_until(probe, timeout: float):
-    if not 0 <= timeout <= 3600:
-        raise ValueError("timeout must be between 0 and 3600 seconds")
+def _wait_until(probe, timeout: float, longest: float = 3.0):
+    """Probe until it answers something, with pauses from 0.25 s up to longest, or timeout runs out."""
+    timeout = max(0.0, min(float(timeout), 3600.0))
     deadline = time.monotonic() + timeout
     pause = 0.25
     while True:
-        remaining = max(0, deadline - time.monotonic())
+        remaining = max(0.0, deadline - time.monotonic())
         result = probe(remaining)
         if result:
             return result
@@ -1341,54 +1341,86 @@ def _wait_until(probe, timeout: float):
         if remaining <= 0:
             return ""
         time.sleep(min(pause, remaining))
-        pause = min(3, pause * 2)
+        pause = min(longest, pause * 2)
+
+
+CRC_AGAIN = 10.0  # seconds before an unchanged file's CRC is read again (a slow disk reads it for long)
+NO_FILE, IN_USE = (204, 205), 202  # ERROR_DIR_NOT_FOUND, ERROR_OBJECT_NOT_FOUND; ERROR_OBJECT_IN_USE
 
 
 @mcp.tool()
 def amiga_wait_file(path: str, gone: bool = False, crc32: str = "", timeout: float = 30) -> str:
-    """Wait for an Amiga file to appear, disappear, or match a whole-file CRC-32.
+    """Wait for an Amiga file to appear, disappear (gone=True), or match a whole-file CRC-32.
 
-    Give crc32 as eight hex digits. Unreadable files and disconnected volumes
-    report an error. timeout controls polling; an in-flight disk read can take
-    longer on a slow Amiga.
+    Give crc32 as eight hex digits to wait until a copy is complete and right.
+    A file still open for writing is not there yet, so the wait goes on; an
+    unreadable disk or a missing volume ends it with an error. timeout, up to an
+    hour, controls the polling; a checksum read already under way can take
+    longer on a slow Amiga. Needs amigentd 1.3.0.
     """
     if crc32 and (gone or not re.fullmatch(r"[a-fA-F0-9]{8}", crc32)):
         raise ValueError("crc32 requires eight hex digits and gone=False")
+    seen: tuple | None = None  # size and date at the last CRC, and when it was read: an unchanged
+    read_at = 0.0              # file is read again only after CRC_AGAIN seconds
+
     def probe(_remaining):
+        nonlocal seen, read_at
+
         def check():
+            nonlocal seen, read_at
             try:
                 info = _session().ctl.stat(path)
-            except AmigaError as exc:
-                if exc.dos_code not in (204, 205):  # ERROR_DIR_NOT_FOUND, ERROR_OBJECT_NOT_FOUND
-                    raise
-                return f"{path} is absent" if gone else ""
-            if gone:
-                return ""
-            if info["type"].casefold() != "file":
-                raise AmigaError(f"{path} is not a regular file")
-            if crc32:
-                actual = _session().ctl.checksum(path, int(info["size"]))
-                if actual != int(crc32, 16):
+                if not gone and info["type"].casefold() != "file":
+                    raise AmigaError(f"{path} is not a regular file")
+                if gone:
                     return ""
-                return f"{path} matches CRC-32 {actual:08x}"
-            return f"{path} exists"
+                if not crc32:
+                    return f"{path} exists"
+                now = (info["size"], info.get("date"))
+                if now == seen and time.monotonic() - read_at < CRC_AGAIN:
+                    return ""
+                actual = _session().ctl.checksum(path, int(info["size"]))
+                if actual == int(crc32, 16):
+                    return f"{path} matches CRC-32 {actual:08x}"
+                seen, read_at = now, time.monotonic()
+                return ""
+            except AmigaError as exc:
+                if exc.dos_code in NO_FILE:
+                    return f"{path} is absent" if gone else ""
+                if exc.dos_code == IN_USE:  # still being written: it exists, but is not ready
+                    return ""
+                if exc.code is not None and exc.dos_code is None:
+                    raise AmigaError(f"{exc}; waiting for a file needs amigentd 1.3.0 or newer, which says "
+                                     "which DOS error it was") from exc
+                raise
         return _with_ctl(check)
     return _wait_until(probe, timeout) or f"timed out waiting for {path}"
 
 
 @mcp.tool()
 def amiga_wait_up(timeout: float = 120) -> str:
-    """Wait for the selected machine to return an Amigent greeting at its saved address."""
+    """Wait for the selected machine to return an Amigent greeting at its saved address.
+
+    Right after a reboot command the old daemon may still answer for a moment:
+    amiga_restart waits for it to go first. timeout is up to an hour.
+    """
     host, port = _session().host, _session().screen.port
+    if safety.require_tls() and (why := tls.required_failure(host)):
+        raise AmigaError(why)
+
     def probe(remaining):
         wait = min(3, max(0.05, remaining))
         if safety.require_tls() or tls.wanted(host):
             hello = tls.greet(host, port, wait, connect_timeout=wait,
                               handshake=min(tls.HANDSHAKE_WAIT, max(0.05, remaining)))
         else:
-            hello = net.greet(machines.address(host), port, wait, connect_timeout=wait)
+            target = machines.address(host)
+            hello = net.greet(target, port, wait, connect_timeout=wait)
+            if (hello.startswith(b"AMGT") and len(hello) >= 8 and not peer_is_loopback(target)
+                    and int.from_bytes(hello[6:8], "big") & tls.PLAIN_CLOSED):
+                raise AmigaError(tls.PLAIN_CLOSED_TEXT)  # up, but refuses what is configured here
         return "amigentd is online" if hello.startswith(b"AMGT") else ""
-    return _wait_until(probe, timeout) or "timed out waiting for amigentd"
+    return _wait_until(probe, timeout, 5.0) or "timed out waiting for amigentd"
 
 
 @mcp.tool()
@@ -1934,11 +1966,17 @@ def amiga_drag_measure(window: str, pattern: str = "zigzag", steps: int = 64, st
 def _window(which: str) -> dict:
     """A window of the front screen by id or part of its title, the frontmost if several."""
     wins = [i for i in _with_screen(_session().screen.ui_tree) if i["kind"] == "window"]
-    hits = [w for w in wins if which.lower() in (w["id"].lower(), w["id"].lower().lstrip("0"))]
-    hits = hits or [w for w in wins if which.lower() in w["title"].lower()]
-    if not hits:
+    if not (hit := _pick_window(wins, which)):
         raise AmigaError(f"no window on the front screen matches {which!r}; amiga_ui_tree lists them")
-    return hits[0]
+    return hit
+
+
+def _pick_window(wins: list[dict], which: str) -> dict | None:
+    """The window with this id, else the frontmost one with which in its title."""
+    which = which.casefold()
+    hits = [w for w in wins if which in (w["id"].casefold(), w["id"].casefold().lstrip("0"))]
+    hits = hits or [w for w in wins if which in w["title"].casefold()]
+    return hits[0] if hits else None
 
 
 @mcp.tool()
@@ -2021,49 +2059,53 @@ def amiga_state(action: str = "save", name: str = "before") -> str:
     raise AmigaError("action: save or compare")
 
 
-def _observe(screen: str, window: str, x: int, y: int, width: int, height: int):
-    """Resolve and crop a screen or the visible part of a named window."""
+def _locate_held(screen: str, window: str, x: int, y: int, width: int, height: int):
+    """_locate for a caller that already holds the screen lock (it isn't re-entrant)."""
     if min(x, y, width, height) < 0:
         raise AmigaError("region coordinates and dimensions must be non-negative")
     device = _session().screen
+    screens = device.screens()
+    target = _pick_screen(screens, screen) if screen else next((s for s in screens if s["front"]), None)
+    if target is None:
+        raise AmigaError("no front screen is available")
+    sw, sh = target["width"], target["height"]
+    left, top, w, h = 0, 0, sw, sh
+    if window:
+        tree = device.ui_tree(target["handle"])
+        if not tree or tree[0].get("handle") != target["handle"]:
+            raise AmigaError("the screen changed while looking for the window")
+        hit = _pick_window([i for i in tree if i["kind"] == "window"], window)
+        if not hit:
+            raise AmigaError(f"no window matches {window!r}; amiga_ui_tree lists them")
+        left, top, w, h = hit["x"], hit["y"], hit["w"], hit["h"]
+    x1, y1 = max(0, left + x), max(0, top + y)
+    x2 = min(sw, left + w, left + x + (width or w))
+    y2 = min(sh, top + h, top + y + (height or h))
+    if x1 >= x2 or y1 >= y2:
+        raise AmigaError("region is outside the visible screen")
+    return target, (x1, y1, x2 - x1, y2 - y1)
+
+
+def _locate(screen: str, window: str, x: int, y: int, width: int, height: int):
+    """Where the region is on its screen: (screen entry, box), box clipped to the screen."""
+    return _with_screen(lambda: _locate_held(screen, window, x, y, width, height))
+
+
+def _observe(screen: str, window: str, x: int, y: int, width: int, height: int):
+    """A picture of a region of a screen or of a window on it, and where it was."""
+    device = _session().screen
+
     def capture():
-        screens = device.screens()
-        target = _pick_screen(screens, screen) if screen else next((s for s in screens if s["front"]), None)
-        if target is None:
-            raise AmigaError("no front screen is available")
-        sw, sh = target["width"], target["height"]
-        def bounds():
-            if not window:
-                return target["handle"], 0, 0, sw, sh
-            tree = device.ui_tree(target["handle"])
-            if not tree or tree[0].get("handle") != target["handle"]:
-                raise AmigaError("screen changed while resolving the window")
-            wins = [w for w in tree if w["kind"] == "window"]
-            query = window.casefold()
-            hits = [w for w in wins if query in (w["id"].casefold(), w["title"].casefold())]
-            hits = hits or [w for w in wins if query in w["title"].casefold()]
-            if len(hits) != 1:
-                raise AmigaError(f"{len(hits)} windows match {window!r}; use the ID from amiga_ui_tree")
-            w = hits[0]
-            return w["id"], w["x"], w["y"], w["w"], w["h"]
-        for _ in range(2):
-            before = bounds()
-            _, left, top, w, h = before
-            x1, y1 = max(0, left + x), max(0, top + y)
-            x2 = min(sw, left + w, left + x + (width or w))
-            y2 = min(sh, top + h, top + y + (height or h))
-            if x1 >= x2 or y1 >= y2:
-                raise AmigaError("region is outside the visible screen")
-            box = x1, y1, x2 - x1, y2 - y1
-            if target.get("display"):
-                image = device.capture_screen(target, box)
-            elif target["front"]:
-                image = device.capture(*box)
-            else:
-                raise AmigaError("the daemon needs an update to capture a background screen")
-            if not window or before == bounds():
-                return image.convert("RGB"), box
-        raise AmigaError("window moved during capture")
+        target, box = _locate_held(screen, window, x, y, width, height)
+        if target["front"]:  # through the tile cache: only what changed comes over the line
+            image = device.capture(*box)
+        elif target.get("display"):
+            image = device.capture_screen(target, box)
+        else:
+            raise AmigaError("the daemon needs an update to capture a background screen")
+        if window and _locate_held(screen, window, x, y, width, height)[1] != box:
+            raise AmigaError("the window moved during capture; try again")
+        return image.convert("RGB"), box
     return _with_screen(capture)
 
 
@@ -2081,9 +2123,11 @@ def amiga_screen_diff(action: str = "compare", name: str = "baseline", x: int = 
     """Visual regression test: save a picture of the screen (or a region), later
     compare the screen with it. compare answers the share of changed pixels, the
     boxes of the changed areas and a picture of them (changed pixels magenta,
-    boxes yellow). Use checksum for a reusable SHA-256 of the region. A window
-    accepts an ID or unique title and makes coordinates window-relative.
-    threshold: how different a pixel must be (0-255)."""
+    boxes yellow). action='checksum' answers the region's SHA-256 instead, for
+    amiga_wait_change(checksum=...). screen= and window= choose the region as in
+    amiga_screenshot. threshold: how different a pixel must be (0-255)."""
+    if action not in ("save", "compare", "checksum"):
+        raise AmigaError("action: save, compare or checksum")
     from io import BytesIO
     from PIL import Image
     from . import screendiff
@@ -2100,8 +2144,6 @@ def amiga_screen_diff(action: str = "compare", name: str = "baseline", x: int = 
         folder.mkdir(parents=True, exist_ok=True)
         image.save(path)
         return [f"saved {image.size[0]}x{image.size[1]} as {name!r} ({path})"]
-    if action != "compare":
-        raise AmigaError("action: save or compare")
     if not path.exists():
         raise AmigaError(f"nothing saved as {name!r}; amiga_screen_diff('save', {name!r}) first")
     report, picture = screendiff.compare(Image.open(path), image, threshold)
@@ -2498,7 +2540,10 @@ def _host_path(path: str) -> str:
 
 @mcp.tool()
 def amiga_list(path: str, recursive: bool = False, protection: bool = False) -> str:
-    """List a directory. With protection, include the Amiga h s p a r w e d flags."""
+    """List a directory, e.g. 'Work:Games'. Amiga paths use VOLUME:dir/file.
+
+    protection=True adds each entry's protection flags (hsparwed, - when not set).
+    """
     if recursive and READ_ONLY:
         raise AmigaError("AMIGENT_READ_ONLY: recursive listing is not offered; list one "
                          "directory at a time")
@@ -2639,9 +2684,10 @@ def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
     see amiga_screen_text; for information alone that one is far cheaper.
     The picture is the frontmost Intuition screen, graphics card or chipset;
     screen= takes a handle or part of a title from amiga_screens to picture
-    one behind it. Use window for the visible rectangle of a uniquely named
-    window or its ID. Its x and y are window-relative. jpeg_quality selects
-    JPEG (1–100). The reply gives the actual capture area.
+    one behind it. window= takes an id or part of a title from amiga_ui_tree and
+    pictures that window's rectangle on the screen, whatever lies on top of it
+    there included; x and y are then counted from its corner. jpeg_quality
+    (1-100) answers a JPEG, smaller for photographs. The reply says where.
     """
     if window or jpeg_quality is not None:
         if changed:
@@ -2651,6 +2697,8 @@ def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
         if paused := _paused_note():
             return [paused]
         image, (left, top, w, h) = _observe(screen, window, x, y, width, height)
+        _session().last_look = time.monotonic()
+        _session().last_shot = ((left, top, w, h), _session().last_look, False)
         small, scale = pictures.fit(image)
         if jpeg_quality is None:
             result = McpImage(data=pictures.png(small), format="png")
@@ -2661,8 +2709,11 @@ def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
             result = McpImage(data=output.getvalue(), format="jpeg")
         out = [f"visible region {w}x{h} at ({left},{top}); {scale:.3f} screen pixels per image pixel", result]
         if text:
-            out.append("text capture is available on the front screen" if screen else
-                       amiga_screen_text(x=left, y=top, width=w, height=h))
+            front = not screen or _pick_screen(_with_screen(_session().screen.screens), screen)["front"]
+            out.append(amiga_screen_text(x=left, y=top, width=w, height=h) if front else
+                       "the recorded text is only of the front screen; this region is on another one")
+        if shown := display_note(_screens_or_none() or []):
+            out[0] += "\n" + shown
         return out
     if changed:
         out = changed_shot()
@@ -2859,10 +2910,24 @@ def amiga_wait_change(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
     Counts from your last screenshot, so a change your click already caused is
     reported at once. Use it after a click or command instead of taking
     screenshots in a loop; no pictures are sent. Returns within timeout even
-    on a slow link. Use checksum from amiga_screen_diff('checksum') to compare
-    against a specific image, or quiet to wait for that many seconds of stillness.
-    Screen and window selectors follow amiga_screenshot.
+    on a slow link. screen= and window= choose the region as in amiga_screenshot;
+    on the front screen, a change is still counted from your last screenshot, on
+    a screen behind it from the first look this call takes. checksum, from
+    amiga_screen_diff(action='checksum'), waits until the region looks like that
+    again (64 hex digits); quiet waits until it has not changed for that many
+    seconds, so a redraw that goes on counts too.
     """
+    if (screen or window) and not checksum and not quiet:
+        target, box = _locate(screen, window, x, y, width, height)
+        if target["front"]:
+            if paused := _paused_note():
+                return paused
+            report, changed = watch.wait_change(_session().screen, bind_callback(_with_screen), _session().lookout,
+                                                (box[0], box[1], box[2], box[3]),
+                                                _session().last_look or time.monotonic(), timeout)
+            if changed:
+                _session().last_look = time.monotonic()
+            return report
     if screen or window or checksum or quiet:
         if checksum and not re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
             raise AmigaError("checksum must contain 64 hexadecimal digits")
@@ -2871,8 +2936,11 @@ def amiga_wait_change(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
                 raise AmigaError("the screen is paused")
             image, _ = _observe(screen, window, x, y, width, height)
             return _image_digest(image)
-        return watch.wait_digest(_session().lookout, bind_callback(capture), timeout,
-                                 checksum.lower(), quiet)
+        report = watch.wait_digest(_session().lookout, bind_callback(capture), timeout,
+                                   checksum.lower(), quiet)
+        if not report.startswith("timed out"):
+            _session().last_look = time.monotonic()
+        return report
     if paused := _paused_note():
         return paused
     if _capture_stands_in() and not _answers():

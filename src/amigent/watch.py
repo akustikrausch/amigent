@@ -13,6 +13,8 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as Late
 
+from .errors import AmigaError
+
 PAUSE = 0.25  # between polls of a quiet screen; each one is a round trip anyway
 
 
@@ -87,7 +89,7 @@ def wait_change(screen, guard, lookout: Lookout, region: tuple, since: float, ti
 def wait_digest(lookout, capture, timeout, baseline="", quiet=0.0, sleep=time.sleep):
     """Per-call baseline and quiet interval for a selected screen rectangle."""
     if not 0 < timeout <= 3600 or not 0 <= quiet <= timeout:
-        raise ValueError("timeout must be in (0, 3600] and quiet must fit within timeout")
+        raise AmigaError("timeout: above 0, at most 3600 seconds; quiet at most the timeout")
     deadline = lookout.clock() + timeout
     previous = baseline
     stable = None

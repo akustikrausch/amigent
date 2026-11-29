@@ -23,7 +23,8 @@ def test_wait_crc_polls_selected_file(machine_session, monkeypatch):
     def checksum(path, size):
         assert path == "RAM:out" and size == 3
         return next(values)
-    ctl = SimpleNamespace(stat=lambda path: {"type": "file", "size": 3}, checksum=checksum)
+    dates = iter(["a", "b"])
+    ctl = SimpleNamespace(stat=lambda path: {"type": "file", "size": 3, "date": next(dates)}, checksum=checksum)
     monkeypatch.setattr(machine_session, "ctl", ctl)
     monkeypatch.setattr(server, "_with_ctl", lambda fn: fn())
     monkeypatch.setattr(server.time, "sleep", lambda _: None)
@@ -59,3 +60,41 @@ def test_channel_keeps_numeric_dos_error_in_any_language():
     finally:
         channel.close()
         fake.close()
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_wait_file_treats_a_file_in_use_as_not_ready(machine_session, monkeypatch, gone):
+    def stat(path):
+        raise AmigaError("object is in use", 1, dos_code=202)
+    monkeypatch.setattr(machine_session, "ctl", SimpleNamespace(stat=stat))
+    monkeypatch.setattr(server, "_with_ctl", lambda fn: fn())
+    monkeypatch.setattr(server.time, "sleep", lambda _: None)
+    assert "timed out" in server.amiga_wait_file("RAM:test", gone=gone, timeout=0.05)
+
+
+def test_wait_file_with_an_old_daemon_says_which_version_it_needs(machine_session, monkeypatch):
+    def stat(path):
+        raise AmigaError("object not found", 1)  # no DOS error number
+    monkeypatch.setattr(machine_session, "ctl", SimpleNamespace(stat=stat))
+    monkeypatch.setattr(server, "_with_ctl", lambda fn: fn())
+    with pytest.raises(AmigaError, match="1.3.0"):
+        server.amiga_wait_file("RAM:test", timeout=0)
+
+
+def test_wait_file_rereads_an_unchanged_file_only_after_a_while(machine_session, monkeypatch):
+    calls = []
+    ctl = SimpleNamespace(stat=lambda path: {"type": "file", "size": 3, "date": "x"},
+                          checksum=lambda path, size: calls.append(path) or 0)
+    monkeypatch.setattr(machine_session, "ctl", ctl)
+    monkeypatch.setattr(server, "_with_ctl", lambda fn: fn())
+    monkeypatch.setattr(server.time, "sleep", lambda _: None)
+    server.amiga_wait_file("RAM:out", crc32="00000001", timeout=0.2)
+    assert len(calls) == 1
+
+
+def test_wait_up_says_why_a_plain_closed_amiga_is_no_use(machine_session, monkeypatch):
+    hello = b"AMGT" + b"\x00\x00" + (server.tls.PLAIN_CLOSED).to_bytes(2, "big")
+    monkeypatch.setattr(server.tls, "wanted", lambda host: False)
+    monkeypatch.setattr(server.net, "greet", lambda *a, **kw: hello)
+    with pytest.raises(AmigaError):
+        server.amiga_wait_up(timeout=0)
