@@ -69,6 +69,16 @@ def test_colour_region_comes_in_pieces():
     assert all(c[1] == 1 for c in seen if c[0] == 13)  # packed
 
 
+@pytest.mark.parametrize("region", [(0, 0, 0, 0), (0, 0, 0, 10), (0, 0, 10, 0), (-1, 0, 10, 10),
+                                    (0, -1, 10, 10), (0, 0, -5, 10), (65530, 0, 10, 10)])
+def test_colour_region_must_exist(region):
+    seen = []
+    amiga = fake_amigentd(2, {}, seen)
+    with pytest.raises(AmigentdError, match="no such region"):
+        amiga.capture_rgb(*region)
+    assert not [c for c in seen if c[0] == 13]  # refused before asking the Amiga
+
+
 def test_relative_move_is_signed():
     seen = []
     amiga = fake_amigentd(2, {}, seen)

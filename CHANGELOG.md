@@ -3,6 +3,11 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
+## 1.7.0 (unreleased)
+
+- `amiga_screenshot_color` refuses an empty, negative or impossibly large region with a
+  clear message. A width or height of 0 ended in an internal error.
+
 ## 1.6.0 (2026-11-29)
 
 - Amigent says which video output the picture is on. With a graphics card, a

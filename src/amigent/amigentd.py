@@ -798,6 +798,9 @@ class Amigentd:
 
         aim: a screen handle; each piece aims at it first, so a new connection
         on the way can't hand back the front screen instead."""
+        if w < 1 or h < 1 or x < 0 or y < 0 or x + w > 0xFFFF or y + h > 0xFFFF:
+            raise AmigentdError(f"no such region: {w}x{h} at ({x},{y}); width and height must be "
+                                "at least 1, x and y at least 0")
         self._need(2)
         picture = Image.new("RGB", (w, h))
         piece_w = min(w, RGB_AREA)
