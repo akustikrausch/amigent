@@ -340,6 +340,8 @@ def test_mac_app_bundle(monkeypatch, tmp_path):
     plist = (app / "Info.plist").read_text()
     assert (app / "Resources" / "amigent.icns").exists() and "<string>Amigent</string>" in plist
     assert "NSLocalNetworkUsageDescription" in plist
+    assert "NSCameraUsageDescription" in plist  # ffmpeg reads the capture device for the app
+    assert "com.apple.security.device.camera" in desktop.ENTITLEMENTS
     config = json.loads((tmp_path / "app.json").read_text())
     assert config["args"] == ["A1200"] and config["env"]["AMIGENT_FLUSH_VOLUMES"] == "Work: SYS:"
     assert desktop.uninstall() == [str(tmp_path / "Amigent.app"), str(tmp_path / "app.json")]

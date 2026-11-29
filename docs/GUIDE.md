@@ -690,7 +690,8 @@ to the front. After an update, run `--install` again. `amigent-viewer
 
 On macOS the app is signed with a Developer ID and notarized, the same app for
 every Mac; what differs per Mac is in `~/.config/amigent/app.json`. The first
-start asks for access to the local network, which it needs to reach the Amiga.
+start asks for access to the local network, which it needs to reach the Amiga,
+and a capture device for access to the camera.
 `scripts/build-mac-app.sh` builds, signs and notarizes it again; without the
 signed app, `--install` builds an unsigned one with the Xcode tools.
 

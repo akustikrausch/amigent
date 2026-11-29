@@ -170,6 +170,7 @@ NEW IN THIS VERSION
 - The AI agent pictures and watches one window, waits for a file or for
   the Amiga to come back, reads the mouse pointer and file protection.
 - Apollo builds hear AHI programs (Hear), from a source build.
+- Task lists no longer miss a running program now and then.
 - A job with its own output redirection works.
 - Thanks to reinauer and AmanitaHouse for their pull requests.
 

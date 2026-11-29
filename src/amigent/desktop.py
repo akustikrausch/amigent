@@ -107,6 +107,7 @@ def _plist() -> str:
   <key>LSUIElement</key><true/>
   <key>NSHumanReadableCopyright</key><string>{PUBLISHER}, MIT License</string>
   <key>NSLocalNetworkUsageDescription</key><string>Amigent connects to your Amiga on the home network.</string>
+  <key>NSCameraUsageDescription</key><string>Amigent shows the Amiga's own video output through a USB capture device.</string>
   <key>NSAppleEventsUsageDescription</key><string>Amigent brings its open window to the front when you start it again.</string>
 </dict></plist>
 """
@@ -116,6 +117,7 @@ ENTITLEMENTS = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>com.apple.security.automation.apple-events</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
 </dict></plist>
 """
 

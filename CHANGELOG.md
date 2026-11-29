@@ -20,6 +20,8 @@ Versions follow [semver](https://semver.org). The number lives in
   with ffmpeg: the remote desktop switches to it for programs without the OS
   and chipset screens, and `amiga_screenshot` and `amiga_wait_change` fall back
   to it. `amiga_capture` lists and sets the device. (#3)
+- `Amigent.app` on macOS asks for the camera, which a capture device counts as, and
+  carries the number of this release.
 - Remote desktop: the capture dialog has Search again for a device plugged in
   while it is open, its menu items moved to the Amiga section, and the capture
   and no-OS texts no longer speak of amigentd.
