@@ -201,8 +201,9 @@ instead; see [Programs without the OS](GUIDE.md#programs-without-the-os).
 
 **A WHDLoad game runs and the Amiga stopped answering.**
 That is expected: the game switches the system off, and the network with it. From
-1.6.0 Amigent names the program and the key that quits it (from the WHDLoad
-icon), and `amiga_restart` and `amiga_power` ask first.
+1.6.0, when the AI agent started the game, Amigent names it and the key that
+quits it (read from the game's slave, where it says), and `amiga_restart` and
+`amiga_power` ask first.
 
 **Which output is the picture on?**
 With a graphics card, the Amiga's own video output may show another picture: a
