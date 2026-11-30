@@ -10,7 +10,8 @@ token = ''
 candidate = 'C:amigentd.new'
 saved = 'C:amigentd.old'
 record = 'T:amigent-update'
-if word(home, 1) == 'VERIFY' then do
+mode = word(home, 1)
+if mode == 'VERIFY' | mode == 'TRIAL' then do
   parse var home . token home
   if length(token) ~= 32 | verify(token, '0123456789abcdef') ~= 0 then exit 20
   prefix = 'ag-'left(token, 16)
@@ -24,7 +25,7 @@ if home = '' & open('h', 'ENVARC:amigent-home', 'R') then do  /* left there by a
   call close('h')
 end
 if home = '' then home = 'SYS:amigent'
-if ~exists(candidate) then call finish 'missing', 'C:amigentd.new is missing, so nothing was changed.'
+if ~exists(candidate) then call finish 'missing', candidate 'is missing.'
 args = ''
 if open('f', 'S:User-Startup', 'R') then do
   do until eof('f')
@@ -36,6 +37,14 @@ if open('f', 'S:User-Startup', 'R') then do
 end
 line = 'Run <NIL: >NIL: C:amigentd' args
 call pragma('D', 'SYS:')  /* amigentd inherits it: no lock on the drawer this came from */
+if mode == 'TRIAL' then do
+  parse var home port transport
+  if ~datatype(port, 'W') then exit 20
+  if port < 49152 | port > 65534 then exit 20
+  if transport ~= '' & transport ~= 'TRIALTLS' then exit 20
+  address command 'Run <NIL: >NIL:' candidate args 'TRIAL' token 'TRIALPORT' port transport
+  exit rc
+end
 address command 'Wait 2'  /* lets the PC that started this hang up first */
 if ~show('P', 'AMIGENT') then do
   /* older than the ARexx port: it cannot be stopped from here */
@@ -55,7 +64,7 @@ do 100 until show('P', 'AMIGENT'); address command 'Wait 1'; end
 if ~show('P', 'AMIGENT') then signal rollback
 if token ~= '' then do
   call report 'verify'
-  do 60 until exists(record'.ack'); address command 'Wait 1'; end
+  do 120 until exists(record'.ack'); address command 'Wait 1'; end
   ok = 0
   if open('ack', record'.ack', 'R') then do
     ok = readch('ack', 32) == token
@@ -65,7 +74,7 @@ if token ~= '' then do
   if ~ok then do
     address AMIGENT 'QUIT'
     do 15 while show('P', 'AMIGENT'); address command 'Wait 1'; end
-    if show('P', 'AMIGENT') then call finish 'busy', 'Recovery copy retained in' saved
+    if show('P', 'AMIGENT') then call finish 'newbusy', 'The candidate did not stop. Recovery copy retained in' saved
     signal rollback
   end
 end
@@ -77,7 +86,12 @@ call finish 'new', 'Done:' result 'is running.'
 
 rollback:
   address command 'Copy' saved 'C:amigentd QUIET'
-  if rc ~= 0 then call finish 'restore', 'Restore the recovery copy from' saved
+  if rc ~= 0 then do
+    address command 'Run <NIL: >NIL:' saved args
+    do 100 until show('P', 'AMIGENT'); address command 'Wait 1'; end
+    if show('P', 'AMIGENT') then call finish 'saved', 'Running from' saved
+    call finish 'restore', 'Restore the recovery copy from' saved
+  end
   address command line
   call finish 'old', 'The previous executable has been restored.'
 

@@ -185,16 +185,24 @@ def test_corrupt_staging_aborts_before_live_changes(monkeypatch):
     assert setup.update("192.0.2.1", "Work:renamed") == 1
     assert amiga.files["C:amigentd"] == b"old amigentd"
     assert not any("rx T:" in c or "ENVARC:" in c for c in amiga.commands)
+    assert any(c.startswith("Delete >NIL: C:amigentd.new") for c in amiga.commands)
 
 
-def test_candidate_must_answer_on_the_selected_address(monkeypatch):
+@pytest.mark.parametrize("secure", [False, True])
+def test_candidate_must_answer_on_the_selected_address(monkeypatch, secure):
     from types import SimpleNamespace
     candidate = b"$VER: amigentd 1.5.0 (21.11.2026)\0amigent-trial/1"
     nonce = "a" * 32
     seen = []
 
+    peer = SimpleNamespace(getpeername=lambda: ("192.0.2.1", 6801))
+    if secure:
+        peer.version = lambda: "TLS"
+
     class Production:
-        _sock = SimpleNamespace(getpeername=lambda: ("192.0.2.1", 6801))
+        _sock = peer
+        def write_file(self, path, data):
+            assert path.endswith(".rexx")
         def read_file(self, path):
             return candidate
         def exec(self, command, **kwargs):
@@ -202,9 +210,13 @@ def test_candidate_must_answer_on_the_selected_address(monkeypatch):
             return ExecResult(0, "amigent-trial/1 " + nonce)
 
     class WrongTrial:
-        _sock = object()
+        _sock = peer
         def __init__(self, host, port, timeout, address, trial_nonce, trial_tls):
             assert address == "192.0.2.1" and trial_nonce == nonce and port >= 49152
+            assert trial_tls == secure
+            if secure:
+                assert timeout >= setup.tls.HANDSHAKE_WAIT
+                assert seen[-1].endswith(" TRIALTLS")
         def connect(self):
             pass
         def sysinfo(self):

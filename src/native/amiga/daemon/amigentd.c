@@ -9344,7 +9344,7 @@ static void serve(void)
         ULONG sigs = SIGBREAKF_CTRL_C | rexx_signal();
 
         if (trial[0]) {
-            if (now_ms() - start_ms >= 60000)
+            if (now_ms() - start_ms >= 90000)
                 return;
         } else
             mon_stats();
@@ -10445,7 +10445,7 @@ static int follow(const char *from, const char *to)
 
 int main(int argc, char **argv)
 {
-    LONG args[13] = {0};
+    LONG args[15] = {0};
     struct RDArgs *rda;
     UWORD port = DEFAULT_PORT;
     BOOL twin;
@@ -10457,7 +10457,7 @@ int main(int argc, char **argv)
         tool_types((struct WBStartup *)argv, &port);
     } else {
         rda = ReadArgs("PORT/K/N,SETUP/S,KEY/K,QUIET/S,TLSONLY/S,NOTEXT/S,NODEBUG/S,FOLLOW/K,TO/K,"
-                       "ALLOWPOKE/S,EMU68JIT/K,SELFTEST/K,TRIAL/K", args, NULL);
+                       "ALLOWPOKE/S,EMU68JIT/K,SELFTEST/K,TRIAL/K,TRIALPORT/K/N,TRIALTLS/S", args, NULL);
         if (!rda) {
             PrintFault(IoErr(), "amigentd");
             return RETURN_FAIL;
@@ -10475,8 +10475,10 @@ int main(int argc, char **argv)
                 FreeArgs(rda);
                 return RETURN_OK;
             }
+            if (args[13])
+                args[0] = args[13];  /* override PORT inherited from User-Startup */
             if (!args[0] || *(LONG *)args[0] < 1024 || *(LONG *)args[0] > 65534 ||
-                *(LONG *)args[0] == DEFAULT_PORT || args[1]) {
+                *(LONG *)args[0] == DEFAULT_PORT || args[7] || args[8] || args[10]) {
                 FreeArgs(rda);
                 return RETURN_FAIL;
             }
@@ -10494,11 +10496,11 @@ int main(int argc, char **argv)
         }
         if (args[0])
             port = *(LONG *)args[0];
-        setup_mode = args[1] != 0;
+        setup_mode = !trial[0] && args[1] != 0;
         if (args[2])
             set_key_file((const char *)args[2]);
-        quiet = args[3] != 0;
-        tls_only = args[4] != 0;
+        quiet = trial[0] || args[3] != 0;
+        tls_only = args[4] != 0 || (trial[0] && args[14]);
         no_text = args[5] != 0;
         no_debug = args[6] != 0;
         allow_poke = args[9] != 0;

@@ -960,9 +960,11 @@ a second copy. Esc or the close gadget ends it.
 
 The executable's SELFTEST keyword accepts a 32-character lowercase hex
 challenge and prints `amigent-trial/1` followed by that challenge. TRIAL uses
-the same challenge and a separate PORT. The trial requires a key, has no
+the same challenge. The updater starts it with the production arguments from
+S:User-Startup, including KEY. TRIALPORT overrides PORT and TRIALTLS selects
+the encrypted transport for a trial over TLS. The trial requires a key, has no
 ARexx port or diagnostic hooks, and only serves command-channel compression,
-SYSINFO and PING. It exits after a ping or a 60-second serving interval.
+SYSINFO and PING. It exits after a ping or a 90-second serving interval.
 
 A trial sets greeting flag 8 and sends its 32 ASCII challenge bytes after
 the greeting. The updater checks both challenge and key-required flag

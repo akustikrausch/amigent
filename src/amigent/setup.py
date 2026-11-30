@@ -23,6 +23,7 @@ import tempfile
 from pathlib import Path
 import sys
 import time
+import zlib
 
 from . import __version__, machines, paths, roster, tls
 from .amigentd import Amigentd, AmigentdError
@@ -275,6 +276,8 @@ UPDATE_TROUBLE = {
     b"busy": "The running amigentd did not stop, so nothing was changed.",
     b"reboot": "This amigentd is too old to restart itself. The new one is in C:amigentd now; "
                "restart the Amiga to start it.",
+    b"newbusy": "The candidate is still running. The previous executable is in the recovery copy.",
+    b"saved": "Running the saved executable. Restore it to C:amigentd before rebooting.",
     b"restore": "Automatic restoration failed. Use the saved recovery binary.",
     b"backup": "The updater could not save the installed binary on the Amiga.",
     b"missing": "C:amigentd.new did not arrive, so nothing was changed.",
@@ -282,7 +285,7 @@ UPDATE_TROUBLE = {
 WINDOWS = ("amigent-status", "amigent-status.info", "amigent-monitor", "amigent-monitor.info")
 # seconds for the old amigentd to go and the new one to answer: the script waits up to 2 + 15 + 100 s,
 # and if it falls back, the old amigentd may retry its port for another 60 s
-UPDATE_WAIT = 180.0
+UPDATE_WAIT = 300.0
 
 
 def _noted(channel, name: str) -> str:
@@ -396,12 +399,16 @@ def verify_candidate(channel, host: str, candidate: bytes, staged: str, nonce: s
     port = 49152 + secrets.randbelow(16382)
     peer = channel._sock.getpeername()[0]
     secure = hasattr(channel._sock, "version")
-    flags = " TLSONLY" if secure else ""
-    started = channel.exec(f"Run <NIL: >NIL: {staged} PORT {port} TRIAL {nonce} QUIET{flags}")
+    record = f"T:ag-{nonce[:16]}.rexx"
+    channel.write_file(record, (AMIGA / "amigent-update.rexx").read_bytes())
+    channel.exec("Run >NIL: RexxMast >NIL:")
+    flags = " TRIALTLS" if secure else ""
+    started = channel.exec(f"rx {record} TRIAL {nonce} {port}{flags}")
     if started.rc:
         raise AmigaError("failed to start the update trial")
-    trial = AmigaChannel(host, port=port, timeout=3, address=peer, trial_nonce=nonce, trial_tls=secure)
-    deadline = time.monotonic() + 35
+    trial = AmigaChannel(host, port=port, timeout=tls.HANDSHAKE_WAIT if secure else 3,
+                         address=peer, trial_nonce=nonce, trial_tls=secure)
+    deadline = time.monotonic() + 60
     try:
         while True:
             try:
@@ -474,23 +481,37 @@ def update(host: str, home: str | None, spare: str | None = None, force: bool = 
         nonce = secrets.token_hex(16) if TRIAL_TAG.encode() in new else ""
         staged = f"C:ag-{nonce[:16]}.new" if nonce else "C:amigentd.new"
         record = f"T:ag-{nonce[:16]}" if nonce else "T:amigent-update"
-        channel.write_file(staged, new)
-        verify_candidate(channel, host, new, staged, nonce)
+        try:
+            channel.write_file(staged, new)
+            verify_candidate(channel, host, new, staged, nonce)
+        except (AmigaError, OSError) as exc:
+            print(f"Candidate verification failed before restart: {exc}")
+            try:
+                channel.close()
+                channel.connect()
+                script = f" {record}.rexx" if nonce else ""
+                removed = channel.exec(f"Delete >NIL: {staged}{script} QUIET")
+                if removed.rc:
+                    print(f"Check {staged}{script} for leftover staging files.")
+            except (AmigaError, OSError) as cleanup:
+                print(f"Could not clean up {staged} and {record}.rexx: {cleanup}")
+            channel.close()
+            return 1
         if installed:
             print(f"Saved the previous executable to {keep_recovery(host, installed)}")
         if home:  # else the script takes the folder from ENVARC:amigent-home, or SYS:amigent
             channel.exec(f'Echo >ENVARC:amigent-home "{home}"')  # for Amigent-Update on the Amiga too
         update_windows(channel, home, build)
         channel.exec(f"Delete >NIL: {record}.done QUIET")
-        channel.write_file(f"{record}.rexx", (AMIGA / "amigent-update.rexx").read_bytes())
-        channel.exec("Run >NIL: RexxMast >NIL:")
+        if not nonce:
+            channel.write_file(f"{record}.rexx", (AMIGA / "amigent-update.rexx").read_bytes())
+            channel.exec("Run >NIL: RexxMast >NIL:")
         args = f"VERIFY {nonce} " if nonce else ""
         channel.exec(f"Run >NIL: rx {record}.rexx {args}{home or ''}".rstrip())
         channel.close()
     except (AmigaError, OSError) as e:
         channel.close()
-        print(f"{e}\nWithout a working connection the update needs `amigentd SETUP` on the Amiga "
-              "and amigent-setup without --update.")
+        print(f"Update preparation failed: {e}")
         return 1
     print("restarting amigentd on the Amiga", end="", flush=True)
     time.sleep(6)
@@ -505,7 +526,7 @@ def update(host: str, home: str | None, spare: str | None = None, force: bool = 
                 time.sleep(1)
                 continue
             if nonce and done == b"verify":
-                if channel.read_file("C:amigentd") == new:
+                if channel.checksum("C:amigentd", len(new)) == zlib.crc32(new):
                     channel.write_file(f"{record}.ack", nonce.encode("ascii"))
                 else:
                     channel.write_file(f"{record}.ack", b"rollback")
@@ -516,7 +537,7 @@ def update(host: str, home: str | None, spare: str | None = None, force: bool = 
                 channel.close()
                 print("\n" + UPDATE_TROUBLE.get(done, f"The update script said {done!r}."))
                 return 0 if done == b"reboot" else 1
-            if channel.read_file("C:amigentd") != new:
+            if not nonce and channel.read_file("C:amigentd") != new:
                 channel.close()
                 print("Restarted daemon answers but C:amigentd differs from the verified executable.")
                 return 1
