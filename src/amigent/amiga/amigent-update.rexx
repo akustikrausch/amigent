@@ -103,6 +103,7 @@ rollback:
     call finish 'restore', 'Restore the recovery copy from' saved
   end
   address command line
+  address command 'Delete >NIL:' saved 'QUIET'  /* C:amigentd is the same again */
   call finish 'old', 'The previous executable has been restored.'
 
 swap:

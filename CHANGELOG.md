@@ -19,6 +19,11 @@ Versions follow [semver](https://semver.org). The number lives in
   back if that fails. (#62)
 - `amiga_arexx_sample` sends an ARexx command every few seconds on the Amiga itself and
   brings all results back at once, with the CPU load if wanted. (#63)
+- `amigent-setup --update` tries the new amigentd before it stops the old one: the upload
+  is compared, the program tests itself and answers once on a port of its own, with the
+  Amiga's start arguments, key and TLS. After the restart the PC confirms the new one by
+  checksum; without that the old one comes back by itself. A copy of the previous amigentd
+  stays on the PC. (#55, reinauer)
 
 ## 1.6.0 (2026-11-29)
 
