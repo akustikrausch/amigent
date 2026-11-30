@@ -1468,8 +1468,8 @@ registerProcessor("amigent-pcm", AmigentPcm);
     else if (m.state === "sending") status.textContent = `${percent}% · ${sizeText(m.size)}`;
     else if (m.state === "done") {
       row.classList.add("done");
-      status.textContent = t("upload_done", { size: sizeText(m.size) });
-      toast(t("saved", { path: m.path }));
+      status.textContent = m.warning || t("upload_done", { size: sizeText(m.size) });
+      toast(m.warning || t("saved", { path: m.path }));
       setTimeout(() => { row.remove(); rows.delete(m.id); }, 10000);
     } else if (m.state === "failed") {
       row.classList.add("failed");

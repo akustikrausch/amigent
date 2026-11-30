@@ -33,6 +33,15 @@ int main(int argc, char **argv)
         fwrite(z->out, 1, k, stdout);
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "block")) {
+        struct link l = {in, n, 0};
+        UBYTE block[65535];
+        UWORD count = atoi(argv[2]);
+        LONG err;
+        if (n > 65535 || !zi_block(&l, n, block, count, &err) || err) return 3;
+        fwrite(block, 1, count, stdout);
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "unpack")) {
         struct link l = {in, n, 0};
         struct zin *z = zi_new();
