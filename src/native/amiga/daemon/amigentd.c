@@ -4508,16 +4508,25 @@ out:
     return err;
 }
 
-static BOOL c_append_at(struct link *l, UWORD len, ULONG offset, UWORD count)
+static BOOL zi_block(struct link *l, UWORD wire, UBYTE *data, UWORD count, LONG *err);
+
+static BOOL c_append_at(struct link *l, UWORD len, ULONG offset, UWORD count, BOOL packed)
 {
     BOOL alive;
     char *path = c_name(l, len, &alive);
     UBYTE *data = AllocVec(count ? count : 1, MEMF_ANY);
     LONG err = ERROR_NO_FREE_STORE;
 
-    if (alive && count)
+    if (alive && packed) {
+        UBYTE header[2];
+        alive = l_recv(l, header, 2, IO_SECONDS);
+        if (alive) {
+            UWORD wire = (UWORD)header[0] << 8 | header[1];
+            alive = zi_block(l, wire, path ? data : NULL, count, &err);
+        }
+    } else if (alive && count)
         alive = data ? l_recv(l, data, count, IO_SECONDS) : l_skip(l, count, IO_SECONDS);
-    if (alive && data && path) {
+    if (alive && data && path && (!packed || !err)) {
         ObtainSemaphore(&publish_lock);
         err = append_at(path, offset, count, data);
         ReleaseSemaphore(&publish_lock);
@@ -4557,7 +4566,8 @@ static LONG publish_file(const char *stage, const char *target, char *backup,
         return ERROR_DELETE_PROTECTED;
     if (fib->fib_Protection & FIBF_WRITE)
         return ERROR_WRITE_PROTECTED;
-    if (!SetProtection(stage, fib->fib_Protection) || !Rename(target, backup))
+    if ((fib->fib_Comment[0] && !SetComment(stage, fib->fib_Comment)) ||
+        !SetProtection(stage, fib->fib_Protection) || !Rename(target, backup))
         return IoErr();
     if (!Rename(stage, target)) {
         err = IoErr();
@@ -4565,7 +4575,9 @@ static LONG publish_file(const char *stage, const char *target, char *backup,
             return IoErr();  /* backup still holds the original */
         return err;
     }
-    return DeleteFile(backup) ? 0 : IoErr();
+    if (!DeleteFile(backup))
+        mon_say('C', "published; retained backup", backup);
+    return 0;
 }
 
 static BOOL c_publish(struct link *l, UWORD old_len, UWORD new_len)
@@ -4848,6 +4860,7 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "note", 1);  /* NOTE is understood */
     t_pair(&t, "publish", 1);
     t_pair(&t, "appendat", 1);
+    t_pair(&t, "appendpack", 1);
     t_pair(&t, "readrange", 1);  /* READ arg 2, y is the maximum length */
     t_pair(&t, "readfrom", 1);  /* READ takes a start offset */
     t_pair(&t, "loaded", 1);  /* protocol 6: LOADED, PEEK, TASKS, TASKCTL, TRACE */
@@ -5459,7 +5472,7 @@ struct zin {
     LONG nbits;
     BOOL bad, dead;     /* bad data; dead link */
     UBYTE *win;         /* 64 KB ring, written out by halves */
-    ULONG wpos, flushed;
+    ULONG wpos, flushed, limit;  /* limit is set for bounded APPEND_AT blocks */
     BPTR fh;            /* 0: thrown away */
     LONG err;
     struct huff lit, dist;
@@ -5522,6 +5535,10 @@ static void zi_flush(struct zin *z, ULONG upto)
 
 static void zi_out(struct zin *z, UBYTE c)
 {
+    if (z->limit && z->wpos >= z->limit) {
+        z->bad = TRUE;
+        return;
+    }
     z->win[z->wpos & 0xFFFF] = c;
     if ((++z->wpos & 0x7FFF) == 0)
         zi_flush(z, z->wpos);
@@ -5714,6 +5731,28 @@ static void zi_free(struct zin *z)
         FreeVec(z->ibuf);
         FreeVec(z);
     }
+}
+
+/* A checked append fits in the inflate window. Only hand a complete block
+ * to append_at, so malformed input never reaches the file. */
+static BOOL zi_block(struct link *l, UWORD wire, UBYTE *data, UWORD count, LONG *err)
+{
+    struct zin *z;
+    BOOL alive;
+
+    if (!count || !data || !(z = zi_new())) {
+        *err = !count ? ERROR_BAD_NUMBER : ERROR_NO_FREE_STORE;
+        return l_skip(l, wire, IO_SECONDS);
+    }
+    z->l = l;
+    z->left = wire;
+    z->limit = count;
+    alive = zi_run(z);
+    *err = z->bad || z->wpos != count ? ERROR_BAD_NUMBER : 0;
+    if (alive && !*err)
+        CopyMem(z->win, data, count);
+    zi_free(z);
+    return alive;
 }
 
 /* WRITE with packed data: inflate size bytes from the link into fh (0: only
@@ -9140,7 +9179,7 @@ static BOOL chan_command(struct link *l, const UBYTE *c)
     case CMD_CHECKSUM:
         return c_path_cmd(l, c[0], x);
     case CMD_APPEND_AT:
-        return c_append_at(l, x, (ULONG)w << 16 | h, y);
+        return c_append_at(l, x, (ULONG)w << 16 | h, y, c[1] & 2);
     case CMD_PUBLISH:
         return c_publish(l, x, y);
     case CMD_RENAME:

@@ -217,7 +217,12 @@ class FakeAmiga:
                 return self.fail("Objekt nicht gefunden")
             return self.ok()
         if cmd == 51 and self.info.get("appendat") == "1":
-            data = rd.read(y)
+            if arg & 2:
+                wire, = struct.unpack(">H", rd.read(2))
+                data = zlib.decompress(rd.read(wire), -15)
+                assert len(data) == y
+            else:
+                data = rd.read(y)
             offset = w << 16 | h
             current = self.files.get(path, b"")
             skip = len(current) - offset
@@ -294,7 +299,7 @@ class FakeAmiga:
                 return self.text(self._line("DIR", clean.rsplit("/", 1)[-1], 0))
             return self.fail("Objekt nicht gefunden")
         if not self._exists_dir(clean):
-            return self.fail("Objekt nicht gefunden")
+            return self.fail("Objekt nicht gefunden [205]")
         lines = []
         for d in sorted(self.dirs):
             if self.parent(d) == clean:

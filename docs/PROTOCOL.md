@@ -968,6 +968,10 @@ and all multi-byte integers use network byte order.
 | `appendat=1` | APPEND_AT (51), x path length, y data length, w:h expected offset, followed by path and raw data | Status only |
 | `publish=1` | PUBLISH (50), x staging path length, y destination path length, followed by both paths | Status only |
 
+With `appendpack=1`, APPEND_AT also accepts arg 2. The path is followed by a
+16-bit compressed length and a raw DEFLATE stream. The offset and uncompressed
+length keep their usual meaning. Other daemons receive raw blocks.
+
 APPEND_AT accepts at most 65535 bytes. If a previous attempt wrote some or all
 of the block, it compares that prefix before appending the remaining bytes.
 A gap, conflicting prefix, or existing tail beyond the block fails. These
@@ -975,11 +979,13 @@ requests and PUBLISH are serialized with each other. READ and APPEND_AT
 support files up to 4294967295 bytes on handlers exposing that size.
 
 Create a private scratch directory on the destination volume and upload into
-a file inside it. Check each block with READ and verify the final size and
-CRC-32 before PUBLISH. PUBLISH preserves the destination's protection bits.
+a file inside it. Read back a block after a resend and verify the final size
+and CRC-32 before PUBLISH. Keep enough free space for the staged file while
+the original still exists. PUBLISH preserves protection bits and file comments.
 It renames the old file to the staging path with `.old` appended, then renames
 the staged file into place. A failed second rename triggers restoration.
 A leftover `.old` file prevents another publish from overwriting the recovery
 copy. If interrupted, inspect the scratch directory and destination before
 removing either. Filesystem durability across a power loss depends on the
-handler. A successful publish releases the recovery copy.
+handler. If the new file is in place but the backup cannot be deleted,
+PUBLISH succeeds. The uploader reports the remaining directory as a warning.

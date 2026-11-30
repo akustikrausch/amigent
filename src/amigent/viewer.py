@@ -933,17 +933,18 @@ class Viewer:
         while True:
             job, data = self.uploads.get()
             try:
-                def send_file():
-                    ch = getattr(self.ctl, "backend", self.ctl)
-                    if transfer.can_stage(ch):
-                        transfer.send(ch, io.BytesIO(data), job["path"], len(data), zlib.crc32(data),
-                                      lambda n: self.event("upload", state="sending", done=n, **job))
-                    else:
-                        self.ctl.write_file(job["path"], data)
-                        if self.ctl.checksum(job["path"]) != zlib.crc32(data):
-                            raise AmigaError("checksum differs after the transfer")
-                self._ctl(send_file)
-                self.event("upload", state="done", done=len(data), **job)
+                ch = self._ctl(lambda: getattr(self.ctl, "backend", self.ctl))
+                stream, crc = io.BytesIO(data), zlib.crc32(data)
+
+                def progress(done):
+                    self.event("upload", state="sending", done=done, **job)
+
+                warning = ""
+                if self._ctl(lambda: transfer.can_stage(ch)):
+                    warning = transfer.send(ch, stream, job["path"], len(data), crc, progress, self._ctl)
+                else:
+                    transfer.send_legacy(ch, stream, job["path"], len(data), crc, 0, progress, self._ctl)
+                self.event("upload", state="done", done=len(data), warning=warning, **job)
             except (AmigaError, OSError) as e:
                 self.event("upload", state="failed", error=str(e), **job)
 

@@ -17,6 +17,7 @@ typedef long BPTR;
 #define MEMF_CLEAR 1
 #define CHUNK 32768
 #define IO_SECONDS 30
+#define ERROR_BAD_NUMBER 115
 #define ERROR_DISK_FULL 221
 #define ERROR_NO_FREE_STORE 103
 static void *AllocVec(ULONG n, ULONG f) { return f & MEMF_CLEAR ? calloc(1, n) : malloc(n); }

@@ -81,8 +81,8 @@ def _put_file(ch: AmigaChannel, src: Path, target: str) -> str:
         if size >= CHECK_FROM and _same_on_amiga(ch, target, size, crc):
             return f"copied 0 file(s) to {target}; it was already there (same size and CRC)"
         with src.open("rb") as stream:
-            transfer.send(ch, stream, target, size, crc)
-        return f"copied 1 file(s) to {target}"
+            warning = transfer.send(ch, stream, target, size, crc)
+        return f"copied 1 file(s) to {target}" + (f". {warning}" if warning else "")
     data = src.read_bytes()
     if len(data) >= CHECK_FROM and _same_on_amiga(ch, target, len(data), zlib.crc32(data)):
         return f"copied 0 file(s) to {target}; it was already there (same size and CRC)"
@@ -114,6 +114,7 @@ def _put_tree(ch: AmigaChannel, src: Path, target: str) -> str:
               [join_path(target, f) for f in folders if f not in present]
     todo = [f for f in files if f not in unchanged]
     errors: list[tuple[str, AmigaError]] = []
+    warnings = []
     staged = transfer.can_stage(ch)
     if staged:
         ch.pipeline([Request.makedir(d) for d in missing])
@@ -121,7 +122,9 @@ def _put_tree(ch: AmigaChannel, src: Path, target: str) -> str:
             local = src / f
             try:
                 with local.open("rb") as stream:
-                    transfer.send(ch, stream, join_path(target, f), local.stat().st_size, crc_of(local))
+                    warning = transfer.send(ch, stream, join_path(target, f), local.stat().st_size, crc_of(local))
+                    if warning:
+                        warnings.append(warning)
             except AmigaError as exc:
                 errors.append((f, exc))
     else:
@@ -137,7 +140,7 @@ def _put_tree(ch: AmigaChannel, src: Path, target: str) -> str:
     if errors:
         raise _failure(len(todo) - len(errors), len(files), errors)
     skipped = f", {len(unchanged)} unchanged ones skipped" if unchanged else ""
-    return f"copied {len(todo)} file(s) to {target}{skipped}"
+    return " ".join([f"copied {len(todo)} file(s) to {target}{skipped}", *warnings])
 
 
 def _remote_sizes(ch: AmigaChannel, target: str, folders: list[str]) -> tuple[dict, set]:
@@ -249,22 +252,36 @@ def _get_tree(ch: AmigaChannel, source: str, target: Path) -> str:
     errors: list[tuple[str, AmigaError]] = [(e.folder, e) for e in entries
                                             if isinstance(e, AmigaError)]
     total = 0
-    if ch.file_feature("readrange"):
-        for f in todo:
-            try:
-                transfer.receive(ch, join_path(source, f), target / f, files[f])
-                total += files[f]
-            except AmigaError as exc:
-                errors.append((f, exc))
-    else:
-        for run in _batches(todo, lambda f: files[f]):
-            answers = ch.pipeline([Request.read_file(join_path(source, f), files[f]) for f in run])
-            for f, data in zip(run, answers):
-                if isinstance(data, AmigaError):
-                    errors.append((f, data))
+    ranged = ch.file_feature("readrange")
+    small = []
+    for f in todo:
+        if not ranged or files[f] <= transfer.BLOCK:
+            small.append(f)
+            continue
+        try:
+            transfer.receive(ch, join_path(source, f), target / f, files[f])
+            total += files[f]
+        except AmigaError as exc:
+            errors.append((f, exc))
+    for run in _batches(small, lambda f: files[f]):
+        if ranged:
+            reqs = [Request.read_range(join_path(source, f), 0, files[f]) for f in run]
+            reqs.extend(Request.checksum(join_path(source, f), files[f]) for f in run)
+        else:
+            reqs = [Request.read_file(join_path(source, f), files[f]) for f in run]
+        answers = ch.pipeline(reqs)
+        for i, f in enumerate(run):
+            data = answers[i]
+            if isinstance(data, AmigaError):
+                errors.append((f, data))
+            elif ranged and (len(data) != files[f] or zlib.crc32(data) != answers[len(run) + i]):
+                errors.append((f, AmigaError("download differs from source", 1)))
+            else:
+                if ranged:
+                    transfer.save_verified(target / f, data)
                 else:
                     (target / f).write_bytes(data)
-                    total += len(data)
+                total += len(data)
     if errors:
         raise _failure(len(todo) - len(errors), len(files), errors)
     skipped = f", {len(unchanged)} unchanged ones skipped" if unchanged else ""

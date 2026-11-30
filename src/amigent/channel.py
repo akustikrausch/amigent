@@ -255,6 +255,11 @@ class Request:
         return cls(READ, path, read=_read_blob, wait=budget(size, DISK_RATE))
 
     @classmethod
+    def read_range(cls, path: str, offset: int, length: int) -> "Request":
+        return cls(READ, path, 2, length, offset >> 16, offset & 0xffff,
+                   read=_read_blob, wait=budget(length, DISK_RATE))
+
+    @classmethod
     def checksum(cls, path: str, size: int = 0) -> "Request":
         return cls(CHECKSUM, path, read=_read_crc, wait=budget(size, CRC_RATE))
 
@@ -442,12 +447,17 @@ class AmigaChannel(VolumeFlush):
         self._allow(req.cmd)
         raw = req.path.encode(ENCODING)
         arg, w, h, payload = req.arg, req.w, req.h, req.payload
-        if (req.cmd == WRITE and len(payload) >= PACK_WRITE_MIN and self.policy
+        packed_append = req.cmd == APPEND_AT and (self._file_features or {}).get("appendpack") == "1"
+        if ((req.cmd == WRITE or packed_append) and len(payload) >= PACK_WRITE_MIN and self.policy
                 and self.protocol >= PACK_PROTOCOL and self.policy.upload()):
             packer = zlib.compressobj(6, zlib.DEFLATED, -15)
             packed = packer.compress(payload) + packer.flush()
             if len(packed) < len(payload) * 0.9:
-                arg, w, h, payload = arg | 2, len(packed) >> 16, len(packed) & 0xFFFF, packed
+                arg |= 2
+                if packed_append:
+                    payload = struct.pack(">H", len(packed)) + packed
+                else:
+                    w, h, payload = len(packed) >> 16, len(packed) & 0xFFFF, packed
         head = struct.pack(">BBHHHH", req.cmd, arg, len(raw), req.y, w, h)
         self._asked = time.monotonic()  # before any byte of its answer can come
         self._send(head + raw + payload)  # one segment, not three: plip pays per packet
@@ -613,8 +623,7 @@ class AmigaChannel(VolumeFlush):
             raise ValueError("offset must fit 32 bits and length must fit 16 bits")
         if not self.file_feature("readrange"):
             raise AmigaError("this daemon needs an update for ranged reads", 1)
-        return self._one(Request(READ, path, 2, length, offset >> 16, offset & 0xffff,
-                                 read=_read_blob, wait=budget(length, DISK_RATE)))
+        return self._one(Request.read_range(path, offset, length))
 
     def write_file(self, path: str, data: bytes, append: bool = False) -> None:
         self._one(Request.write(path, data, append))
