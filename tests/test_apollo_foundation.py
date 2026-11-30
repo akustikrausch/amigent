@@ -158,6 +158,7 @@ def test_a_running_daemon_is_trusted_over_the_probe(tmp_path, monkeypatch):
 def test_update_on_apolloos_keeps_the_daemon_there_unless_forced(monkeypatch, capsys):
     """The published package has no Apollo daemon. The one on an ApolloOS machine may be a
     68080 build of its own, so an update leaves it; --force puts the classic one on."""
+    monkeypatch.setattr("amigent.setup.TRIAL_TAG", "no such tag")  # the old way to update
     assert not (AMIGA / "bin" / "amigentd.apollo").is_file()
     amiga = {"C:amigentd": b"old", "commands": []}
 

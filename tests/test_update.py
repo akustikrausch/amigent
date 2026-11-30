@@ -55,7 +55,13 @@ def channel_for(amiga):
 
 
 @pytest.fixture
-def run(monkeypatch):
+def no_trial(monkeypatch):
+    """The packaged build counts as one from before trial mode: the old way to update."""
+    monkeypatch.setattr(setup, "TRIAL_TAG", "no such tag")
+
+
+@pytest.fixture
+def run(monkeypatch, no_trial):
     monkeypatch.setattr(setup.time, "sleep", lambda s: None)
 
     def go(amiga, home=None):
@@ -154,7 +160,7 @@ def test_a_current_amigentd_still_gets_its_scripts_renewed(run):
     assert b"Set SRC SYS:amigent" in amiga.files["SYS:amigent/amigent-repair"]
 
 
-def test_a_spare_folder_repairs_from_itself_and_is_remembered(monkeypatch):
+def test_a_spare_folder_repairs_from_itself_and_is_remembered(monkeypatch, no_trial):
     monkeypatch.setattr(setup.time, "sleep", lambda s: None)
     amiga = Amiga()
     monkeypatch.setattr(setup, "AmigaChannel", channel_for(amiga))
@@ -173,7 +179,7 @@ def test_a_spare_folder_repairs_from_itself_and_is_remembered(monkeypatch):
     assert b"Set SRC Backup:amigent" in amiga.files["Backup:amigent/amigent-repair"]
 
 
-def test_corrupt_staging_aborts_before_live_changes(monkeypatch):
+def test_corrupt_staging_aborts_before_live_changes(monkeypatch, no_trial):
     amiga = Amiga()
     original = channel_for(amiga)
 
@@ -262,3 +268,90 @@ def test_trial_collision_sends_no_key(monkeypatch, flags, banner, tls):
                                  key="test", trial_nonce="a" * 32, trial_tls=tls)
     with pytest.raises(AmigaError, match="unexpected update trial"):
         trial.connect()
+
+
+TRIAL_BUILD = b"$VER: amigentd 1.7.0 (1.12.2026)\0amigent-trial/1"
+
+
+def trial_run(monkeypatch, arrived, keyed=True, outcome=b"new"):
+    """An update whose amigentd has trial mode; arrived is what C:amigentd holds at the check."""
+    from pathlib import Path
+    amiga = Amiga()
+    base = channel_for(amiga)
+    real_read = Path.read_bytes
+
+    class Channel(base):
+        def __init__(self, host, timeout=30, **trial):
+            self.keyed, self.trial = keyed, trial
+            self._sock = type("Sock", (), {"getpeername": lambda self: ("192.0.2.1", 6801)})()
+            if trial:
+                amiga.commands.append(f"TRIAL {trial['trial_nonce']}")
+
+        def sysinfo(self):
+            return {"trial": self.trial.get("trial_nonce", ""), "cpu": "68040"}
+
+        def ping(self):
+            pass
+
+        def checksum(self, path, size=0):
+            import zlib
+            return zlib.crc32(amiga.files[path])
+
+        def write_file(self, path, data):
+            super().write_file(path, data)
+            if path.endswith(".ack"):
+                amiga.files[path[:-4] + ".done"] = outcome if data != b"rollback" else b"old"
+
+        def exec(self, command, timeout=30):
+            amiga.commands.append(command)
+            if " SELFTEST " in command:
+                return ExecResult(0, "amigent-trial/1 " + command.split()[-1])
+            if "VERIFY" in command:
+                nonce = command.split("VERIFY ")[1].split()[0]
+                amiga.files["C:amigentd"] = arrived
+                amiga.files[f"T:ag-{nonce[:16]}.done"] = b"verify"
+            return ExecResult(0, "amigentd 1.7.0\n" if command.startswith("Version") else "")
+
+    monkeypatch.setattr(setup.time, "sleep", lambda s: None)
+    monkeypatch.setattr(setup, "AmigaChannel", Channel)
+    monkeypatch.setattr(setup, "build_for_channel", lambda channel: "amigentd")
+    monkeypatch.setattr(setup, "consider_replacement", lambda *a: (True, ""))
+    monkeypatch.setattr(setup, "update_windows", lambda *a: None)
+    monkeypatch.setattr(setup, "update_folders", lambda *a: amiga.commands.append("folders"))
+    monkeypatch.setattr(Path, "read_bytes", lambda self: TRIAL_BUILD if self.name == "amigentd" else real_read(self))
+    return setup.update("192.0.2.1", None), amiga
+
+
+def test_the_pc_confirms_the_amigentd_that_arrived(monkeypatch, private_config):
+    code, amiga = trial_run(monkeypatch, TRIAL_BUILD)
+    assert code == 0 and "folders" in amiga.commands
+    nonce = next(c for c in amiga.commands if c.startswith("TRIAL ")).split()[1]
+    assert amiga.files[f"T:ag-{nonce[:16]}.ack"] == nonce.encode()
+
+
+def test_another_amigentd_than_the_one_sent_is_rolled_back(monkeypatch, private_config, capsys):
+    code, amiga = trial_run(monkeypatch, TRIAL_BUILD + b"!")
+    assert code == 1 and "folders" not in amiga.commands
+    assert [v for k, v in amiga.files.items() if k.endswith(".ack")] == [b"rollback"]
+    assert "runs the old one again" in capsys.readouterr().out
+
+
+def test_an_amiga_without_a_key_has_no_network_trial(monkeypatch, private_config, capsys):
+    code, amiga = trial_run(monkeypatch, TRIAL_BUILD, keyed=False)
+    assert code == 0 and "has no key" in capsys.readouterr().out
+    assert any("SELFTEST" in c for c in amiga.commands)
+    assert not any(c.startswith("TRIAL") or " TRIAL " in c for c in amiga.commands)
+
+
+@pytest.mark.parametrize("outcome, words", [
+    (b"newbusy", "restart the Amiga"), (b"saved", "before rebooting"), (b"restore", "recovery binary"),
+    (b"backup", "could not save"), (b"odd", "odd")])
+def test_every_result_of_the_script_has_words(monkeypatch, private_config, capsys, outcome, words):
+    code, _ = trial_run(monkeypatch, TRIAL_BUILD, outcome=outcome)
+    assert code == 1 and words in capsys.readouterr().out
+
+
+def test_a_hung_candidate_is_replaced_on_disk_before_it_is_asked_to_quit():
+    script = (AMIGA / "amigent-update.rexx").read_text()
+    branch = script[script.index("if ~ok then do"):script.index("signal rollback", script.index("if ~ok then do"))]
+    assert branch.index("'Copy' saved 'C:amigentd") < branch.index("address AMIGENT 'QUIT'")

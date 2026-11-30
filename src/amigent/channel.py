@@ -384,6 +384,7 @@ class AmigaChannel(VolumeFlush):
                     raise AmigaError("unexpected update trial greeting", 1)
             elif flags & 8:
                 raise AmigaError("this port belongs to an update trial", 1)
+            self.keyed = bool(flags & 1)
             if flags & 1:
                 key = self.key if self.key is not None else load_key(self.host)
                 if not key:
@@ -403,7 +404,7 @@ class AmigaChannel(VolumeFlush):
             if self.protocol >= PACK_PROTOCOL:
                 if self.policy is None:
                     self.policy = pack.policy_for(self.host)
-                if not self.policy.known:
+                if not self.policy.known and self.trial_nonce is None:  # a trial tells too little
                     self.policy.learn(self.sysinfo())
         except OSError as e:
             self.close()

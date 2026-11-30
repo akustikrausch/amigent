@@ -162,7 +162,7 @@ enum {
     CMD_AUDIO   /* protocol 6, opcode 49: ARNE mix, "audio=49" in SYSINFO (Apollo builds only) */
 };
 
-const char version[] = "$VER: amigentd 1.6.0 (29.11.2026)";
+const char version[] = "$VER: amigentd 1.7.0 (30.11.2026)";
 
 static void mon_say(UBYTE kind, const char *what, const char *arg);
 static BOOL emu68_present(void);
@@ -8982,6 +8982,7 @@ static BOOL chan_command(struct link *l, const UBYTE *c)
         }
         if (c[0] == CMD_PING) {
             BOOL ok = c_ok(l);
+            Delay(100);  /* over TLS the answer still has to pass the pump */
             Signal(server, SIGBREAKF_CTRL_C);
             return ok;
         }

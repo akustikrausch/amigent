@@ -35,6 +35,14 @@ if open('f', 'S:User-Startup', 'R') then do
   end
   call close('f')
 end
+p = 1  /* a comment after the arguments is not one of them */
+quoted = 0
+do while p <= length(args)
+  c = substr(args, p, 1)
+  if c = '"' then quoted = ~quoted
+  if c = ';' & ~quoted then args = left(args, p - 1)
+  p = p + 1
+end
 line = 'Run <NIL: >NIL: C:amigentd' args
 call pragma('D', 'SYS:')  /* amigentd inherits it: no lock on the drawer this came from */
 if mode == 'TRIAL' then do
@@ -72,9 +80,11 @@ if token ~= '' then do
     address command 'Delete >NIL:' record'.ack QUIET'
   end
   if ~ok then do
-    address AMIGENT 'QUIT'
+    /* first the file: should the candidate hang, a restart brings the old one */
+    address command 'Copy' saved 'C:amigentd QUIET'
+    if show('P', 'AMIGENT') then address AMIGENT 'QUIT'
     do 15 while show('P', 'AMIGENT'); address command 'Wait 1'; end
-    if show('P', 'AMIGENT') then call finish 'newbusy', 'The candidate did not stop. Recovery copy retained in' saved
+    if show('P', 'AMIGENT') then call finish 'newbusy', 'The candidate did not stop. The previous one starts with the next boot.'
     signal rollback
   end
 end
