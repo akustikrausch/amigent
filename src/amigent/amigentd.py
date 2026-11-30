@@ -871,12 +871,21 @@ class Amigentd:
         self._need(2)
         self._ok(CMD_MOVE_REL, 0, dx & 0xFFFF, dy & 0xFFFF)
 
+    def windows(self, handle: int = 0) -> list[dict]:
+        """The screen and its windows, front to back, without the gadgets. owner is the
+        address of the task a window belongs to, 0 when not known (amigentd before 1.7.0,
+        which sends the gadgets too)."""
+        return [i for i in self._tree(handle, 2) if i["kind"] != "gadget"]
+
     def ui_tree(self, handle: int = 0) -> list[dict]:
         """A screen (the front one by default), its windows and their gadgets, with
         screen coordinates. amigentd before 1.3.0, or a handle that has gone, answers
         with the front screen: the screen item's handle tells."""
+        return self._tree(handle)
+
+    def _tree(self, handle: int, arg: int = 0) -> list[dict]:
         items = []
-        for f in self._text(CMD_UITREE, handle >> 16, handle & 0xFFFF):
+        for f in self._text(CMD_UITREE, handle >> 16, handle & 0xFFFF, arg=arg):
             if f[0] == "S" and len(f) >= 5:
                 # from amigentd 1.3.0 a sixth field: m a menu is open, h windows are held back
                 hold = f[5][:1] if len(f) >= 6 else ""
@@ -888,7 +897,7 @@ class Amigentd:
             elif f[0] == "W" and len(f) >= 8:
                 items.append({"kind": "window", "id": f[1], "x": int(f[2]), "y": int(f[3]),
                               "w": int(f[4]), "h": int(f[5]), "active": "a" in f[6],
-                              "title": f[7]})
+                              "title": f[7], "owner": int(f[8], 16) if len(f) >= 9 else 0})
             elif f[0] == "G" and len(f) >= 10:
                 items.append({"kind": "gadget", "window": f[1], "id": f[2], "x": int(f[3]),
                               "y": int(f[4]), "w": int(f[5]), "h": int(f[6]), "type": f[7],

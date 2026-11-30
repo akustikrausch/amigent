@@ -7,6 +7,18 @@ Versions follow [semver](https://semver.org). The number lives in
 
 - `amiga_screenshot_color` refuses an empty, negative or impossibly large region with a
   clear message. A width or height of 0 ended in an internal error.
+- `amiga_job` sees a redirection anywhere on the line, as the Shell does, and leaves it
+  alone. `cmd ARG >file` got a second one, so the file was never written. `*>` still only
+  takes the error output. (#59)
+- `amiga_click(window=…)` clicks only if that window is in front at the place.
+  `amiga_ui_click` wants a window with a gadget number, which every window has. (#60)
+- `amiga_windows` lists the windows without their gadgets, with the program's task from
+  amigentd 1.7.0 on; `amiga_window_close` closes one by id and refuses one that is gone,
+  covered or has another title by now. (#61)
+- `amiga_replace_file` replaces one file: backup, copy, CRC-32 check, and the old file
+  back if that fails. (#62)
+- `amiga_arexx_sample` sends an ARexx command every few seconds on the Amiga itself and
+  brings all results back at once, with the CPU load if wanted. (#63)
 
 ## 1.6.0 (2026-11-29)
 

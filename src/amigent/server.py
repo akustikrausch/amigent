@@ -63,7 +63,8 @@ INSTRUCTIONS = """Amigent operates registered Amigas.
   when the text says something is missing. After a click, amiga_screenshot
   (changed=True) shows only what changed.
 - Wait with amiga_wait_window, amiga_wait_text or amiga_wait_change instead of
-  screenshots in a loop; put known sequences into one amiga_do call.
+  screenshots in a loop; put known sequences into one amiga_do call. To watch a
+  program through its ARexx port, amiga_arexx_sample instead of polling.
 - Long commands go through amiga_job, never through amiga_exec; a job that
   outlasts its wait has a number for amiga_jobs, amiga_job_output and
   amiga_break(job=n).
@@ -185,7 +186,7 @@ class _Exec:
 # Another agent on the same Amiga: said once per session before input, looked up again
 # every few minutes. amiga_status always says it.
 INPUT_TOOLS = {"amiga_click", "amiga_type", "amiga_key", "amiga_do", "amiga_start", "amiga_drag",
-               "amiga_click_text", "amiga_ui_click", "amiga_menu_select"}
+               "amiga_click_text", "amiga_ui_click", "amiga_menu_select", "amiga_window_close"}
 OTHERS_RECHECK = 300.0
 
 
@@ -989,19 +990,29 @@ _COMMAND_WORD = re.compile(r'\s*("[^"]*"|\S+)')
 def _redirect(line: str, target: str) -> tuple[str, bool]:
     """line with target as its output redirection, and whether it has one of its own.
 
-    AmigaDOS takes redirections only right after the command word; one at the end
-    of the line reaches the program as an argument (ReadArgs then says "bad number"
-    or "wrong number of arguments"). A line that redirects its output itself keeps it."""
+    The Shell takes a redirection anywhere on the line, but only the first one: a
+    second reaches the program as an argument (ReadArgs then says "bad number" or
+    "wrong number of arguments"). So target goes right after the command word, and
+    a line that redirects its output itself keeps it. Inside quotes, after ; and
+    within a word > is plain text, and *> takes only the error output."""
     m = _COMMAND_WORD.match(line)
     if not m:
         return f"{line} {target}", False
     word, rest = m.group(1), line[m.end():].lstrip()
-    tokens = rest.split()
-    for token in tokens:
-        if token.startswith((">", "*>")):
+    quoted, start = False, True
+    i = 0
+    while i < len(rest):
+        c = rest[i]
+        if quoted and c == "*":
+            i += 1  # *" is a quote in the text
+        elif c == '"':
+            quoted = not quoted
+        elif start and not quoted and c == ">":
             return line, True
-        if not token.startswith("<"):
+        elif start and not quoted and c == ";":
             break
+        start = not quoted and c in " \t"
+        i += 1
     return f"{word} {target}" + (f" {rest}" if rest else ""), False
 
 
@@ -1346,6 +1357,76 @@ def _wait_until(probe, timeout: float, longest: float = 3.0):
 
 CRC_AGAIN = 10.0  # seconds before an unchanged file's CRC is read again (a slow disk reads it for long)
 NO_FILE, IN_USE = (204, 205), 202  # ERROR_DIR_NOT_FOUND, ERROR_OBJECT_NOT_FOUND; ERROR_OBJECT_IN_USE
+
+
+@mcp.tool()
+def amiga_replace_file(local_path: str, amiga_path: str, backup: str) -> str:
+    """Replace one file on the Amiga: backup, copy, check, and the old one back if that fails.
+
+    backup is a folder on the Amiga for the old file, e.g. 'Work:Backup/2026-12-01';
+    it must not hold a file of that name yet. The old file is copied there with its
+    protection and date and compared (CRC-32) before anything is overwritten; the
+    new one is compared afterwards, and if it differs or the copy fails, the old one
+    comes back and is compared as well. The reply has both checksums. A program that
+    is running keeps its old code until it is started again.
+    """
+    src = Path(local_path).expanduser()
+    if not src.is_file():
+        raise AmigaError(f"{src} is not a file")
+    size, crc = src.stat().st_size, files.crc_of(src)
+    ctl = _session().ctl
+    name = amiga_path.replace(":", "/").rsplit("/", 1)[-1]
+    kept = _join(backup, name)
+
+    def there(path: str) -> tuple[int, int] | None:
+        try:
+            found = int(_with_ctl(lambda: ctl.stat(path))["size"])
+        except AmigaError as e:
+            if e.dos_code in NO_FILE:
+                return None
+            if e.code is not None and e.dos_code is None:
+                raise AmigaError("replacing a file needs amigentd 1.3.0 or newer; "
+                                 "run amigent-setup --update") from e
+            raise
+        return found, _with_ctl(lambda: ctl.checksum(path, found))
+
+    def copy(a: str, b: str) -> None:
+        said = _with_ctl(lambda: ctl.exec(f'Copy "{a}" "{b}" CLONE QUIET', timeout=600))
+        if said.rc:
+            raise AmigaError(f"Copy {a} to {b} failed (rc={said.rc}): {said.output.strip()[-200:]}")
+
+    for path in (amiga_path, backup):
+        if '"' in path or "*" in path:
+            raise AmigaError(f"{path!r}: no quotes or asterisks in a path here")
+    old = there(amiga_path)
+    if old is None:
+        raise AmigaError(f"{amiga_path} is not there; amiga_put copies a new file")
+    if old == (size, crc):
+        return f"{amiga_path} is already that file ({size} bytes, CRC-32 {crc:08x}); nothing changed"
+    amiga_mkdir(backup)
+    if there(kept) is not None:
+        raise AmigaError(f"{kept} exists already; choose another backup folder. Nothing was changed")
+    copy(amiga_path, kept)
+    if there(kept) != old:
+        raise AmigaError(f"the backup {kept} differs from {amiga_path}; nothing was changed")
+    guarded = _install_guard([amiga_path]) if _installs_open() else ""
+    try:
+        _with_ctl(lambda: files.put(ctl, src, amiga_path))
+        now = there(amiga_path)
+        problem = None if now == (size, crc) else f"it differs from {src.name} after the copy"
+    except (AmigaError, OSError) as e:
+        problem = str(e)
+    if problem:
+        try:
+            copy(kept, amiga_path)
+            back = there(amiga_path) == old
+        except (AmigaError, OSError) as e:
+            raise AmigaError(f"{amiga_path}: {problem}; and the old file could not be put back ({e}). "
+                             f"It is in {kept}") from e
+        raise AmigaError(f"{amiga_path}: {problem}; the old file is back" + (
+            "" if back else f" but differs from before, see {kept}"))
+    return (f"replaced {amiga_path}: {old[0]} bytes, CRC-32 {old[1]:08x} -> {size} bytes, CRC-32 {crc:08x}, "
+            f"checked; the old one is {kept}" + (f"; {guarded}" if guarded else ""))
 
 
 @mcp.tool()
@@ -1971,6 +2052,16 @@ def _window(which: str) -> dict:
     return hit
 
 
+def _on_top(tree: list[dict], wanted: dict, x: int, y: int) -> None:
+    """Refuses unless wanted is the frontmost window at that place."""
+    top = next((w for w in tree if w["kind"] == "window" and w["x"] <= x < w["x"] + w["w"]
+                and w["y"] <= y < w["y"] + w["h"]), None)
+    if top is None or top["id"] != wanted["id"]:
+        there = f"window {top['id']} {top['title']!r} is there" if top else "no window is there"
+        raise AmigaError(f"window {wanted['id']} {wanted['title']!r} is not in front at ({x},{y}): {there}; "
+                         "nothing was clicked")
+
+
 def _pick_window(wins: list[dict], which: str) -> dict | None:
     """The window with this id, else the frontmost one with which in its title."""
     which = which.casefold()
@@ -2579,6 +2670,63 @@ def amiga_write_text(path: str, text: str) -> str:
 
 
 @mcp.tool()
+def amiga_arexx_sample(port: str, command: str, every: int = 5, seconds: int = 60, cpu: bool = False) -> str:
+    """Send one ARexx command every few seconds on the Amiga itself; one reply at the end.
+
+    For watching a program through its port without polling from here: no network
+    traffic meanwhile, each result with the seconds since the start. every is 1 to
+    600 seconds, seconds 1 to 3600. cpu=True measures the CPU load per task for up
+    to 60 seconds meanwhile. Stops early when the port goes away. Like amiga_job,
+    the sampling goes on if the connection breaks.
+    """
+    every, seconds = max(1, min(int(every), 600)), max(1, min(int(seconds), 3600))
+    if "'" in port or "\n" in command or "\r" in command or not command.strip() or not port.strip():
+        raise AmigaError("give one command on one line and the port's name")
+    quoted = "'" + command.strip().replace("'", "''") + "'"
+    script = f"""/* amigent: one command every {every} s for {seconds} s */
+options results
+options failat 21
+call time('R')
+n = 0
+do forever
+  if ~show('P', '{port}') then do
+    say time('E') 'the port is gone'
+    exit 5
+  end
+  drop result
+  address '{port}' {quoted}
+  code = rc
+  if symbol('RESULT') = 'VAR' then text = result
+  else text = ''
+  say time('E') 'rc='code translate(text, '|', '0A'x)
+  n = n + 1
+  next = n * {every}
+  if next > {seconds} then leave
+  do while time('E') < next
+    left = trunc(next - time('E'))
+    if left < 1 then left = 1
+    address command 'Wait' min(left, 5)
+  end
+end
+exit 0
+"""
+    name = f"RAM:amigent-sample-{os.urandom(4).hex()}.rexx"
+    _with_ctl(lambda: _session().ctl.write_file(name, script.encode("iso-8859-1", "replace")))
+    number = _start_job(f"rx {name}\nDelete {name} QUIET", f"{port}: {command.strip()}")
+    load = ""
+    if cpu:
+        try:
+            load = "\n" + amiga_cpu(seconds=min(seconds, 60))
+        except AmigaError as e:
+            load = f"\nCPU load not measured: {e}"
+    said = _wait_job(number, seconds + 30)
+    if said is None:
+        return (f"job {number} still sampling; amiga_job_output({number}) shows what it has, "
+                f"amiga_break(job={number}) stops it{load}")
+    return said + load
+
+
+@mcp.tool()
 def amiga_put(local_path: str, amiga_path: str) -> str:
     """Copy a local file or directory tree to the Amiga.
 
@@ -3139,6 +3287,69 @@ def amiga_mouse_relative(dx: int, dy: int, exact: bool = False) -> str:
 
 
 @mcp.tool()
+def amiga_windows(screen_id: str = "") -> str:
+    """The front screen's windows, front to back: id, title, place and the program's task.
+
+    Without gadgets, so it is cheap: for a requester a program left open, or what
+    opened meanwhile. amiga_ui_tree has the gadgets, amiga_wait_window waits for
+    one, amiga_window_close closes one. The task needs amigentd 1.7.0. screen_id
+    as in amiga_ui_tree.
+    """
+    handle = _screen_handle(screen_id) if screen_id else 0
+    tree = _with_screen(lambda: _session().screen.windows(handle))
+    if handle and next((i.get("handle") for i in tree if i["kind"] == "screen"), None) != handle:
+        raise AmigaError("that screen has just closed, or amigentd is older than 1.3.0 "
+                         "and only reads the front screen")
+    names = {}
+    if any(w.get("owner") for w in tree):
+        try:
+            names = {t.address: t.label for t in _tasks()}
+        except AmigaError:
+            pass
+    lines = []
+    for i in tree:
+        if i["kind"] == "screen":
+            lines.append(f"screen {i['title']!r} {i['width']}x{i['height']}")
+            if hold := i.get("held"):
+                lines.insert(0, f"note: {HOLD_NOTE[hold]}")
+        else:
+            task = f", task {names[i['owner']]}" if i.get("owner") in names else ""
+            lines.append(f"  window {i['id']} {i['title']!r} ({i['x']},{i['y']} {i['w']}x{i['h']})"
+                         f"{' active' if i['active'] else ''}{task}")
+    return "\n".join(lines) or "no windows"
+
+
+@mcp.tool()
+def amiga_window_close(window: str, title: str = "") -> str:
+    """Close a window with its close gadget. window is its id from amiga_windows.
+
+    Refuses when the window is gone, has no close gadget or is covered there, and
+    with title when its title no longer contains that: an id can be used again.
+    Says whether it closed; a program may ask first or ignore it.
+    """
+    tree = _with_screen(_session().screen.ui_tree)
+    wanted = next((w for w in tree if w["kind"] == "window"
+                   and w["id"].lower().lstrip("0") == window.lower().lstrip("0")), None)
+    if not wanted:
+        raise AmigaError(f"window {window} is gone; amiga_windows lists those that are open")
+    if title.casefold() not in wanted["title"].casefold():
+        raise AmigaError(f"window {window} is now {wanted['title']!r}; nothing was clicked")
+    gadget = next((g for g in tree if g["kind"] == "gadget" and g["window"] == wanted["id"]
+                   and g["type"] == "sys" and g["label"] == "close"), None)
+    if not gadget:
+        raise AmigaError(f"window {window} {wanted['title']!r} has no close gadget")
+    x, y = _centre(gadget)
+    _on_top(tree, wanted, x, y)
+    _with_screen(lambda: _session().screen.click(x, y, "left", False))
+    for _ in range(6):
+        time.sleep(0.3)
+        if all(w["id"] != wanted["id"] for w in _with_screen(_session().screen.windows) if w["kind"] == "window"):
+            return f"closed window {window} {wanted['title']!r}"
+    return (f"clicked the close gadget of {wanted['title']!r}, but the window is still open; "
+            "the program may be asking first, see amiga_windows")
+
+
+@mcp.tool()
 def amiga_ui_tree(pictures: bool = True, screen_id: str = "") -> list:
     """The front screen's windows and gadgets as text, with labels, boxes and numbers.
 
@@ -3285,8 +3496,12 @@ def amiga_ui_click(label: str = "", window: str = "", number: int = -1, button: 
                    double: bool = False) -> str:
     """Click a gadget from amiga_ui_tree by its label, or by its #number within a window.
 
-    window is part of the window's title, or its id from amiga_ui_tree.
+    window is part of the window's title, or its id from amiga_ui_tree; a number
+    needs one, the same number is in every window.
     """
+    if number >= 0 and not window:
+        raise AmigaError("a gadget number needs window=, the id or part of the title; "
+                         "for a window without a title its id from amiga_windows")
     tree = _with_screen(_session().screen.ui_tree)
     windows = {w["id"]: w["title"] for w in tree if w["kind"] == "window"}
     gadgets = [g for g in tree if g["kind"] == "gadget"
@@ -3383,14 +3598,24 @@ def amiga_menu_select(path: str) -> str:
 
 
 @mcp.tool()
-def amiga_click(x: int, y: int, button: str = "left", double: bool = False) -> str:
+def amiga_click(x: int, y: int, button: str = "left", double: bool = False, window: str = "") -> str:
     """Click at screen pixels. button is left, right or middle.
+
+    window, an id from amiga_windows or part of a title, clicks only if that
+    window is frontmost at the place: for a window that may have closed, moved
+    or been covered since you looked.
 
     The right button opens menus only while held; use amiga_menu_select or
     amiga_drag for menus. Avoid short right clicks: on a Directory Opus desktop
     they leave a popup open that holds back every new window and screen until
     Esc is pressed (amiga_key('esc')).
     """
+    if window:
+        tree = _with_screen(_session().screen.windows)
+        wanted = _pick_window([i for i in tree if i["kind"] == "window"], window)
+        if not wanted:
+            raise AmigaError(f"no window matches {window!r} any more; nothing was clicked")
+        _on_top(tree, wanted, x, y)
     _with_screen(lambda: _session().screen.click(x, y, button, double))
     return f"clicked {button} at ({x},{y})"
 

@@ -3193,8 +3193,10 @@ static struct IntuiText *image_text(struct Image *im)
 }
 
 /* want: a screen handle from SCREENS, or 0 for the front screen; a handle that
- * isn't in the list any more gives the front screen (the S line tells which). */
-static BOOL ui_tree(ULONG want, BOOL screen_only)
+ * isn't in the list any more gives the front screen (the S line tells which).
+ * windows_only: no gadgets, and after each title the task its messages go to
+ * (from 1.7.0), only as an address: the port may be going away. */
+static BOOL ui_tree(ULONG want, BOOL screen_only, BOOL windows_only)
 {
     static const char *const sys[] = {"", "size", "drag", "sdrag", "depth", "sdepth",
                                       "zoom", "", "close"};
@@ -3246,8 +3248,14 @@ static BOOL ui_tree(ULONG want, BOOL screen_only)
         if (w->Flags & WFLG_BACKDROP) t_chr(&t, 'b');
         t_tab(&t);
         t_str(&t, w->Title, FALSE);
+        if (windows_only) {
+            struct MsgPort *port = w->UserPort;
+
+            t_tab(&t);
+            t_hex(&t, port && (port->mp_Flags & PF_ACTION) == PA_SIGNAL ? (ULONG)port->mp_SigTask : 0);
+        }
         t_chr(&t, '\n');
-        for (g = w->FirstGadget; g; g = g->NextGadget, n++) {
+        for (g = windows_only ? NULL : w->FirstGadget; g; g = g->NextGadget, n++) {
             UWORD type = g->GadgetType;
             gadget_box(w, g, box);
             t_chr(&t, 'G');
@@ -9298,7 +9306,7 @@ static BOOL command(const UBYTE *c)
     case CMD_FRAME_RGB:
         return frame_rgb(c[1] & 1, x, y, w, h);
     case CMD_UITREE:
-        return ui_tree((ULONG)x << 16 | y, (c[1] & 1) != 0);
+        return ui_tree((ULONG)x << 16 | y, (c[1] & 1) != 0, (c[1] & 2) != 0);
     case CMD_MENUS:
         return menus();
     case CMD_CLIENT:

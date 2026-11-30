@@ -384,10 +384,12 @@ UITREE describes the front screen. From amigentd 1.3.0 `x`/`y` (the command's
 words) may hold another screen's handle from SCREENS, high and low word; a handle
 that has gone, and older amigentd, give the front screen, so the `S` line's
 handle tells which one came. Arg bit 1 sends the `S` line alone, a cheap way to
-learn where the pointer is (older amigentd send the whole tree).
+learn where the pointer is (older amigentd send the whole tree). Arg bit 2, from
+amigentd 1.7.0, leaves the `G` lines out and adds `owner` to the `W` lines: the
+address of the task the window's messages go to, `00000000` when there is none.
 
     S  handle  width  height  title  held  mousex  mousey
-    W  window  x  y  w  h  flags  title
+    W  window  x  y  w  h  flags  title  [owner]
     G  window  gadget  x  y  w  h  type  flags  label
 
 - `held`, from amigentd 1.3.0: `m` while a menu is open (Intuition locks the

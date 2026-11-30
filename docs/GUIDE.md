@@ -232,6 +232,7 @@ starts the old one again.
 | `amiga_jobs`, `amiga_job_output` | the background jobs with number and return code; what a job printed so far |
 | `amiga_list`, `amiga_read_text`, `amiga_write_text` | read directories and files; `amiga_list(protection=True)` with the protection flags |
 | `amiga_put`, `amiga_get` | copy files and directory trees in both directions |
+| `amiga_replace_file` | replace one file: backup, copy, check, and the old one back if that fails |
 | `amiga_mkdir`, `amiga_move`, `amiga_delete` | manage files |
 | `amiga_screen_text` | the text on the screen, window by window, with positions; far cheaper than a picture |
 | `amiga_click_text` | click on visible text, such as a button label |
@@ -245,11 +246,13 @@ starts the old one again.
 | `amiga_pause_screen` | stop all screen reading for a while, so a test or benchmark has the CPU |
 | `amiga_screens`, `amiga_screen_front` | list all screens and which one the chipset output shows, bring one to the front; `amiga_screenshot(screen=...)` pictures one behind without moving it |
 | `amiga_ui_tree`, `amiga_ui_click` | windows and gadgets as text, click a gadget by its label or number |
+| `amiga_windows`, `amiga_window_close` | the windows alone, with the program's task; close one by its id |
 | `amiga_menus`, `amiga_menu_select` | menus as text, pick an item by name |
 | `amiga_click`, `amiga_drag`, `amiga_mouse_move`, `amiga_button` | mouse, including menus and icons |
 | `amiga_type`, `amiga_key` | keyboard, through the Amiga's keymap |
 | `amiga_mouse_relative` | mouse movement for games that ignore the pointer position |
 | `amiga_arexx`, `amiga_rexx_ports` | ARexx commands to any program with an ARexx port |
+| `amiga_arexx_sample` | one ARexx command every few seconds, sent on the Amiga itself, all results in one reply |
 | `amiga_break` | Ctrl-C (or D, E, F) for a running command or a job by its number |
 | `amiga_status`, `amiga_inventory` | memory, volumes, installed programs and versions, the CPU and FPU ("68040 with FPU (68040.library loaded)"); after a crash the guru in words and what happened before |
 | `amiga_update` | is a newer Amigent out, and what is new; with `apply=True` (after the user agrees) updates this PC and every saved Amiga |
