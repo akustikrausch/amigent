@@ -932,21 +932,23 @@ class Viewer:
 
     def _upload_worker(self) -> None:
         while True:
-            job, data = self.uploads.get()
-            try:
-                done = 0
-                while True:
-                    chunk = data[done:done + UPLOAD_CHUNK]
-                    self._ctl(lambda: self.ctl.write_file(job["path"], chunk, append=done > 0))
-                    done += len(chunk)
-                    self.event("upload", state="sending", done=done, **job)
-                    if done >= len(data):
-                        break
-                if self._ctl(lambda: self.ctl.checksum(job["path"])) != zlib.crc32(data):
-                    raise AmigaError("checksum differs after the transfer")
-                self.event("upload", state="done", done=done, **job)
-            except (AmigaError, OSError) as e:
-                self.event("upload", state="failed", error=str(e), **job)
+            self._upload(*self.uploads.get())
+
+    def _upload(self, job: dict, data: bytes) -> None:
+        try:
+            done = 0
+            while True:
+                chunk = data[done:done + UPLOAD_CHUNK]
+                self._ctl(lambda: self.ctl.write_file(job["path"], chunk, append=done > 0))
+                done += len(chunk)
+                self.event("upload", state="sending", done=done, **job)
+                if done >= len(data):
+                    break
+            if self._ctl(lambda: self.ctl.checksum(job["path"])) != zlib.crc32(data):
+                raise AmigaError("checksum differs after the transfer")
+            self.event("upload", state="done", done=done, **job)
+        except (AmigaError, OSError) as e:
+            self.event("upload", state="failed", error=str(e), **job)
 
     def _pause(self, seconds: int) -> None:
         """Stop the Amiga reading its screen for a while, or let it go on (0)."""
