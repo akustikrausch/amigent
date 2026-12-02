@@ -269,6 +269,7 @@
   <button role="menuitemcheckbox" id="m-capture-show" aria-checked="false" hidden><svg><use href="#i-screen"/></svg><span data-i18n="capture_menu_show">Show the capture picture</span></button>
   <button role="menuitemcheckbox" id="m-capture-corner" aria-checked="false" hidden><svg><use href="#i-screen"/></svg><span data-i18n="capture_menu_corner">Capture picture in a corner</span></button>
   <button role="menuitem" id="m-capture"><svg><use href="#i-screen"/></svg><span data-i18n="capture_menu">Capture device…</span></button>
+  <button role="menuitem" id="m-images"><svg><use href="#i-download"/></svg><span data-i18n="images_menu">Files in a backup…</span></button>
   <button role="menuitem" id="m-restart" class="danger"><svg><use href="#i-restart"/></svg><span data-i18n="restart">Restart Amiga…</span></button>
   <div class="sep" role="separator"></div>
   <div class="lbl" role="presentation">Amigent</div>
@@ -315,6 +316,28 @@
     <div class="buttons">
       <button value="cancel" data-i18n="cancel">Cancel</button>
       <button id="preview-go" value="send" class="primary" data-i18n="send">Send</button>
+<dialog id="images-dialog" aria-labelledby="images-title">
+  <form method="dialog">
+    <h3 id="images-title" data-i18n="images_title">Files in a backup</h3>
+    <label for="image-path" data-i18n="images_image">Disk image on this PC</label>
+    <input id="image-path" list="image-choices" autocomplete="off" spellcheck="false" data-i18n-placeholder="images_path_hint">
+    <datalist id="image-choices"></datalist>
+    <div id="image-parts" class="chips"></div>
+    <input id="image-search" type="search" autocomplete="off" spellcheck="false" data-i18n-placeholder="images_search">
+    <div class="browser">
+      <ul id="image-files" class="files" aria-label="Files in the image" data-i18n-aria="images_files"></ul>
+    </div>
+    <div id="image-picked" class="picked" hidden>
+      <p id="image-info" class="hint"></p>
+      <label for="image-target" data-i18n="images_target">Back to this place on the Amiga</label>
+      <input id="image-target" autocomplete="off" spellcheck="false">
+      <label for="image-backup" data-i18n="images_backup">Folder for the present file</label>
+      <input id="image-backup" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="buttons">
+      <button value="cancel" data-i18n="close">Close</button>
+      <button id="image-save" type="button" data-i18n="images_save" disabled>Save to the PC</button>
+      <button id="image-back" type="button" class="primary" data-i18n="images_back" disabled>Back to the Amiga</button>
     </div>
   </form>
 </dialog>

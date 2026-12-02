@@ -940,6 +940,27 @@ class Viewer:
             raise AmigaError(f"{path} is larger than {MAX_DOWNLOAD >> 20} MB")
         return self._ctl(lambda: self.ctl.read_file(path))
 
+    # a backup image on this PC (#67): browse, take a file, bring one back
+
+    def image_list(self) -> list[dict]:
+        from . import imagebrowser
+        return imagebrowser.found()
+
+    def image_browse(self, image: str, partition: str, folder: str, pattern: str) -> dict:
+        from . import imagebrowser
+        return imagebrowser.browse(image, partition, folder, pattern)
+
+    def image_take(self, image: str, partition: str, path: str) -> tuple[str, bytes]:
+        from . import imagebrowser
+        name, data = imagebrowser.take(image, partition, path)
+        if len(data) > MAX_DOWNLOAD:
+            raise ValueError(f"{name} is larger than {MAX_DOWNLOAD >> 20} MB")
+        return name, data
+
+    def image_restore(self, image: str, partition: str, path: str, amiga_path: str, backup: str) -> str:
+        from . import imagebrowser
+        return imagebrowser.bring_back(self.ctl, image, partition, path, amiga_path, backup, run=self._ctl)
+
     def read_clipboard(self) -> str:
         try:
             size = int(self._ctl(lambda: self.ctl.stat(CLIPBOARD)).get("size", 0) or 0)

@@ -43,10 +43,15 @@ Versions follow [semver](https://semver.org). The number lives in
   and with directory caches), read only: list, search, take files out with date,
   protection and comment. A manifest next to the image is used when there is one.
   `amiga_image_compare` shows what differs on the Amiga now, `amiga_image_diff` between
-  two images. PFS3, SFS and long file names are named, not read yet. (#67)
+  two images. PFS3 is read too, and Amiga disks inside the MBR of a PiStorm SD card
+  image. SFS and long file names are named, not read yet. (#67)
+- The remote desktop browses a backup image: More, Files in a backup. It lists and
+  searches a partition, saves a file to the PC, and brings one back to the Amiga the
+  way `amiga_replace_file` does, with the present file kept in a backup folder. (#67)
 - `amiga_twin` makes a WinUAE configuration from what Amigent knows about an Amiga and
   runs it on a working copy of its disk image, with stop, diff (files, startup scripts,
-  assigns), reset and discard. The Kickstart is a file the user names or one read from
+  assigns, what got loaded), reset and discard. `boot` measures the time until the
+  copy's own amigentd answers. The Kickstart is a file the user names or one read from
   their own Amiga in a separate step. What a twin cannot be is said with it. (#68)
 - `scripts/make_release.py` packs the release archive on the PC, in Python: `-lh5-`, level 1
   headers as the Amiga's LhA writes them, protection bits, file comments and one date for

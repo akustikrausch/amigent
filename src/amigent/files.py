@@ -275,3 +275,71 @@ def _get_tree(ch: AmigaChannel, source: str, target: Path, pacer=None) -> str:
         raise _failure(len(todo) - len(errors), len(files), errors)
     skipped = f", {len(unchanged)} unchanged ones skipped" if unchanged else ""
     return f"saved {len(todo)} file(s), {total} bytes, to {target}{skipped}"
+
+
+NO_FILE, IN_USE = (204, 205), 202  # ERROR_DIR_NOT_FOUND, ERROR_OBJECT_NOT_FOUND; ERROR_OBJECT_IN_USE
+
+
+def replace(ctl, src: Path, amiga_path: str, backup: str, run=lambda fn: fn(),
+            mkdir=None, guard=lambda: "") -> str:
+    """Replace one file on the Amiga: the old one copied to backup and compared first,
+    the new one compared after, and the old one back if that fails (amiga_replace_file).
+
+    run wraps each call to the Amiga (a lock, a reconnect); mkdir makes the backup
+    folder; guard() may note the change for an open installation record."""
+    mkdir = mkdir or (lambda path: run(lambda: makedirs(ctl, path)))
+    if not src.is_file():
+        raise AmigaError(f"{src} is not a file")
+    size, crc = src.stat().st_size, crc_of(src)
+    name = amiga_path.replace(":", "/").rsplit("/", 1)[-1]
+    kept = join_path(backup, name)
+
+    def there(path: str) -> tuple[int, int] | None:
+        try:
+            found = int(run(lambda: ctl.stat(path))["size"])
+        except AmigaError as e:
+            if e.dos_code in NO_FILE:
+                return None
+            if e.code is not None and e.dos_code is None:
+                raise AmigaError("replacing a file needs amigentd 1.3.0 or newer; "
+                                "run amigent-setup --update") from e
+            raise
+        return found, run(lambda: ctl.checksum(path, found))
+
+    def copy(a: str, b: str) -> None:
+        said = run(lambda: ctl.exec(f'Copy "{a}" "{b}" CLONE QUIET', timeout=600))
+        if said.rc:
+            raise AmigaError(f"Copy {a} to {b} failed (rc={said.rc}): {said.output.strip()[-200:]}")
+
+    for path in (amiga_path, backup):
+        if '"' in path or "*" in path:
+            raise AmigaError(f"{path!r}: no quotes or asterisks in a path here")
+    old = there(amiga_path)
+    if old is None:
+        raise AmigaError(f"{amiga_path} is not there; amiga_put copies a new file")
+    if old == (size, crc):
+        return f"{amiga_path} is already that file ({size} bytes, CRC-32 {crc:08x}); nothing changed"
+    mkdir(backup)
+    if there(kept) is not None:
+        raise AmigaError(f"{kept} exists already; choose another backup folder. Nothing was changed")
+    copy(amiga_path, kept)
+    if there(kept) != old:
+        raise AmigaError(f"the backup {kept} differs from {amiga_path}; nothing was changed")
+    guarded = guard()
+    try:
+        run(lambda: put(ctl, src, amiga_path))
+        now = there(amiga_path)
+        problem = None if now == (size, crc) else f"it differs from {src.name} after the copy"
+    except (AmigaError, OSError) as e:
+        problem = str(e)
+    if problem:
+        try:
+            copy(kept, amiga_path)
+            back = there(amiga_path) == old
+        except (AmigaError, OSError) as e:
+            raise AmigaError(f"{amiga_path}: {problem}; and the old file could not be put back ({e}). "
+                             f"It is in {kept}") from e
+        raise AmigaError(f"{amiga_path}: {problem}; the old file is back" + (
+            "" if back else f" but differs from before, see {kept}"))
+    return (f"replaced {amiga_path}: {old[0]} bytes, CRC-32 {old[1]:08x} -> {size} bytes, CRC-32 {crc:08x}, "
+            f"checked; the old one is {kept}" + (f"; {guarded}" if guarded else ""))

@@ -194,3 +194,172 @@ def rdb_disk(parts: list[tuple[str, int, bytes]], heads: int = 1, sectors: int =
         disk[cyl_no * cyl:cyl_no * cyl + len(body)] = body
         cyl_no += ncyl
     return bytes(disk)
+
+
+class PfsVolume:
+    """A PFS3 partition: root block with extension, index or super blocks, anode
+    blocks, directories over several directory blocks, fragmented files."""
+
+    SPLIT, DIREXT, EXT, SUPER, LARGE = 0x2, 0x4, 0x20, 0x80, 0x800
+
+    def __init__(self, sectors: int = 8192, label: str = "Work", rbs: int = 1024, superindex: bool = True,
+                 dostype: bytes = b"PFS\x03"):
+        self.sectors, self.rbs, self.step = sectors, rbs, rbs // 512
+        self.superindex, self.dostype = superindex, dostype
+        self.data = bytearray(sectors * 512)
+        self.label = label
+        self.next_res = 2  # the root block
+        self.next_data = sectors // 4
+        self.anodes: list[tuple[int, int, int]] = [(0, 0, 0)] * 6  # 0-4 reserved, 5 the root dir
+        self.dirs: dict[int, list[bytes]] = {5: []}
+        self.apb = (rbs - 16) // 12
+        self.root = self._res()
+
+    def _res(self) -> int:
+        n = self.next_res
+        self.next_res += self.step
+        assert self.next_res < self.sectors // 4
+        return n
+
+    def _nr(self, index: int) -> int:
+        seq, off = divmod(index, self.apb)
+        return seq << 16 | off
+
+    def _anode(self, size, blk, nxt=0) -> int:
+        self.anodes.append((size, blk, nxt))
+        return len(self.anodes) - 1
+
+    def _data(self, body: bytes, fragments: int) -> int:
+        """Anode nr of the chain holding body, in fragments with gaps between them."""
+        sectors = max(1, (len(body) + 511) // 512)
+        per = max(1, -(-sectors // fragments))
+        indices, at = [], 0
+        while at < sectors:
+            n = min(per, sectors - at)
+            blk = self.next_data
+            self.next_data += n + 3  # a gap: the next part is elsewhere
+            chunk = body[at * 512:(at + n) * 512]
+            self.data[blk * 512:blk * 512 + len(chunk)] = chunk
+            indices.append(self._anode(n, blk))
+            at += n
+        for a, b in zip(indices, indices[1:]):
+            size, blk, _ = self.anodes[a]
+            self.anodes[a] = (size, blk, self._nr(b))
+        return self._nr(indices[0])
+
+    @staticmethod
+    def entry(kind, anode, fsize, name, date=(0, 0, 0), comment="", protection=0, extra=None):
+        raw_name, raw_comment = name.encode("iso-8859-1"), comment.encode("iso-8859-1")
+        body = struct.pack(">bIIHHHBB", kind, anode, fsize & 0xFFFFFFFF, *date, protection & 0xFF,
+                           len(raw_name)) + raw_name + bytes([len(raw_comment)]) + raw_comment
+        size = 1 + len(body)
+        size += size & 1
+        tail = b""
+        if extra:
+            words = [0] * 11
+            for i, w in extra.items():
+                words[i] = w
+            flag = sum(1 << i for i, w in enumerate(words) if w)
+            tail = b"".join(struct.pack(">H", words[i]) for i in reversed(range(11)) if words[i])
+            tail += struct.pack(">H", flag)
+        out = bytes([size + len(tail)]) + body + bytes(size - 1 - len(body)) + tail
+        assert len(out) < 256
+        return out
+
+    def mkdir(self, parent: int, name: str, date=(0, 0, 0), comment=""):
+        nr = self._nr(self._anode(0, 0))  # filled in when the blocks are laid out
+        self.dirs[nr] = []
+        self.dirs[parent].append(self.entry(2, nr, 0, name, date, comment))
+        return nr
+
+    def add(self, parent, name, body, date=(0, 0, 0), comment="", protection=0, fragments=1,
+            high_protection=0):
+        nr = self._data(body, fragments) if body else 0
+        extra = {4: high_protection >> 16, 5: high_protection & 0xFF00} if high_protection else None
+        self.dirs[parent].append(self.entry(-3, nr, len(body), name, date, comment,
+                                            protection | high_protection, extra))
+        return nr
+
+    def softlink(self, parent, name, target):
+        raw = target.encode("iso-8859-1")
+        nr = self._data(raw, 1)
+        self.dirs[parent].append(self.entry(3, nr, len(raw), name))
+
+    def _lay_out_dirs(self):
+        for nr, entries in self.dirs.items():
+            blocks, cur = [], []
+            for e in entries:
+                if 20 + sum(map(len, cur)) + len(e) + 1 > self.rbs:
+                    blocks.append(cur)
+                    cur = []
+                cur.append(e)
+            blocks.append(cur)
+            first = None
+            prev = None
+            for entries_ in blocks:
+                blk = self._res()
+                raw = bytearray(self.rbs)
+                raw[:2] = b"DB"
+                struct.pack_into(">II", raw, 12, nr, 0)
+                at = 20
+                for e in entries_:
+                    raw[at:at + len(e)] = e
+                    at += len(e)
+                self.data[blk * 512:blk * 512 + self.rbs] = raw
+                if first is None:
+                    first = blk
+                    index = (nr >> 16) * self.apb + (nr & 0xFFFF)
+                    self.anodes[index] = (1, blk, 0)
+                    prev = index
+                else:
+                    new = self._anode(1, blk)
+                    size, b, _ = self.anodes[prev]
+                    self.anodes[prev] = (size, b, self._nr(new))
+                    prev = new
+            self.dir_blocks = getattr(self, "dir_blocks", 0) + len(blocks)
+
+    def bytes(self) -> bytes:
+        self._lay_out_dirs()
+        ab_blocks = []
+        for seq in range(-(-len(self.anodes) // self.apb)):
+            blk = self._res()
+            raw = bytearray(self.rbs)
+            raw[:2] = b"AB"
+            struct.pack_into(">I", raw, 8, seq)
+            for off, a in enumerate(self.anodes[seq * self.apb:(seq + 1) * self.apb]):
+                struct.pack_into(">III", raw, 16 + 12 * off, *a)
+            self.data[blk * 512:blk * 512 + self.rbs] = raw
+            ab_blocks.append(blk)
+        ib = self._res()
+        raw = bytearray(self.rbs)
+        raw[:2] = b"IB"
+        for i, b in enumerate(ab_blocks):
+            struct.pack_into(">I", raw, 12 + 4 * i, b)
+        self.data[ib * 512:ib * 512 + self.rbs] = raw
+        ext = self._res()
+        raw = bytearray(self.rbs)
+        raw[:2] = b"EX"
+        options = self.SPLIT | self.DIREXT | self.EXT
+        if self.superindex:
+            sb = self._res()
+            sraw = bytearray(self.rbs)
+            sraw[:2] = b"SB"
+            struct.pack_into(">I", sraw, 12, ib)
+            self.data[sb * 512:sb * 512 + self.rbs] = sraw
+            struct.pack_into(">I", raw, 64, sb)
+            options |= self.SUPER
+        self.data[ext * 512:ext * 512 + self.rbs] = raw
+        root = bytearray(self.rbs)
+        root[:4] = b"PFS\x01"
+        struct.pack_into(">I", root, 4, options)
+        raw_label = self.label.encode("iso-8859-1")
+        root[20] = len(raw_label)
+        root[21:21 + len(raw_label)] = raw_label
+        struct.pack_into(">IIIHH", root, 52, self.next_res, 2, 0, self.rbs, self.step)
+        struct.pack_into(">I", root, 84, self.sectors)
+        struct.pack_into(">I", root, 88, ext)
+        if not self.superindex:
+            struct.pack_into(">I", root, 116, ib)
+        self.data[2 * 512:2 * 512 + self.rbs] = root
+        self.data[:4] = self.dostype
+        return bytes(self.data)

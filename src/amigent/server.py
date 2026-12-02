@@ -1420,63 +1420,9 @@ def amiga_replace_file(local_path: str, amiga_path: str, backup: str) -> str:
     comes back and is compared as well. The reply has both checksums. A program that
     is running keeps its old code until it is started again.
     """
-    src = Path(local_path).expanduser()
-    if not src.is_file():
-        raise AmigaError(f"{src} is not a file")
-    size, crc = src.stat().st_size, files.crc_of(src)
-    ctl = _session().ctl
-    name = amiga_path.replace(":", "/").rsplit("/", 1)[-1]
-    kept = _join(backup, name)
-
-    def there(path: str) -> tuple[int, int] | None:
-        try:
-            found = int(_with_ctl(lambda: ctl.stat(path))["size"])
-        except AmigaError as e:
-            if e.dos_code in NO_FILE:
-                return None
-            if e.code is not None and e.dos_code is None:
-                raise AmigaError("replacing a file needs amigentd 1.3.0 or newer; "
-                                 "run amigent-setup --update") from e
-            raise
-        return found, _with_ctl(lambda: ctl.checksum(path, found))
-
-    def copy(a: str, b: str) -> None:
-        said = _with_ctl(lambda: ctl.exec(f'Copy "{a}" "{b}" CLONE QUIET', timeout=600))
-        if said.rc:
-            raise AmigaError(f"Copy {a} to {b} failed (rc={said.rc}): {said.output.strip()[-200:]}")
-
-    for path in (amiga_path, backup):
-        if '"' in path or "*" in path:
-            raise AmigaError(f"{path!r}: no quotes or asterisks in a path here")
-    old = there(amiga_path)
-    if old is None:
-        raise AmigaError(f"{amiga_path} is not there; amiga_put copies a new file")
-    if old == (size, crc):
-        return f"{amiga_path} is already that file ({size} bytes, CRC-32 {crc:08x}); nothing changed"
-    amiga_mkdir(backup)
-    if there(kept) is not None:
-        raise AmigaError(f"{kept} exists already; choose another backup folder. Nothing was changed")
-    copy(amiga_path, kept)
-    if there(kept) != old:
-        raise AmigaError(f"the backup {kept} differs from {amiga_path}; nothing was changed")
-    guarded = _install_guard([amiga_path]) if _installs_open() else ""
-    try:
-        _with_ctl(lambda: files.put(ctl, src, amiga_path))
-        now = there(amiga_path)
-        problem = None if now == (size, crc) else f"it differs from {src.name} after the copy"
-    except (AmigaError, OSError) as e:
-        problem = str(e)
-    if problem:
-        try:
-            copy(kept, amiga_path)
-            back = there(amiga_path) == old
-        except (AmigaError, OSError) as e:
-            raise AmigaError(f"{amiga_path}: {problem}; and the old file could not be put back ({e}). "
-                             f"It is in {kept}") from e
-        raise AmigaError(f"{amiga_path}: {problem}; the old file is back" + (
-            "" if back else f" but differs from before, see {kept}"))
-    return (f"replaced {amiga_path}: {old[0]} bytes, CRC-32 {old[1]:08x} -> {size} bytes, CRC-32 {crc:08x}, "
-            f"checked; the old one is {kept}" + (f"; {guarded}" if guarded else ""))
+    return files.replace(_session().ctl, Path(local_path).expanduser(), amiga_path, backup,
+                         run=_with_ctl, mkdir=lambda path: amiga_mkdir(path),
+                         guard=lambda: _install_guard([amiga_path]) if _installs_open() else "")
 
 
 @mcp.tool()
@@ -2973,8 +2919,9 @@ def amiga_image_list(image: str, partition: str = "", folder: str = "", pattern:
     without it the partitions are listed, and the files too when there is only
     one. folder lists one folder ('S', 'Devs/Monitors'); recursive=True all below
     it; pattern ('#?.library', 'S/User-#?') searches the whole partition. A line:
-    size, protection (hsparwed), date, path, '; comment'. OFS and FFS are read;
-    PFS3 and SFS are named, not read yet. Nothing is changed.
+    size, protection (hsparwed), date, path, '; comment'. OFS, FFS and PFS3 are
+    read, also inside a PiStorm SD card image; SFS is named, not read yet.
+    Nothing is changed.
     """
     from . import hdimage
     with _open_image(image) as img:
@@ -3125,8 +3072,27 @@ def _read_kickstart() -> bytes:
     return b"".join(parts)
 
 
+def _twin_look(port: int = 0) -> tuple[str, list[str]] | None:
+    """The copy's amigentd on this PC (WinUAE's bsdsocket): ('ok', LOADED lines) or
+    ('said', its refusal) once it answers; None while nobody listens."""
+    from .channel import AmigaChannel
+    chan = AmigaChannel(_session().host, port or SCREEN_PORT, timeout=5, address="127.0.0.1")
+    try:
+        chan.connect()
+    except AmigaError as e:
+        if "cannot reach amigentd" in str(e):
+            return None
+        return "said", [str(e)]
+    try:
+        return "ok", chan.loaded()
+    except AmigaError as e:
+        return "said", [f"LOADED: {e}"]
+    finally:
+        chan.close()
+
+
 @mcp.tool()
-def amiga_twin(action: str = "status", image: str = "", kickstart: str = "") -> str:
+def amiga_twin(action: str = "status", image: str = "", kickstart: str = "", wait: float = 180) -> str:
     """A test twin: a copy of this Amiga in WinUAE, to try a driver, patch or installer first.
 
     action: read_kickstart (reads the Kickstart ROM from this Amiga into
@@ -3134,9 +3100,13 @@ def amiga_twin(action: str = "status", image: str = "", kickstart: str = "") -> 
     (image: the Amiga's disk image backup, an .hdf; kickstart: a ROM file the
     user names, else the one read before; writes a WinUAE configuration from
     this Amiga's CPU, FPU, memory and screen, on a working copy of the image),
-    start, stop, status, diff (files, startup scripts and assigns: the copy
-    against the backup), reset (the copy back to the backup) or discard (the
-    twin is removed; the backup stays). The reply says what a twin cannot be.
+    start, boot (waits up to wait seconds for the copy's own amigentd: the time
+    to boot, and what got loaded; the first look is the baseline), stop, status,
+    diff (files, startup scripts and assigns: the copy against the backup; what
+    got loaded against the baseline while the twin runs), reset (the copy back
+    to the backup) or discard (the twin is removed; the backup stays). The copy's
+    amigentd is reached on this PC through WinUAE's bsdsocket emulation, with
+    the real Amiga's key and certificate, which the copy has. The reply says what a twin cannot be.
     Doing the same on the real Amiga afterwards needs the user's agreement and
     amiga_install_begin.
     """
@@ -3181,8 +3151,31 @@ def amiga_twin(action: str = "status", image: str = "", kickstart: str = "") -> 
                 return "no twin of this Amiga; amiga_twin(action='create', image=...) makes one"
             pid = twin.running(name)
             return json.dumps({**data, "running": bool(pid), "pid": pid}, indent=1)
+        if action == "boot":
+            seconds, look = twin.wait_boot(name, _twin_look, wait)
+            if seconds is None:
+                return (f"no answer from the copy's amigentd within {wait:g} s. It needs to start from "
+                        "the copy's startup scripts, and its network is WinUAE's bsdsocket emulation; "
+                        "a TCP/IP stack started in the copy may take the sockets over")
+            kind, lines = look
+            if kind != "ok":
+                return f"the copy's amigentd answered after {seconds} s but: {lines[0]}"
+            changed = twin.note_loaded(name, twin.loaded_names(lines))
+            return (f"the copy's amigentd answered {seconds} s after WinUAE started\n"
+                    + (f"loaded, against the first boot:\n{changed}" if changed else
+                       "what is loaded now is the baseline for diff"))
         if action == "diff":
-            return "\n".join(twin.diff(name))
+            lines = twin.diff(name)
+            base = twin.state(name).get("loaded_baseline")
+            look = _twin_look() if twin.running(name) else None
+            if look and look[0] == "ok" and base is not None:
+                changed = twin.loaded_diff(base, twin.loaded_names(look[1]))
+                lines.append("loaded, against the first boot: " + ("no change" if not changed else ""))
+                lines += ["  " + x for x in changed]
+            else:
+                lines.append("what got loaded: not compared; it needs the twin running and its amigentd "
+                             "answering (amiga_twin(action='boot'))")
+            return "\n".join(lines)
         if action == "reset":
             data = twin.reset(name)
             return f"{data['work']} is a fresh copy of {data['original']} again"
@@ -3195,7 +3188,7 @@ def amiga_twin(action: str = "status", image: str = "", kickstart: str = "") -> 
         if isinstance(e, hdimage.ImageError):
             raise AmigaError(str(e)) from None
         raise
-    raise AmigaError("action: read_kickstart, create, start, stop, status, diff, reset or discard")
+    raise AmigaError("action: read_kickstart, create, start, boot, stop, status, diff, reset or discard")
 
 
 @mcp.tool()

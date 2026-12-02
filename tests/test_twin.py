@@ -263,7 +263,7 @@ def test_start_stop_diff_reset_discard(made):
     assert "1 new, 1 changed, 0 removed" in said
     assert "+Assign Libs: SYS:MoreLibs ADD" in said
     assert "assigns: + Libs: SYS:MoreLibs ADD" in said
-    assert "Not compared" in said
+    assert "time to boot: not measured" in said and "what got loaded: not compared" in said
 
     assert "fresh copy" in server.amiga_twin("reset")
     assert open(data["work"], "rb").read() == made.backup.read_bytes()
@@ -271,3 +271,53 @@ def test_start_stop_diff_reset_discard(made):
     assert "removed" in server.amiga_twin("discard")
     assert made.backup.is_file() and not os.path.exists(data["work"])
     assert "no twin" in server.amiga_twin("status")
+
+
+LOADED_1 = ["L\texec.library\t47\t5\t20\t00000400\t0\t0", "D\tscsi.device\t47\t3\t1\t00001000\t0\t0",
+            "M\tbsdsocket.library\t4\t00f00000\t00f00100"]
+LOADED_2 = ["L\texec.library\t47\t5\t20\t00000400\t0\t0", "D\tscsi.device\t47\t4\t1\t00001000\t0\t0",
+            "L\tnew.library\t1\t0\t1\t00002000\t0\t0"]
+
+
+def test_boot_time_and_what_got_loaded(made, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(twin.time, "monotonic", lambda: clock[0])
+    server.amiga_twin("start")
+    answers = iter([None, None, ("ok", LOADED_1)])
+
+    def look(port=0):
+        clock[0] += 20
+        return next(answers)
+
+    monkeypatch.setattr(server, "_twin_look", look)
+    monkeypatch.setattr(twin.time, "sleep", lambda s: None)
+    said = server.amiga_twin("boot", wait=300)
+    assert "answered 60.0 s after" in said and "baseline" in said
+    assert twin.state(made.name)["loaded_baseline"]["resident bsdsocket.library"] == "4"
+
+    monkeypatch.setattr(server, "_twin_look", lambda port=0: ("ok", LOADED_2))
+    said = server.amiga_twin("diff")
+    assert "time to boot (to amigentd's first answer): 60.0 s" in said
+    assert "+ library new.library 1.0" in said and "~ device scsi.device 47.3 -> 47.4" in said
+    assert "- resident bsdsocket.library 4" in said
+
+
+def test_boot_without_an_answer(made, monkeypatch):
+    server.amiga_twin("start")
+    clock = [0.0]
+
+    def tick():
+        clock[0] += 1
+        return clock[0]
+
+    monkeypatch.setattr(twin.time, "monotonic", tick)
+    monkeypatch.setattr(twin.time, "sleep", lambda s: None)
+    monkeypatch.setattr(server, "_twin_look", lambda port=0: None)
+    assert "no answer" in server.amiga_twin("boot", wait=5)
+    monkeypatch.setattr(server, "_twin_look", lambda port=0: ("said", ["amigentd refused the key"]))
+    assert "refused the key" in server.amiga_twin("boot", wait=5)
+
+
+def test_boot_needs_a_running_twin(made):
+    with pytest.raises(AmigaError, match="not running"):
+        server.amiga_twin("boot", wait=1)
