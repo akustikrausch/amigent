@@ -8,6 +8,7 @@ are not sent at all. amigactld can't pipeline; it gets the old one-by-one walk.
 
 from __future__ import annotations
 
+import os
 import zlib
 from pathlib import Path, PurePosixPath
 
@@ -203,8 +204,20 @@ def get(ctl, source: str, target: Path) -> str:
 
 def _save(target: Path, data: bytes) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
+    _write_whole(target, data)
     return f"saved {len(data)} bytes to {target}"
+
+
+def _write_whole(target: Path, data: bytes) -> None:
+    """The new file under a name next to it, then in place: a full disk keeps the old one."""
+    part = target.with_name(target.name + ".amigent-part")
+    try:
+        with part.open("wb") as f:
+            f.write(data)
+        os.replace(part, target)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def _get_tree(ch: AmigaChannel, source: str, target: Path) -> str:
@@ -229,7 +242,7 @@ def _get_tree(ch: AmigaChannel, source: str, target: Path) -> str:
             if isinstance(data, AmigaError):
                 errors.append((f, data))
             else:
-                (target / f).write_bytes(data)
+                _write_whole(target / f, data)
                 total += len(data)
     if errors:
         raise _failure(len(todo) - len(errors), len(files), errors)

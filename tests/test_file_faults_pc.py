@@ -28,7 +28,6 @@ from faultlog import fuzz_runs, fuzz_seed, record
 from fakeamiga import FakeAmiga
 
 # Cases that found a real bug; each mark goes with the fix for it.
-GET_BUG = pytest.mark.xfail(strict=True, reason="get wrote straight over the local file: a full disk left half")
 UPLOAD_BUG = pytest.mark.xfail(strict=True, reason="the viewer's upload replaced the file with its first piece")
 RESUME_BUG = pytest.mark.xfail(strict=True, reason="the resumable upload took any shorter file for its own start")
 
@@ -256,7 +255,6 @@ class _Filling(io.RawIOBase):
         self.close()
 
 
-@GET_BUG
 def test_get_keeps_the_old_local_file_when_this_disk_is_full(amiga, tmp_path, monkeypatch):
     amiga.add("Work:d/file", SMALL)
     local = tmp_path / "file"
@@ -272,7 +270,6 @@ def test_get_keeps_the_old_local_file_when_this_disk_is_full(amiga, tmp_path, mo
     assert local.read_bytes() == SMALL
 
 
-@GET_BUG
 @pytest.mark.parametrize("nth", [1, 3, 6])
 def test_get_tree_keeps_old_local_files_when_this_disk_fills_up(amiga, tmp_path, monkeypatch, nth):
     src = make_tree(tmp_path / "src", b"v2")
