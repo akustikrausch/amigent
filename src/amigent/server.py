@@ -1001,6 +1001,15 @@ def amiga_job(command: str, wait: float = 600) -> str:
             f"amiga_break(job={number}) stops it")
 
 
+_SCRIPT_WORDS = {"if", "else", "endif", "skip", "lab", "quit", "failat", "endcli", "endshell"}
+
+
+def _script_word(line: str) -> bool:
+    """A line that steers the script itself (If, Lab, .key ...) and takes no redirection."""
+    word = line.strip().split(None, 1)[0].lower() if line.strip() else ""
+    return word.startswith(".") or word.startswith(";") or word in _SCRIPT_WORDS
+
+
 def _start_job(command: str, title: str = "") -> int:
     """Starts command (one or more lines) as a background job; its number.
     title stands in amiga_jobs instead of the command."""
@@ -1008,11 +1017,20 @@ def _start_job(command: str, title: str = "") -> int:
     out, done, cli = (_job_file(number, k) for k in ("out", "done", "cli"))
     lines = [x for x in command.strip().splitlines() if x.strip()]
     extra = []
-    if len(lines) > 1:  # a redirection only takes one line: several go as a script of their own
-        extra = [Request.write(_job_file(number, "lines"), ("\n".join(lines) + "\n").encode("iso-8859-1", "replace"))]
-        command = f"Execute {_job_file(number, 'lines')}"
     me = _amigentd_path()
-    if me:  # 1.4.0: output through a pipe, readable while the job runs
+    if len(lines) > 1:
+        # Several lines go as a script of their own. Execute only hands its lines to
+        # the Shell and returns, so a redirection of Execute itself is over before
+        # they run (their output went to the cli file): each line appends on its own.
+        text = "".join((x if _script_word(x) else _redirect(x, f">>{out}")[0]) + "\n" for x in lines)
+        extra = [Request.write(_job_file(number, "lines"), text.encode("iso-8859-1", "replace"))]
+        marker = _job_file(number, "rc" if me else "done")
+        script = (
+            "FailAt 21\nChangeTaskPri -5\n"
+            f"Execute {_job_file(number, 'lines')}\n"
+            f'Echo >{marker} "$RC"\n'
+        )
+    elif me:  # 1.4.0: output through a pipe, readable while the job runs
         pipe = f"PIPE:amigent-job-{number}"
         line, own = _redirect(command, f">{pipe}")
         script = (

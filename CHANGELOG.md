@@ -45,6 +45,9 @@ Versions follow [semver](https://semver.org). The number lives in
 - `amiga_job` sees a redirection anywhere on the line, as the Shell does, and leaves it
   alone. `cmd ARG >file` got a second one, so the file was never written. `*>` still only
   takes the error output. (#59)
+- A job of several lines (`amiga_job`, the installation backup, `amiga_arexx_sample`) kept
+  its output in the wrong file: Execute hands its lines to the Shell and returns, so its
+  redirection ended before they ran. Each line now appends to the job's output itself.
 - `amiga_click(window=…)` clicks only if that window is in front at the place.
   `amiga_ui_click` wants a window with a gadget number, which every window has. (#60)
 - `amiga_windows` lists the windows without their gadgets, with the program's task from

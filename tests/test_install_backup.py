@@ -118,7 +118,11 @@ class SimAmiga:
             redirect = re.match(r"(\S+) >>(\S+)(?: (.*))?$", line)
             if redirect:
                 m = redirect.group(1) == "Execute" and re.fullmatch(r"\S+", redirect.group(3) or "")
-                rc, said = self.run(redirect.group(3)) if m else (0, "")
+                if m:
+                    rc, said = self.run(redirect.group(3))
+                else:  # the command itself, its output into the file
+                    self.data["RAM:sim-line"] = f"{redirect.group(1)} {redirect.group(3) or ''}".encode("iso-8859-1")
+                    rc, said = self.run("RAM:sim-line")
                 self.write_file(redirect.group(2), said.encode("iso-8859-1"), append=True)
                 continue
             words = re.findall(r'"[^"]*"|\S+', line)
@@ -135,6 +139,11 @@ class SimAmiga:
                     i = lines.index("Lab failed", i) + 1
                 else:
                     i = lines.index("EndIf", i) + 1
+                continue
+            if cmd == "Execute":  # a script of its own; its lines redirect themselves
+                rc, said = self.run(args[0])
+                if said:
+                    out.append(said)
                 continue
             if cmd == "MakeDir":
                 self.dirs.add(args[-1])
