@@ -219,6 +219,10 @@ The fine print:
 
 ## planar
 
+From protocol `4` on, every daemon supports planar and format `2` replies.
+Use INFO to get the screen size when connecting; do not send a FRAME to
+negotiate the format. Protocol `3` shipped both with and without this support.
+
 FRAME with arg bit `2` (so `2`, or `3` for everything) says the client can take
 the bitplanes as they are. For a chipset screen with 1 to 8 planes that is what
 it gets; for anything else (graphics card, more than 8 planes) the classic frame.
