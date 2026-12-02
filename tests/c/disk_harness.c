@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 typedef int32_t LONG;
 typedef uint32_t ULONG;
 typedef uint16_t UWORD;
@@ -16,6 +20,10 @@ typedef int BOOL;
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "";
+
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);  /* no CR LF translation of the bytes */
+#endif
 
     if (!strcmp(mode, "sum")) {  /* stdin -> 16 hex digits */
         size_t size = 1 << 20, n = 0, got;
