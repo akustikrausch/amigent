@@ -1737,12 +1737,14 @@ def amiga_benchmark(action: str = "run", parts: str = "", folder: str = "T:", se
     loop), Chip and Fast RAM read, write and copy, a temporary file written and
     read in folder (default T:, often the RAM disk: name a folder on a disk to
     measure the disk), blitter and screen copies, and graphics card reads and
-    writes (MB/s). parts limits it: cpu, fpu, chip, fast, disk, gfx, rtg, by
-    comma. Each part calibrates itself to about seconds a run and runs runs
+    writes (MB/s), and from the PC the network: a test file in T: sent and
+    fetched through amigentd, unpacked and packed (KB/s), and the round trip of
+    a small command (ms). parts limits it: cpu, fpu, chip, fast, disk, gfx,
+    rtg, net, by comma. Each part calibrates itself to about seconds a run and runs runs
     times; the spread is shown. It refuses when the Amiga is busy before it
     starts (force=True runs anyway) and warns when caches are off or the
     screen mode takes Chip RAM time. raw=True also reads the disk's partition
-    raw, read only; only where amigentd allows raw disk reads and not in
+    raw, read only (64-bit reads past 4 GB where the device has them); only where amigentd allows raw disk reads and not in
     read-only mode. Each run is kept per machine with the date, configuration
     and what was installed since; the answer names what dropped or rose since
     the run before and says what limits the machine.
@@ -1810,6 +1812,15 @@ def amiga_benchmark(action: str = "run", parts: str = "", folder: str = "T:", se
         return (f"not started: the Amiga is only {idle:.0f} % idle, so the numbers would show the other "
                 f"programs. Close them or wait; force=True measures anyway.\n{busy_text}")
 
+    pending = {"idle": idle, "folder": folder, "raw": raw, "date": benchmark.now(),
+               "address": _session().host}
+    if "net" in chosen.split(","):
+        results, skipped = _bench_network(ctl, seconds, runs)
+        pending["net"] = {"results": results, "skipped": skipped}
+    on_amiga = ",".join(p for p in chosen.split(",") if p in benchmark.AMIGA_PARTS)
+    if not on_amiga:
+        return _bench_finish("", 0, pending)
+
     # the 68020 build where the CPU has one and it is packaged
     from .paths import AMIGA
     try:
@@ -1831,10 +1842,9 @@ def amiga_benchmark(action: str = "run", parts: str = "", folder: str = "T:", se
     if there != data:
         _with_ctl(lambda: ctl.write_file(helper, data))
 
-    command = (f'{helper} PARTS {chosen} FOLDER "{folder}" MS {int(seconds * 1000)} RUNS {runs}'
+    command = (f'{helper} PARTS {on_amiga} FOLDER "{folder}" MS {int(seconds * 1000)} RUNS {runs}'
                + (" RAW" if raw else ""))
-    number = _start_job(command, title="amigent-bench " + chosen)
-    pending = {"idle": idle, "folder": folder, "raw": raw, "date": benchmark.now()}
+    number = _start_job(command, title="amigent-bench " + on_amiga)
     _bench_folder().mkdir(parents=True, exist_ok=True)
     (_bench_folder() / f"pending-{number}.json").write_text(json.dumps(pending), encoding="utf-8")
     said = _wait_job(number, max(1.0, wait))
@@ -1844,20 +1854,63 @@ def amiga_benchmark(action: str = "run", parts: str = "", folder: str = "T:", se
     return _bench_finish(said, number)
 
 
-def _bench_finish(output: str, number: int) -> str:
+def _bench_network(ctl, seconds: float, runs: int) -> tuple[dict, dict]:
+    """The line to the Amiga through amigentd's own commands: a test file in T: written
+    and read back, unpacked and packed, and the round trip of a small command."""
+    from . import benchmark
+    from .channel import PACK_PROTOCOL
+    policy = getattr(ctl, "policy", None)
+    saved = policy.mode if policy is not None else None
+
+    def packing(on: bool) -> bool:
+        if policy is None:
+            return not on
+        if not on:
+            policy.mode = "off"
+            return True
+        rates = getattr(policy, "rates", {}) or {}
+        if getattr(ctl, "protocol", 0) < PACK_PROTOCOL or not (rates.get("deflate_fast") and rates.get("inflate")):
+            return False
+        policy.mode = "fast"
+        return True
+
+    try:
+        return benchmark.measure_network(
+            up=lambda data: _with_ctl(lambda: ctl.write_file(benchmark.NET_FILE, data)),
+            down=lambda: _with_ctl(lambda: ctl.read_file(benchmark.NET_FILE)),
+            rtt=lambda: _with_ctl(lambda: ctl.stat("RAM:")),
+            packing=packing, seconds=seconds, runs=runs)
+    except ValueError as e:
+        raise AmigaError(f"network test: {e}") from None
+    finally:
+        if policy is not None:
+            policy.mode = saved
+        try:
+            _with_ctl(lambda: ctl.delete(benchmark.NET_FILE))
+        except AmigaError:
+            pass
+
+
+def _bench_finish(output: str, number: int, pending: dict | None = None) -> str:
     """Parse, keep and explain a finished run."""
     from . import benchmark
     parsed = benchmark.parse(output)
     if parsed["error"]:
         raise AmigaError(f"amigent-bench: {parsed['error']}")
-    if not parsed["results"] and not parsed["skipped"]:
-        raise AmigaError("amigent-bench gave no results:\n" + output.strip()[-2000:])
     folder = _bench_folder()
     marker = folder / f"pending-{number}.json"
-    try:
-        pending = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pending = {}
+    if pending is None:
+        try:
+            pending = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pending = {}
+    net = pending.get("net") or {}
+    parsed["results"].update(net.get("results", {}))
+    parsed["skipped"].update(net.get("skipped", {}))
+    if not output:
+        parsed["done"] = 0  # the network alone: measured here, nothing ran on the Amiga
+    if not parsed["results"] and not parsed["skipped"]:
+        raise AmigaError("amigent-bench gave no results:\n" + output.strip()[-2000:])
     try:
         facts = _system_facts()
     except AmigaError:
@@ -1870,10 +1923,12 @@ def _bench_finish(output: str, number: int) -> str:
     previous = before[-1] if before else None
     date = pending.get("date") or benchmark.now()
     installs = benchmark.installed_between(install.listing(_amiga()), previous["date"], date) if previous else []
+    config = benchmark.configuration(parsed, facts, None if emu is None else emu == "1")
+    if net and pending.get("address"):
+        config["address"] = pending["address"]
     rec = benchmark.record(parsed, date=date, machine=_amiga(), name=machines.name_of(_session().host) or "",
-                           config=benchmark.configuration(parsed, facts, None if emu is None else emu == "1"),
-                           installs=installs, idle=pending.get("idle"), folder=pending.get("folder", ""),
-                           raw=bool(pending.get("raw")))
+                           config=config, installs=installs, idle=pending.get("idle"),
+                           folder=pending.get("folder", ""), raw=bool(pending.get("raw")))
     text = benchmark.report(rec, previous)
     if parsed["broken"] or parsed["done"] is None:
         return text + "\nThe run did not reach its end (Ctrl-C or a failure): not kept."

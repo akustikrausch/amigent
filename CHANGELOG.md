@@ -60,7 +60,9 @@ Versions follow [semver](https://semver.org). The number lives in
 
 - `amiga_benchmark` measures the Amiga with the new helper amigent-bench: CPU and FPU
   loops, Chip and Fast RAM read, write and copy, a file on disk (raw reads only where
-  amigentd allows them), blits, screen copies and graphics card transfers. Each part
+  amigentd allows them), blits, screen copies, graphics card transfers, and the network to the PC both ways,
+  packed and unpacked, with the round trip of a command. Raw reads past 4 GB use
+  NSCMD_TD_READ64 or TD_READ64 where the device has them. Each part
   calibrates itself and repeats, with its spread. It refuses on a busy Amiga and warns
   when caches are off or the screen mode takes Chip RAM time. Runs are kept per machine
   with the date, configuration and installations since; a drop after a change is named,
