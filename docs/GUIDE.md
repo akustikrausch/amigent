@@ -261,6 +261,8 @@ starts the old one again.
 | `amiga_tasks`, `amiga_task` | all tasks with priority, state and stack, programs that run twice marked; change a priority, send Ctrl-C to F; `stack=N` names what a task waits for and its return addresses |
 | `amiga_locks` | who holds the layer locks of a screen and its windows, and who waits |
 | `amiga_cpu` | CPU load per task, sampled on the Amiga itself; under Emu68 also the real MIPS |
+| `amiga_flight` | what happened in the last minutes, from amigentd's flight recorder: busiest tasks, a task that ran without waiting and those it starved, free memory, hung file systems; the copy from before a restart, and what this PC read last when the Amiga is away |
+| `amiga_stuck` | what hangs now: a file system with requests waiting, since when, who waits and for what; file calls amigentd let go of; a requester on the screen; what can be done |
 | `amiga_emu68`, `amiga_emu68_jit` | under Emu68 (PiStorm and other Pi boards): Emu68 version, the Pi, boot options, temperature, under-voltage and throttling, JIT counters; JIT settings while it runs, taken back with one call, per program, see [EMU68.md](EMU68.md) |
 | `amiga_graphics`, `amiga_screen_modes` | the graphics board: Picasso96 or CyberGraphX, card and chip driver with versions, the Zorro bus, Warp3D and MiniGL; the Picasso96 screen modes with the colour depths switched on, one switched on or off after a copy (`confirm=True`), undone in one call |
 | `amiga_emu68_card` | Emu68's boot partition on the PiStorm's SD card, read only: kernel and version, board variant, Kickstart, `cmdline.txt` options explained, free space, problems; `check=True` reads every file |
