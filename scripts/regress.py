@@ -94,11 +94,11 @@ class Run:
 
     def version(self):
         # the running amigentd may live elsewhere than C: (an emulator's own folder)
-        where = self.session.ctl.sysinfo().get("self", "") or "C:amigentd"
+        where = self.s._with_ctl(lambda: self.session.ctl.sysinfo()).get("self", "") or "C:amigentd"
         out = self.s.amiga_exec(f'Version "{where}"')
         if not out.startswith("rc=0"):
             try:
-                self.session.ctl.stat(where)
+                self.s._with_ctl(lambda: self.session.ctl.stat(where))
             except Exception:  # noqa: BLE001
                 raise AssertionError(f"amigentd reports self={where}, which is not there; "
                                      "jobs then run without FOLLOW") from None
@@ -464,7 +464,7 @@ class Run:
     # ---- 1.3.0 part two -------------------------------------------------
 
     def _new(self):
-        info = self.session.ctl.sysinfo()
+        info = self.s._with_ctl(lambda: self.session.ctl.sysinfo())
         return "text" in info
 
     def screen_text(self):
@@ -510,7 +510,7 @@ class Run:
             assert f"{word}-mon" in text, text[-600:]
             if chip:
                 unit = {"B": 1, "KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30}[chip.group(2)]
-                real = int(self.session.ctl.sysinfo()["chip_free"])
+                real = int(self.s._with_ctl(lambda: self.session.ctl.sysinfo())["chip_free"])
                 assert abs(float(chip.group(1)) * unit - real) <= max(64 << 10, real // 20), (
                     chip.group(0), real)
                 figures = f"{chip.group(1)} {chip.group(2)} Chip free there, {real >> 10} KB by SYSINFO"
@@ -567,8 +567,8 @@ class Run:
             for mode in ("off", "fast", "best"):
                 policy.mode = mode
                 start = time.monotonic()
-                self.session.ctl.write_file(f"{DIR}/pack-{mode}.bin", data)
-                back = self.session.ctl.read_file(f"{DIR}/pack-{mode}.bin")
+                self.s._with_ctl(lambda: self.session.ctl.write_file(f"{DIR}/pack-{mode}.bin", data))
+                back = self.s._with_ctl(lambda: self.session.ctl.read_file(f"{DIR}/pack-{mode}.bin"))
                 out = self.s.amiga_exec(f"List {DIR}")
                 results[mode] = time.monotonic() - start
                 assert back == data, f"{mode}: the file came back different"
@@ -585,7 +585,7 @@ class Run:
             return "skip: amigentd before protocol 5"
         self.s.amiga_mkdir(f"{DIR}/tree/sub")
         self.s.amiga_write_text(f"{DIR}/tree/sub/a.txt", "abc")
-        entries = self.session.ctl.tree(f"{DIR}/tree", crc=True)
+        entries = self.s._with_ctl(lambda: self.session.ctl.tree(f"{DIR}/tree", crc=True))
         names = {e["name"]: e for e in entries}
         import zlib
         assert names["sub/a.txt"]["crc"] == zlib.crc32(b"abc"), names
