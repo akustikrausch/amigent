@@ -119,6 +119,12 @@ Versions follow [semver](https://semver.org). The number lives in
   desktop's answers get slow, and take the whole line otherwise. The remote desktop
   shows running copies with their speed, a limit to choose and a pause button; its own
   uploads and downloads are paced too. (#80)
+  checks one, writes one out as an image, and prunes by count or age. Comparing two backups
+  also lists the files that are new, changed or gone. (#66)
+- The remote desktop shows the disk map under About, This Amiga: a bar per disk with its
+  partitions and the findings, in all its languages. (#64)
+- `amigent-setup --allow-disks` turns disk reads on for an Amiga after asking at the
+  keyboard; `--no-disks` turns them off. (#64)
 
 ## 1.6.0 (2026-11-29)
 

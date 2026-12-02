@@ -178,6 +178,11 @@ class _Handler(TokenHandler):
                 return self._json(200, self.viewer.folders(query.get("path", [""])[0]))
             except (AmigaError, OSError, ValueError) as e:
                 return self._json(502, {"error": str(e)})
+        if url.path == "/api/disks":
+            try:
+                return self._json(200, self.viewer.disks())
+            except (AmigaError, OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
         if url.path == "/api/download":
             path = query.get("path", [""])[0]
             try:

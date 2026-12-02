@@ -735,6 +735,26 @@ textarea:focus, input:focus { outline: 2px solid var(--focus); outline-offset: 0
 .about dd { margin: 0; overflow-wrap: anywhere; }
 .about #about-volumes { display: grid; gap: 1px; }
 .about .vol { display: flex; justify-content: space-between; gap: 12px; }
+.about .disks { display: grid; gap: 10px; }
+.about .disks-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.about .disks-head h3 { margin: 0; font-size: 14px; }
+.about .disk { display: grid; gap: 6px; }
+.about .disk-title { font-weight: 600; overflow-wrap: anywhere; }
+.about .disk-bar { position: relative; height: 26px; border: 1px solid var(--line); border-radius: 4px;
+  background: repeating-linear-gradient(45deg, var(--field), var(--field) 6px, var(--line-soft) 6px, var(--line-soft) 7px);
+  overflow: hidden; }
+.about .disk-bar .part { position: absolute; top: 0; bottom: 0; box-sizing: border-box; padding: 0 4px;
+  border-right: 1px solid var(--line); font-size: 11px; line-height: 24px; white-space: nowrap;
+  overflow: hidden; text-overflow: clip; color: #10141a; }
+.about .disk-bar .part.unmounted { opacity: .55; border-style: dashed; }
+.about .disk-bar .c0 { background: #8fb8e8; }
+.about .disk-bar .c1 { background: #f2b26b; }
+.about .disk-bar .c2 { background: #9ad19a; }
+.about .disk-bar .c3 { background: #d6a2e0; }
+.about .disk-bar .c4 { background: #e8d37a; }
+.about .disk-bar .c5 { background: #8fd3cf; }
+.about .disk-findings { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+.about .disk-findings li.ok { list-style: none; margin-left: -18px; color: var(--muted); }
 .about .vol span { color: var(--muted); }
 .about-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
 .about-settings label { color: var(--muted); }

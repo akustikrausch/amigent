@@ -552,3 +552,93 @@ def test_an_existing_file_is_never_overwritten(tmp_path):
     with pytest.raises(AmigaError, match="there already"):
         im.run()
     assert image.read_bytes() == b"mine"
+
+
+# ---- the remote desktop's disk map (#64) ------------------------------------------------------
+
+
+def test_viewer_disk_map(fakes, monkeypatch):
+    from amigent.viewer import Viewer
+    disk, _ = standard()
+    disk.add_partition("DH1", 250, 255, flags=3)
+    fake = fake_with(disk)
+    fakes.append(fake)
+    viewer = Viewer("127.0.0.1", screen_port=fake.port)
+    viewer.ctl = Commands("127.0.0.1", 1, fake.port)
+    try:
+        data = viewer.disks()
+        d = data["disks"][0]
+        assert d["table"] == "RDB" and [p["name"] for p in d["partitions"]] == ["DH0", "DH1"]
+        keys = {f["key"] for f in d["findings"]}
+        assert {"dk_not_mounted_flag", "dk_overlap"} <= keys
+        overlap = next(f for f in d["findings"] if f["key"] == "dk_overlap")
+        assert overlap["values"]["a"] == "DH0" and overlap["values"]["b"] == "DH1"
+        fake.info["disks"] = "0"
+        viewer.ctl.close()
+        assert viewer.disks() == {"off": "switch"}
+        del fake.info["disks"]
+        viewer.ctl.close()
+        assert viewer.disks() == {"off": "old"}
+        monkeypatch.setenv("AMIGENT_READ_ONLY", "1")
+        assert viewer.disks() == {"off": "read_only"}
+    finally:
+        viewer.ctl.close()
+
+
+def test_every_finding_key_has_english_and_german():
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "src/amigent/disks.py").read_text()
+    keys = {"dk_" + k for k in re.findall(r'Finding\("([a-z_0-9]+)"', src)}
+    web = Path(__file__).resolve().parents[1] / "src/amigent/web/locales"
+    for code in ("en", "de"):
+        texts = json.loads((web / f"{code}.json").read_text(encoding="utf-8"))
+        assert keys <= texts.keys(), (code, keys - texts.keys())
+
+
+# ---- which files changed between two backups (#66 with #67) -------------------------------------
+
+
+def test_file_changes_between_two_backups(tmp_path):
+    from diskimages import Volume as FsVolume, rdb_disk
+    day = (17500, 600, 0)
+
+    def make(extra: bool, text: bytes):
+        v = FsVolume(1, 1760, 512, "Work")
+        s = v.mkdir(v.root, "S", day)
+        v.add(s, "Startup-Sequence", text, day)
+        if extra:
+            v.add(v.root, "New.txt", b"hello", day)
+        holder = Disk(2 + 55)
+        holder.data = bytearray(rdb_disk([("DH0", 0x444F5301, v.bytes())]))
+        return holder
+    first, second = make(False, b"Echo one\n"), make(True, b"Echo two, longer\n")
+    store = diskimage.Store(tmp_path / "store")
+    lines = [first.dos_line("DH0", 2, 56)]
+    _, im = imager(first, tmp_path, store=store, target=target_of(first, lines))
+    a = im.run()
+    _, im = imager(second, tmp_path, store=store, target=target_of(second, lines), amiga=Direct(second))
+    b = im.run()
+    text = "\n".join(diskimage.file_changes(store, a, b))
+    assert "DH0: 1 new, 1 changed, 0 removed" in text, text
+    assert "New.txt" in text and "S/Startup-Sequence" in text
+    whole = target_of(first, lines, name="scsi.device:0")
+    _, im = imager(first, tmp_path, store=store, target=whole, skip_free=False)
+    c = im.run()
+    whole2 = target_of(second, lines, name="scsi.device:0")
+    _, im = imager(second, tmp_path, store=store, target=whole2, amiga=Direct(second), skip_free=False)
+    d = im.run()
+    assert "DH0: 1 new, 1 changed" in "\n".join(diskimage.file_changes(store, c, d))
+
+
+def test_file_changes_says_why_not(tmp_path):
+    disk, ffs = standard()  # a root block without a hash table entry of its own kind
+    store = diskimage.Store(tmp_path / "store")
+    _, im = imager(disk, tmp_path, store=store)
+    a = im.run()
+    ffs.write_file(10, b"\x01" * 512)
+    disk.data[ffs.offset:ffs.offset + 4] = b"PFS\x03"
+    _, im = imager(disk, tmp_path, store=store, skip_free=False)
+    b = im.run()
+    text = "\n".join(diskimage.file_changes(store, a, b))
+    assert "not compared" in text

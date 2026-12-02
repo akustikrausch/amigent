@@ -919,6 +919,22 @@ class Viewer:
                 self.ctl.close()
                 raise AmigaError(f"amigactld connection lost: {e}") from e
 
+    def disks(self) -> dict:
+        """The disk map (#64) for the page: {"disks": [...]}, or {"off": reason} when amigentd won't."""
+        from . import disks as disk_map
+        from . import safety
+        if safety.read_only():
+            return {"off": "read_only"}
+        enabled = self._ctl(lambda: getattr(self.ctl.backend, "disks_enabled", lambda: None)())
+        if not enabled:
+            backend = self.ctl.backend
+            if enabled is None or getattr(backend, "protocol", 0) < 6 or getattr(backend, "_disks", "") == "":
+                return {"off": "old"}
+            return {"off": "switch"}
+        lines = self._ctl(lambda: self.ctl.devices())
+        found = disk_map.build(lines, lambda d, u, o, n: self._ctl(lambda: self.ctl.raw_read(d, u, o, n)))
+        return {"disks": disk_map.as_json(found)}
+
     def folders(self, path: str) -> dict:
         volumes = sorted(v["name"].rstrip(":") + ":" for v in self._ctl(self.ctl.volumes))
         folders = []
