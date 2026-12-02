@@ -100,6 +100,26 @@ def _proves_key(candidate: str, key: str) -> bool:
         return False
 
 
+def proves_at(host: str, candidate: str) -> str:
+    """'' when the Amiga known as host answers at candidate and proves it is that one,
+    else why not. The same proof as the sweep: its pinned certificate, else our key."""
+    try:
+        candidate = validate_address(candidate)
+    except RegistryError as e:
+        return str(e)
+    pinned, key = tls.pinned(host).exists(), secret.load_key(host)
+    if not _greets(candidate) and not (pinned and _proves_certificate(candidate, host)):
+        return f"no amigentd answers at {candidate}"
+    if pinned:
+        return "" if _proves_certificate(candidate, host) else \
+            f"the Amiga at {candidate} does not show this Amiga's certificate"
+    if safety.require_tls():
+        return "AMIGENT_REQUIRE_TLS is set and there is no pinned certificate to check against"
+    if key:
+        return "" if _proves_key(candidate, key) else f"the Amiga at {candidate} does not take this Amiga's key"
+    return f"nothing to prove the Amiga at {candidate} is this one (no key, no certificate)"
+
+
 def relocate(host: str) -> str | None:
     """Sweep the network for this Amiga; returns and remembers its new address, if any.
 

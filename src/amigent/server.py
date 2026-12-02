@@ -685,14 +685,17 @@ def amiga_find(address: str = "") -> str:
 
     Without an address the home network is searched; Amigent takes only the Amiga
     that proves to be this one (its certificate or key). Pass an address when the
-    user knows it. Amigent remembers the result for the remote desktop as well.
+    user knows it: it is kept only if this Amiga answers there and proves it. Amigent
+    remembers the result for the remote desktop as well.
     """
     if not _session().host:
         return "No Amiga known yet: run amigent-setup."
     before = machines.address(_session().host)
     if address:
-        machines.move(_session().host, address.strip())
-        found = address.strip()
+        if why := machines.proves_at(_session().host, address.strip()):
+            raise AmigaError(f"{why}; the address stays {before}")
+        found = machines.validate_address(address)
+        machines.move(_session().host, found)
     else:
         machines.forget_search(_session().host)
         found = machines.relocate(_session().host)
