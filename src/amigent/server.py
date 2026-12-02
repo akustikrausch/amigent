@@ -282,7 +282,8 @@ def _refused(fn):
     return refuse
 
 
-UNTARGETED = {"amiga_everywhere", "amiga_machines", "amiga_aminet_search", "amiga_aminet_readme", "amiga_update"}
+UNTARGETED = {"amiga_everywhere", "amiga_machines", "amiga_aminet_search", "amiga_aminet_readme", "amiga_update",
+              "amiga_image_list", "amiga_image_get", "amiga_image_diff"}
 
 
 def _tool_noted(*args, **kwargs):
@@ -2630,6 +2631,263 @@ def _host_path(path: str) -> str:
         except (OSError, subprocess.SubprocessError):
             return path
     return path
+
+
+# ---- disk images on this PC (#67) and the test twin (#68) ----------------------------
+
+IMAGE_LINES = 2000
+
+
+def _open_image(image: str):
+    from . import hdimage
+    try:
+        return hdimage.Image(Path(image).expanduser())
+    except (hdimage.ImageError, OSError) as e:
+        raise AmigaError(f"{image}: {e}") from None
+
+
+def _image_volume(img, partition: str):
+    from . import hdimage
+    try:
+        return img.volume(partition)
+    except hdimage.ImageError as e:
+        raise AmigaError(str(e)) from None
+
+
+@mcp.tool()
+def amiga_image_list(image: str, partition: str = "", folder: str = "", pattern: str = "",
+                     recursive: bool = False) -> str:
+    """Look into a disk image on this PC, without an Amiga: partitions, folders and files.
+
+    image: a whole hard disk with its RDB (.hdf, as backups and WinUAE have them),
+    one partition alone, or a floppy (.adf, .adz). A manifest next to it
+    (image + '.json') is used when there is one. partition names one (DH0);
+    without it the partitions are listed, and the files too when there is only
+    one. folder lists one folder ('S', 'Devs/Monitors'); recursive=True all below
+    it; pattern ('#?.library', 'S/User-#?') searches the whole partition. A line:
+    size, protection (hsparwed), date, path, '; comment'. OFS and FFS are read;
+    PFS3 and SFS are named, not read yet. Nothing is changed.
+    """
+    from . import hdimage
+    with _open_image(image) as img:
+        head = img.describe()
+        usable = [p for p in img.partitions if hdimage.readable(p.dostype)]
+        if not partition and len(usable) != 1:
+            return "\n".join(head + ["partition= one of these lists its files"])
+        vol = _image_volume(img, partition)
+        try:
+            if pattern:
+                found = [e for e in vol.walk(folder) if hdimage.matches(e, pattern)]
+            else:
+                found = vol.walk(folder, recursive=recursive)
+        except hdimage.ImageError as e:
+            raise AmigaError(str(e)) from None
+        lines = head + [f"{vol.part.name} ({vol.label}){': ' + folder if folder else ''}, "
+                        f"{len(found)} entr{'y' if len(found) == 1 else 'ies'}"]
+        lines += [e.line() for e in found[:IMAGE_LINES]]
+        if len(found) > IMAGE_LINES:
+            lines.append(f"... and {len(found) - IMAGE_LINES} more; narrow it with folder or pattern")
+        return "\n".join(lines)
+
+
+@mcp.tool()
+def amiga_image_get(image: str, path: str, partition: str = "", local_folder: str = "") -> str:
+    """Take files out of a disk image on this PC: one file, or a folder with all in it.
+
+    path is inside the partition ('S/User-Startup', 'Work:Prefs'). The files go to
+    local_folder (by default Amigent's images folder), each with its Amiga date as
+    its time; protection and comment are in the reply. An existing different file
+    there is not overwritten. To put one back on the Amiga, amiga_replace_file
+    with the local path keeps the present file as a backup.
+    """
+    import zlib
+    from . import hdimage, paths
+    with _open_image(image) as img:
+        vol = _image_volume(img, partition)
+        try:
+            top = vol.lookup(path)
+            entries = [top] if top.kind == "file" else [e for e in vol.walk(top.path) if e.kind == "file"]
+        except hdimage.ImageError as e:
+            raise AmigaError(str(e)) from None
+        base = top.path.rsplit("/", 1)[0] + "/" if "/" in top.path and top.kind == "file" else ""
+        dest = Path(local_folder).expanduser() if local_folder else (
+            paths.FOLDER / "images" / secret.safe(Path(image).stem) / secret.safe(vol.part.name))
+        out, refused = [], []
+        for e in entries:
+            rel = e.path[len(base):] if top.kind == "file" else f"{top.path.rsplit('/', 1)[-1]}/{e.path}"
+            target = dest.joinpath(*rel.split("/"))
+            data = vol.read(e)
+            if target.exists() and target.read_bytes() != data:
+                refused.append(str(target))
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            import datetime
+            stamp = datetime.datetime.strptime(e.date, "%Y-%m-%d %H:%M:%S").timestamp()
+            os.utime(target, (stamp, stamp))
+            out.append(f"{target}  {len(data)} bytes, CRC-32 {zlib.crc32(data):08x}, "
+                       f"{hdimage.flags(e.protection)}, {e.date}" + (f", comment {e.comment!r}" if e.comment else ""))
+        lines = out[:IMAGE_LINES] + ([f"... and {len(out) - IMAGE_LINES} more"] if len(out) > IMAGE_LINES else [])
+        if refused:
+            lines.append("not overwritten (a different file is there): " + ", ".join(refused[:20]))
+        return "\n".join(lines or ["no files there"])
+
+
+def _image_snapshot(image: str, partition: str, folder: str, crc: bool):
+    """(partition name, volume label, snapshot) of a partition, or a folder in it."""
+    from . import hdimage
+    with _open_image(image) as img:
+        vol = _image_volume(img, partition)
+        try:
+            return vol.part.name, vol.label, hdimage.snapshot(vol, folder, crc)
+        except hdimage.ImageError as e:
+            raise AmigaError(str(e)) from None
+
+
+@mcp.tool()
+def amiga_image_compare(image: str, amiga_path: str = "", partition: str = "", folder: str = "",
+                        crc: bool = True) -> str:
+    """What differs between a disk image on this PC and the Amiga now.
+
+    The image's partition (or folder in it) is compared with amiga_path on the
+    Amiga, by default the volume of the same name ('Work:'). New means on the
+    Amiga only, removed means in the image only; changed says what (size,
+    content by CRC-32, protection). crc=False compares by size and date, which is
+    quicker on a slow line. Ends with how to bring a file back.
+    """
+    from . import hdimage
+    part, label, before = _image_snapshot(image, partition, folder, crc)
+    where = amiga_path or f"{label}:" + folder
+    try:
+        entries = _with_ctl(lambda: _session().ctl.tree(where, crc=crc))
+    except AmigaError as e:
+        if e.code is not None and e.dos_code is None:
+            raise AmigaError("comparing needs amigentd 1.3.0 or newer (TREE)") from e
+        raise
+    cut = any(e["type"] == "MORE" for e in entries)
+    unread = [e["name"] for e in entries if e["type"] == "ERR"]
+    now = {e["name"]: e for e in entries if e["type"] in ("FILE", "DIR")}
+    if not crc:
+        for e in before.values():
+            e.pop("crc", None)
+    changes = hdimage.compare(before, now)
+    lines = hdimage.report(changes, f"{Path(image).name} {part}", where)
+    if cut:
+        lines.append("Note: the Amiga stopped after 50000 entries; compare a smaller folder for the rest.")
+    if unread:
+        lines.append("Note: not readable on the Amiga: " + ", ".join(unread[:20]))
+    back = [p for p, _ in changes["changed"]] + changes["removed"]
+    if back:
+        one = back[0]
+        target = _join(where, one)
+        lines.append(f"To bring one back: amiga_image_get(image, '{folder + '/' if folder else ''}{one}'"
+                     f"{', partition=' + repr(part) if partition else ''}) gives a local file; "
+                     f"then amiga_replace_file(that file, '{target}', backup='<a folder>') for a changed "
+                     "file, which keeps the present one, or amiga_put for a removed one.")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def amiga_image_diff(image: str, other: str, partition: str = "", folder: str = "") -> str:
+    """What changed between two disk images on this PC, e.g. two backups.
+
+    image is the older one, other the newer one; partition and folder as in
+    amiga_image_list (the same partition name in both). Answers 'which file
+    changed since it last worked?' without an Amiga.
+    """
+    from . import hdimage
+    part, _, before = _image_snapshot(image, partition, folder, True)
+    _, _, after = _image_snapshot(other, partition or part, folder, True)
+    changes = hdimage.compare(before, after)
+    return "\n".join(hdimage.report(changes, Path(image).name, Path(other).name))
+
+
+def _read_kickstart() -> bytes:
+    from . import twin
+    ctl = _session().ctl
+    spans = [(twin.ROM_BASE + i, 65536) for i in range(0, twin.ROM_SIZE, 65536)]
+    many = getattr(getattr(ctl, "backend", None), "peek_many", None)
+    if many:
+        parts = _with_ctl(lambda: many(spans))
+    else:
+        parts = [_with_ctl(lambda a=a, n=n: ctl.peek(a, n)) for a, n in spans]
+    for p in parts:
+        if isinstance(p, Exception):
+            raise p
+    return b"".join(parts)
+
+
+@mcp.tool()
+def amiga_twin(action: str = "status", image: str = "", kickstart: str = "") -> str:
+    """A test twin: a copy of this Amiga in WinUAE, to try a driver, patch or installer first.
+
+    action: read_kickstart (reads the Kickstart ROM from this Amiga into
+    Amigent's folder on this PC, once; only on the user's request), create
+    (image: the Amiga's disk image backup, an .hdf; kickstart: a ROM file the
+    user names, else the one read before; writes a WinUAE configuration from
+    this Amiga's CPU, FPU, memory and screen, on a working copy of the image),
+    start, stop, status, diff (files, startup scripts and assigns: the copy
+    against the backup), reset (the copy back to the backup) or discard (the
+    twin is removed; the backup stays). The reply says what a twin cannot be.
+    Doing the same on the real Amiga afterwards needs the user's agreement and
+    amiga_install_begin.
+    """
+    from . import twin
+    name = _amiga_name()
+    try:
+        if action == "read_kickstart":
+            path = twin.save_kickstart(name, _read_kickstart())
+            return (f"Kickstart {twin.rom_version(path.read_bytes())} saved as {path} "
+                    "(for this PC only; never pass it on)")
+        if action == "create":
+            if not image:
+                raise AmigaError("create needs image= the Amiga's disk image (.hdf) on this PC")
+            try:
+                info = _with_ctl(_session().ctl.sysinfo)
+            except AmigaError:
+                info = {}
+            screens = _screens_or_none() or []
+            data = twin.create(name, machines.name_of(_session().host) or name, info,
+                               display.front(screens), image, kickstart, _host_path)
+            hw = data["hardware"]
+            said = [f"twin ready: {data['config']}",
+                    f"working copy: {data['work']} (the backup {data['original']} stays as it is)",
+                    f"{hw['cpu']}" + (f" with {hw['fpu']} FPU" if hw["fpu"] else "")
+                    + f", {hw['chip'] // 1024} KB chip, {hw['fast_mb'] or hw['z3_mb']} MB fast"
+                    + (", graphics card (uaegfx)" if hw["rtg"] else "")]
+            if not info:
+                said.append("Note: the Amiga did not answer; CPU and memory are guesses (68020, 2 MB chip)")
+            return "\n".join(said + ["It cannot be:"] + [f"- {x}" for x in data["limits"]]
+                             + ["amiga_twin(action='start') starts it."])
+        if action == "start":
+            pid = twin.start(name, _winuae(), _host_path)
+            data = twin.state(name)
+            return "\n".join([f"WinUAE started (pid {pid}) with {data['config']}", "It cannot be:"]
+                             + [f"- {x}" for x in data.get("limits", [])])
+        if action == "stop":
+            pid = twin.stop(name)
+            return f"the twin (pid {pid}) ended" if pid else "the twin was not running"
+        if action == "status":
+            data = twin.state(name)
+            if not data:
+                return "no twin of this Amiga; amiga_twin(action='create', image=...) makes one"
+            pid = twin.running(name)
+            return json.dumps({**data, "running": bool(pid), "pid": pid}, indent=1)
+        if action == "diff":
+            return "\n".join(twin.diff(name))
+        if action == "reset":
+            data = twin.reset(name)
+            return f"{data['work']} is a fresh copy of {data['original']} again"
+        if action == "discard":
+            return "the twin is removed; the backup is untouched" if twin.discard(name) else "there was no twin"
+    except (twin.TwinError, OSError) as e:
+        raise AmigaError(str(e)) from None
+    except Exception as e:  # noqa: BLE001
+        from . import hdimage
+        if isinstance(e, hdimage.ImageError):
+            raise AmigaError(str(e)) from None
+        raise
+    raise AmigaError("action: read_kickstart, create, start, stop, status, diff, reset or discard")
 
 
 @mcp.tool()
