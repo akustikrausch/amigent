@@ -269,6 +269,7 @@
   <button role="menuitemcheckbox" id="m-capture-show" aria-checked="false" hidden><svg><use href="#i-screen"/></svg><span data-i18n="capture_menu_show">Show the capture picture</span></button>
   <button role="menuitemcheckbox" id="m-capture-corner" aria-checked="false" hidden><svg><use href="#i-screen"/></svg><span data-i18n="capture_menu_corner">Capture picture in a corner</span></button>
   <button role="menuitem" id="m-capture"><svg><use href="#i-screen"/></svg><span data-i18n="capture_menu">Capture device…</span></button>
+  <button role="menuitem" id="m-images"><svg><use href="#i-download"/></svg><span data-i18n="images_menu">Files in a backup…</span></button>
   <button role="menuitem" id="m-restart" class="danger"><svg><use href="#i-restart"/></svg><span data-i18n="restart">Restart Amiga…</span></button>
   <div class="sep" role="separator"></div>
   <div class="lbl" role="presentation">Amigent</div>
@@ -280,6 +281,7 @@
     <button role="menuitemradio" data-theme-value="light" data-i18n="theme_light">Light</button>
     <button role="menuitemradio" data-theme-value="dark" data-i18n="theme_dark">Dark</button>
   </div>
+  <button role="menuitem" id="m-report"><svg><use href="#i-about"/></svg><span data-i18n="report">Problem report…</span></button>
   <button role="menuitem" id="m-keys"><svg><use href="#i-keyboard"/></svg><span data-i18n="shortcuts">Keyboard shortcuts</span></button>
   <button role="menuitem" id="m-about"><svg><use href="#i-about"/></svg><span data-i18n="about">About Amigent</span></button>
 </div>
@@ -301,6 +303,41 @@
       <button id="send-cancel" value="cancel" data-i18n="cancel">Cancel</button>
       <button id="send-go" value="send" class="primary" data-i18n="send">Send</button>
       <button id="get-go" type="button" class="primary" data-i18n="get_go" disabled hidden>Get</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="preview-dialog" aria-labelledby="preview-title">
+  <form method="dialog">
+    <h3 id="preview-title" data-i18n="preview_title">Before sending</h3>
+    <p id="preview-summary" class="hint"></p>
+    <ul id="preview-problems" hidden></ul>
+    <ul id="preview-files"></ul>
+    <div class="buttons">
+      <button value="cancel" data-i18n="cancel">Cancel</button>
+      <button id="preview-go" value="send" class="primary" data-i18n="send">Send</button>
+<dialog id="images-dialog" aria-labelledby="images-title">
+  <form method="dialog">
+    <h3 id="images-title" data-i18n="images_title">Files in a backup</h3>
+    <label for="image-path" data-i18n="images_image">Disk image on this PC</label>
+    <input id="image-path" list="image-choices" autocomplete="off" spellcheck="false" data-i18n-placeholder="images_path_hint">
+    <datalist id="image-choices"></datalist>
+    <div id="image-parts" class="chips"></div>
+    <input id="image-search" type="search" autocomplete="off" spellcheck="false" data-i18n-placeholder="images_search">
+    <div class="browser">
+      <ul id="image-files" class="files" aria-label="Files in the image" data-i18n-aria="images_files"></ul>
+    </div>
+    <div id="image-picked" class="picked" hidden>
+      <p id="image-info" class="hint"></p>
+      <label for="image-target" data-i18n="images_target">Back to this place on the Amiga</label>
+      <input id="image-target" autocomplete="off" spellcheck="false">
+      <label for="image-backup" data-i18n="images_backup">Folder for the present file</label>
+      <input id="image-backup" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="buttons">
+      <button value="cancel" data-i18n="close">Close</button>
+      <button id="image-save" type="button" data-i18n="images_save" disabled>Save to the PC</button>
+      <button id="image-back" type="button" class="primary" data-i18n="images_back" disabled>Back to the Amiga</button>
     </div>
   </form>
 </dialog>
@@ -341,6 +378,27 @@
       <button type="button" id="capture-rescan" class="left" data-i18n="capture_rescan">Search again</button>
       <button value="cancel" data-i18n="cancel">Cancel</button>
       <button id="capture-save" value="save" class="primary" data-i18n="capture_save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="report-dialog" aria-labelledby="report-title">
+  <form method="dialog">
+    <h3 id="report-title" data-i18n="report_title">Problem report</h3>
+    <p class="hint" data-i18n="report_intro">One file with versions, the connection, the last calls and errors, and the Amiga's system data. Check it here first. Nothing is sent; you attach the file where you want.</p>
+    <div class="report-groups" role="group" aria-labelledby="report-show">
+      <span id="report-show" class="hint" data-i18n="report_show">Show as they are (otherwise placeholders):</span>
+      <label class="check"><input type="checkbox" data-group="names"> <span data-i18n="report_names">Names</span> <span class="count" data-count="names"></span></label>
+      <label class="check"><input type="checkbox" data-group="addresses"> <span data-i18n="report_addresses">Addresses</span> <span class="count" data-count="addresses"></span></label>
+      <label class="check"><input type="checkbox" data-group="paths"> <span data-i18n="report_paths">Folders on this PC</span> <span class="count" data-count="paths"></span></label>
+      <label class="check"><input type="checkbox" data-group="pictures"> <span data-i18n="report_picture">Screenshot</span></label>
+    </div>
+    <p class="hint" data-i18n="report_never">Keys, tokens, passwords and private keys are never included.</p>
+    <pre id="report-preview" tabindex="0" aria-live="polite"></pre>
+    <img id="report-picture" alt="" hidden>
+    <div class="buttons">
+      <button value="cancel" data-i18n="cancel">Cancel</button>
+      <button id="report-save" type="button" class="primary" data-i18n="report_save" disabled>Save report</button>
     </div>
   </form>
 </dialog>

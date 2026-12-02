@@ -18,7 +18,7 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import pack, safety, tls
+from . import pace, pack, safety, tls
 from .amigactl import AmigaCtl
 from .client import ExecResult, VolumeFlush, join_path
 from .errors import AmigaError
@@ -34,6 +34,12 @@ LOCKS, CPU, DRAG, QUIET = 44, 45, 46, 47  # protocol 6, "probe" in SYSINFO
 EMU68 = 48  # protocol 6, "emu68" in SYSINFO (amigentd 1.5.0)
 AUDIO = 49  # protocol 6, "audio=49" in SYSINFO (Apollo ARNE mix, amigentd 1.6.0)
 FLIGHT, STUCK = 55, 56  # protocol 6, "flight=1" and "stuck=1" in SYSINFO (amigentd 1.7.0)
+
+# 50 and 51 belong to another change.
+DEVICES, RAWREAD, BLOCKSUM = 52, 53, 54  # protocol 6, "disks" in SYSINFO (amigentd 1.7.0, ALLOWDISKS)
+RAW_MAX = 1 << 20  # RAWREAD: most bytes at once
+SUM_GROUPS_MAX = 16384  # BLOCKSUM: most groups at once
+DISK_SUM_RATE = 100_000  # bytes/s a slow Amiga reads and sums its disk, pessimistic
 PEEK_MAX = 65536
 NOTE_MAX = 160
 CHANNEL_PROTOCOL = 3
@@ -205,6 +211,22 @@ def unpack_frames(read, size: int) -> tuple[bytes, int]:
     return data, wire
 
 
+def _disk_name(offset: int, length: int, device: str) -> str:
+    """RAWREAD and BLOCKSUM's name field: offset and length in hex, then the device."""
+    if offset < 0 or length <= 0 or offset + length > 1 << 64:
+        raise AmigaError("no such byte range")
+    if not device or len(device) > 63 or any(ord(c) < 32 for c in device):
+        raise AmigaError(f"no such device name: {device!r}")
+    return f"{offset:x} {length:x} {device}"
+
+
+def _read_raw(ch) -> tuple[bytes, int, int]:
+    """RAWREAD's answer: the blob, then CRC-32 and Adler-32 the Amiga made of it."""
+    data = _read_blob(ch)
+    crc, adler = struct.unpack(">II", ch._exact(8))
+    return data, crc, adler
+
+
 def _read_debug(ch) -> tuple[int, bytes]:
     total, size = struct.unpack(">II", ch._exact(8))
     return total, ch._exact(size)
@@ -360,6 +382,7 @@ class AmigaChannel(VolumeFlush):
         self.zlevel = 0  # what COMPRESS last set on this connection
         self._asked = 0.0  # when the request whose answer comes next went out
         self._audio_opcode = 0
+        self.pacer = None  # a pace.Pacer while a copy runs with a speed limit
 
     # link
 
@@ -406,6 +429,7 @@ class AmigaChannel(VolumeFlush):
             self.zlevel = 0
             self._notes = self._read_from = self._v17 = None  # a new amigentd may answer now
             self._audio_opcode = 0
+            self._disks = None
             if self.protocol >= PACK_PROTOCOL:
                 if self.policy is None:
                     self.policy = pack.policy_for(self.host)
@@ -433,6 +457,16 @@ class AmigaChannel(VolumeFlush):
             data += chunk
         return bytes(data)
 
+    def _paced(self, n: int) -> bytes:
+        """n bytes read in pieces at the pacer's speed: TCP makes amigentd wait meanwhile."""
+        parts = []
+        while n > 0:
+            piece = min(n, pace.PIECE)
+            self.pacer.take(piece)
+            parts.append(self._exact(piece))
+            n -= piece
+        return b"".join(parts)
+
     def _allow(self, cmd: int) -> None:
         if self.read_only and not read_only_allows(self.protocol, cmd):
             raise ReadOnlyRefused(cmd)
@@ -448,12 +482,18 @@ class AmigaChannel(VolumeFlush):
         the only thing worth timing out on."""
         assert self._sock
         view = memoryview(data)
-        for at in range(0, len(view), SLICE):
-            self._sock.sendall(view[at:at + SLICE])
+        pacer = self.pacer
+        step = pacer and pace.PIECE or SLICE
+        for at in range(0, len(view), step):
+            if pacer:
+                pacer.take(len(view[at:at + step]))
+            self._sock.sendall(view[at:at + step])
 
     def _put(self, req: Request) -> None:
         """Fire one request at the Amiga without waiting for its answer."""
         self._allow(req.cmd)
+        if self.pacer and req.cmd in (READ, WRITE):
+            self.pacer.gate()  # a pause falls between requests, never inside one
         raw = req.path.encode(ENCODING)
         arg, w, h, payload = req.arg, req.w, req.h, req.payload
         if (req.cmd == WRITE and len(payload) >= PACK_WRITE_MIN and self.policy
@@ -469,11 +509,14 @@ class AmigaChannel(VolumeFlush):
     def _body(self, size: int) -> bytes:
         """size bytes of a reply body, unpacked if packing is on; the line is measured."""
         start = time.monotonic()
+        read = self._paced if self.pacer else self._exact
         if self.zlevel:
-            data, wire = unpack_frames(self._exact, size)
+            data, wire = unpack_frames(read, size)
         else:
-            data, wire = self._exact(size), size
-        if self.policy and self.zlevel:  # it waited on the Amiga's packing too: a floor
+            data, wire = read(size), size
+        if self.pacer and self.pacer.rate() is not None:
+            pass  # held back on purpose: that says nothing about the line
+        elif self.policy and self.zlevel:  # it waited on the Amiga's packing too: a floor
             self.policy.note(wire, time.monotonic() - self._asked, at_least=True)
         elif self.policy:
             self.policy.note(wire, time.monotonic() - start)
@@ -914,6 +957,56 @@ class AmigaChannel(VolumeFlush):
         """STUCK lines (N, C, F, H, P): channels, hung file calls, handlers and their requests."""
         opcode = self._need_flight("looking for what hangs", "STUCK")
         return self._one(Request(opcode, "", read=_read_text))
+
+    # disks (1.7.0): read only, and only when amigentd runs with ALLOWDISKS
+
+    def disks_enabled(self) -> bool:
+        """amigentd understands DEVICES, RAWREAD and BLOCKSUM and was started with ALLOWDISKS."""
+        if not self._sock:
+            self.connect()
+        if getattr(self, "_disks", None) is None:
+            self._disks = self.sysinfo().get("disks", "") if self.protocol >= LOADED_PROTOCOL else ""
+        return self._disks == "1"
+
+    def _need_disks(self, what: str) -> None:
+        if self.read_only:
+            raise ReadOnlyRefused(DEVICES)  # sector reads pass every file permission
+        if self.disks_enabled():
+            return
+        if self._disks == "0":
+            raise AmigaError(f"{what}: reading disks is off on the Amiga; start amigentd with "
+                             "ALLOWDISKS (command line or tool type) to allow it")
+        raise AmigaError(f"{what} needs amigentd 1.7.0 or newer; run amigent-setup --update")
+
+    def devices(self, probe: bool = False) -> list[str]:
+        """P lines (DOS devices with their environment) and D or E lines (units)."""
+        self._need_disks("listing disks")
+        return self._one(Request(DEVICES, "", 1 if probe else 0, read=_read_text, wait=60 if probe else 30))
+
+    def raw_read(self, device: str, unit: int, offset: int, length: int) -> bytes:
+        """length bytes of a disk from byte offset on, checked against the Amiga's sums."""
+        self._need_disks("reading disk blocks")
+        if not 0 < length <= RAW_MAX:
+            raise AmigaError(f"between 1 and {RAW_MAX} bytes at a time")
+        name = _disk_name(offset, length, device)
+        data, crc, adler = self._one(Request(RAWREAD, name, 0, unit & 0xFFFF, read=_read_raw,
+                                             wait=budget(length, DISK_SUM_RATE)))
+        if zlib.crc32(data) != crc or zlib.adler32(data) != adler:
+            raise AmigaError(f"{device} unit {unit}: the blocks at byte {offset} came over damaged")
+        return data
+
+    def block_sums(self, device: str, unit: int, offset: int, length: int, group: int) -> list[str]:
+        """CRC-32 and Adler-32 (16 hex digits) per group of the range, made on the Amiga."""
+        self._need_disks("checksumming disk blocks")
+        count = -(-length // group) if group > 0 else 0
+        if not 0 < count <= SUM_GROUPS_MAX:
+            raise AmigaError(f"between 1 and {SUM_GROUPS_MAX} groups at a time")
+        raw = self._one(Request(BLOCKSUM, _disk_name(offset, length, device), 0, unit & 0xFFFF,
+                                group >> 16, group & 0xFFFF, read=_read_blob,
+                                wait=budget(length, DISK_SUM_RATE)))
+        if len(raw) != count * 8:
+            raise AmigaError(f"BLOCKSUM answered {len(raw)} bytes for {count} groups")
+        return [raw[i:i + 8].hex() for i in range(0, len(raw), 8)]
 
     def debug_log(self, since: int = 0) -> tuple[int, bytes]:
         """What went through RawPutChar since the count since: (count now, bytes)."""

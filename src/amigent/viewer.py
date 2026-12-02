@@ -29,7 +29,7 @@ import webbrowser
 import zlib
 from pathlib import Path
 
-from . import __version__, capture, display, machines, memory, noos, roster, tls, update
+from . import __version__, capture, copyplan, display, files, machines, memory, noos, pace, pack, roster, tls, update
 from .amigactl import AmigaError, join_path
 from .amigentd import Amigentd, reset_chord
 from .channel import AUDIO, LOADED_PROTOCOL, NEWEST_PROTOCOL, Commands, audio_uses_tls, pc_outdated
@@ -172,6 +172,9 @@ def hear_eligible(info: dict | None, *, connected: bool = True) -> bool:
 
 
 UPLOAD_CHUNK = 32 * 1024
+INPUT_FRESH = 10.0  # seconds after the last mouse or key the screen counts as in use
+MOVING_KBPS = 2.0  # a picture that sends more than this a second is in use too
+INPUT_OPS = {"move", "buttons", "rel", "wheel", "key", "char", "text", "combo"}
 MAX_DOWNLOAD = 16 * 2**20  # about six minutes over a plipbox, with the command line busy
 MAX_CLIP = 1 << 20
 CLIPBOARD = "CLIPS:0"  # clipboard.device keeps unit 0 there as IFF FTXT
@@ -303,6 +306,8 @@ class Viewer:
                          on_refused=lambda text: self.event("toast", key="not_supported", text=text),
                          alive=self._answers)
         self.uploads: queue.Queue = queue.Queue()
+        self.last_input = -1e9  # monotonic time of the last mouse or key from a page
+        self._shown_transfers: list = []
         self.online = None
         self.reason = ""  # why the Amiga does not answer: a CONNECTION_REASONS key or ""
         self.ever_joined = False
@@ -477,6 +482,11 @@ class Viewer:
                 return  # malformed message from the page
             threading.Thread(target=self._pause, args=(seconds,), daemon=True).start()
             return
+        if op.get("t") == "transfer":
+            self._control_transfer(op)
+            return
+        if op.get("t") in INPUT_OPS:
+            self.last_input = time.monotonic()
         if op.get("t") == "audio":
             want = op.get("on") is True
             if want and not hear_eligible(self.amiga, connected=self.online is True):
@@ -551,7 +561,10 @@ class Viewer:
                 watching = bool(self.clients)
             if not watching:
                 continue
-            self.event("stats", kbps=round((self.screen.received - before) / 1024, 1),
+            kbps = (self.screen.received - before) / 1024
+            self._note_use(kbps)
+            self._show_transfers()
+            self.event("stats", kbps=round(kbps, 1),
                        rtt=round(self.rtt, 1), w=self.screen.width, h=self.screen.height,
                        paused=self.screen.pause_left(ask=False))
             if self.online and seconds % 2 == 0:
@@ -812,6 +825,31 @@ class Viewer:
                 "pc_outdated": bool(pc_outdated(getattr(getattr(self.ctl, "backend", None), "protocol", 0))),
                 "link": self.link()}
 
+    REPORT_FRESH = 60.0  # the facts of a preview serve the next choices for a minute
+
+    def problem_report(self, choices: dict):
+        """The report the page previews and saves; the picture comes from the page itself.
+
+        Returns report.Rendered and the time it was made. Facts are collected once
+        a minute at most, so ticking a box does not ask a slow Amiga again."""
+        import base64
+        import dataclasses
+        from . import report
+
+        picture = None
+        shot = choices.get("picture")
+        if choices.get("pictures") and isinstance(shot, str) and shot.startswith("data:image/png;base64,"):
+            picture = base64.b64decode(shot.split(",", 1)[1], validate=True)
+        cached = getattr(self, "_report_facts", None)
+        if not cached or time.monotonic() - cached[0] > self.REPORT_FRESH or choices.get("save"):
+            facts = report.collect(self.host, sysinfo=lambda: self._ctl(lambda: self.ctl.sysinfo()),
+                                   volumes=lambda: self._ctl(lambda: self.ctl.volumes()), link=self.link(),
+                                   secrets=(self.token,))
+            self._report_facts = cached = (time.monotonic(), facts)
+        facts = dataclasses.replace(cached[1], picture=picture)
+        keep = {g for g in report.GROUPS if choices.get(g)} - ({"pictures"} if picture is None else set())
+        return report.render(facts, keep), facts.made
+
     def _forget_daemon(self) -> None:
         """Drop the connected daemon's file: it belongs to this session, not to the next one."""
         self._daemon_path = ""
@@ -902,6 +940,27 @@ class Viewer:
             raise AmigaError(f"{path} is larger than {MAX_DOWNLOAD >> 20} MB")
         return self._ctl(lambda: self.ctl.read_file(path))
 
+    # a backup image on this PC (#67): browse, take a file, bring one back
+
+    def image_list(self) -> list[dict]:
+        from . import imagebrowser
+        return imagebrowser.found()
+
+    def image_browse(self, image: str, partition: str, folder: str, pattern: str) -> dict:
+        from . import imagebrowser
+        return imagebrowser.browse(image, partition, folder, pattern)
+
+    def image_take(self, image: str, partition: str, path: str) -> tuple[str, bytes]:
+        from . import imagebrowser
+        name, data = imagebrowser.take(image, partition, path)
+        if len(data) > MAX_DOWNLOAD:
+            raise ValueError(f"{name} is larger than {MAX_DOWNLOAD >> 20} MB")
+        return name, data
+
+    def image_restore(self, image: str, partition: str, path: str, amiga_path: str, backup: str) -> str:
+        from . import imagebrowser
+        return imagebrowser.bring_back(self.ctl, image, partition, path, amiga_path, backup, run=self._ctl)
+
     def read_clipboard(self) -> str:
         try:
             size = int(self._ctl(lambda: self.ctl.stat(CLIPBOARD)).get("size", 0) or 0)
@@ -916,9 +975,50 @@ class Viewer:
     def write_clipboard(self, text: str) -> None:
         self._ctl(lambda: self.ctl.write_file(CLIPBOARD, ftxt(text)))
 
-    def queue_upload(self, folder: str, name: str, data: bytes, overwrite: bool) -> dict:
+    def preview_upload(self, folder: str, entries: list) -> dict:
+        """What sending these files into folder would do; changes nothing (#75)."""
+        folder = folder.strip() or "RAM:"
+        found = []
+        for e in entries:
+            if not isinstance(e, dict):
+                raise ValueError("files are objects with name and size")
+            crc = e.get("crc")
+            found.append(copyplan.Local(_amiga_name(str(e.get("name", ""))), int(e.get("size", 0)),
+                                        float(e.get("mtime", 0)) / 1000,
+                                        crc=int(crc) & 0xFFFFFFFF if isinstance(crc, int) else None))
+        if not found:
+            raise ValueError("no files")
+
+        def look():
+            ch = files.channel_of(self.ctl)
+            if ch is None:
+                raise AmigaError("a preview needs amigentd's command channel")
+            return copyplan.plan(ch, found, folder, False, source="remote desktop")
+
+        made = copyplan.remember(self._ctl(look))
+        return made.to_dict(self._limit())
+
+    def _limit(self) -> pace.Limit:
+        """The remote desktop's own copies: as set for this Amiga, else the whole line."""
+        return pace.configured(self.host) or pace.FULL
+
+    def queue_upload(self, folder: str, name: str, data: bytes, overwrite: bool, plan: str = "") -> dict:
         path = _join(folder.strip() or "RAM:", _amiga_name(name))
-        if not overwrite:
+        if plan:
+            made = copyplan.recall(plan)
+
+            def check():
+                ch = files.channel_of(self.ctl)
+                item = copyplan.check_one(ch, made, _amiga_name(name), len(data))
+                for folder_path in made.folders_for([item]):
+                    files.makedirs(self.ctl, folder_path)
+                return item
+
+            try:
+                path = self._ctl(check).full
+            except copyplan.PlanChanged as e:
+                return {"changed": True, "path": path, "error": str(e)}
+        elif not overwrite:
             try:
                 self._ctl(lambda: self.ctl.stat(path))
                 return {"exists": True, "path": path}
@@ -933,12 +1033,22 @@ class Viewer:
     def _upload_worker(self) -> None:
         while True:
             job, data = self.uploads.get()
+            policy = pack.policy_for(roster.identity(self.host))
+            pacer = pace.Pacer(self.host, self._limit(), policy.line, label=job["path"],
+                               total=len(data), files=1)
+            job["pacer"] = pacer.id
+
+            def paced(fn):
+                pacer.gate()  # a pause waits here, without holding the command line
+                return self._ctl(lambda: self._with_pacer(pacer, fn))
+
             try:
                 done = 0
                 while True:
                     chunk = data[done:done + UPLOAD_CHUNK]
-                    self._ctl(lambda: self.ctl.write_file(job["path"], chunk, append=done > 0))
+                    paced(lambda: self.ctl.write_file(job["path"], chunk, append=done > 0))
                     done += len(chunk)
+                    pacer.advance(len(chunk))
                     self.event("upload", state="sending", done=done, **job)
                     if done >= len(data):
                         break
@@ -947,6 +1057,41 @@ class Viewer:
                 self.event("upload", state="done", done=done, **job)
             except (AmigaError, OSError) as e:
                 self.event("upload", state="failed", error=str(e), **job)
+            finally:
+                pacer.finish()
+                self._show_transfers()
+
+    def _with_pacer(self, pacer, fn):
+        with files.attached(self.ctl, pacer):
+            return fn()
+
+    # copies and their speed (#80)
+
+    def _note_use(self, kbps: float) -> None:
+        """Tell polite copies whether this screen is in use: typing, pointing, or a moving picture."""
+        active = time.monotonic() - self.last_input < INPUT_FRESH or kbps > MOVING_KBPS
+        rtt = self.rtt if time.monotonic() - self.last_input < INPUT_FRESH else 0.0
+        pace.board.note(self.host, active, rtt)
+
+    def transfers(self) -> list[dict]:
+        return pace.board.transfers(self.host)
+
+    def _show_transfers(self) -> None:
+        shown = self.transfers()
+        if shown or self._shown_transfers:
+            self.event("transfers", items=shown)
+        self._shown_transfers = shown
+
+    def _control_transfer(self, op: dict) -> None:
+        try:
+            limit = op.get("limit")
+            paused = op.get("paused")
+            pace.board.control(str(op.get("id", "")), None if limit is None else str(limit),
+                               None if paused is None else bool(paused))
+        except ValueError as e:
+            self.event("toast", key="not_supported", text=str(e))
+            return
+        self._show_transfers()
 
     def _pause(self, seconds: int) -> None:
         """Stop the Amiga reading its screen for a while, or let it go on (0)."""

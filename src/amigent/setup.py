@@ -35,6 +35,7 @@ from .legacy import (UNDO_ALLOW, allow_script, fetch_amigactld,  # noqa: F401 (a
                      reach_amigactld, same_network, startup_script)
 from .net import lan_address
 from .paths import AMIGA
+from . import secret
 from .secret import new_key, own_key, save_key
 
 SCRIPTS = ("amigent-repair", "amigent-scan", "menu-add.rexx")
@@ -595,7 +596,16 @@ def main() -> int:
     parser.add_argument("--force", action="store_true",
                         help="with --update: put this version's amigentd on even when the one there "
                         "looks newer or is a build of its own")
+    parser.add_argument("--keys", choices=("show", "store", "file"),
+                        help="show where the keys are, move them into the system's own store, or back "
+                        "into files")
+    parser.add_argument("--export-keys", metavar="FILE",
+                        help="write all keys, pinned certificates and saved Amigas into FILE, encrypted "
+                        "with a pass phrase, for a second PC")
+    parser.add_argument("--import-keys", metavar="FILE", help="take keys from an --export-keys file")
     args = parser.parse_args()
+    if args.keys or args.export_keys or args.import_keys:
+        return keys_command(args.keys, args.export_keys, args.import_keys)
     if args.update:
         return update(machines.identity(machines.pick(args.host or "")), args.home, args.spare,
                       args.force)
@@ -647,7 +657,7 @@ def main() -> int:
             link.end_setup()
             path = save_key(key, host)
             print("Done. amigentd handles screen, commands and files, and starts with the machine.")
-            print(f"The key is in {path} and in S:amigent.key; amigentd asks for it from now on.")
+            _key_said(path)
             return _named(name, host)
         ctl = reach_amigactld(host)
         if ctl is None and allow:
@@ -659,13 +669,61 @@ def main() -> int:
             print("amigactld does not answer yet. A reboot of the Amiga should sort that out.")
             return 1
         link.end_setup()
+    except secret.KeyStoreError as e:
+        print(e)
+        return 1
     except (AmigentdError, AmigaError) as e:
         print(f"{e}\nStart `amigentd SETUP` on the Amiga and try again.")
         return 1
     path = save_key(key, host)
     print(f"Done. {ctl.banner} and amigentd are up, and both start with the machine.")
-    print(f"The key is in {path} and in S:amigent.key; amigentd asks for it from now on.")
+    _key_said(path)
     return _named(name, host)
+
+
+def _key_said(path) -> None:
+    """Where the new key went; once, the keys still in files move to the system's store too."""
+    print(f"The key is in {secret.where(path)} and in S:amigent.key; amigentd asks for it from now on.")
+    if secret.last_note:
+        print(secret.last_note)
+    kind = secret.chosen()
+    if kind in secret.STORES and not secret.preference():
+        moved = [line for line in secret.move_to(kind) if "already" not in line]
+        if moved:
+            print("Keys on this PC: " + "; ".join(moved))
+
+
+def keys_command(keys: str | None, export: str | None, source: str | None) -> int:
+    """--keys, --export-keys, --import-keys: never prints a key."""
+    import getpass
+    from pathlib import Path
+
+    try:
+        if keys == "show":
+            print(f"New keys go to {secret.STORE_NAMES.get(secret.chosen())}.")
+            print("\n".join(secret.overview()))
+        elif keys in ("store", "file"):
+            kind = secret.available() if keys == "store" else "file"
+            if kind == "file" and keys == "store":
+                print("This system has no store Amigent can use without extra programs; the keys "
+                      "stay in files readable only by you.")
+                return 1
+            print("\n".join(secret.move_to(kind)))
+        if export:
+            phrase = getpass.getpass("Pass phrase for the export: ")
+            if phrase != getpass.getpass("The same again: "):
+                print("The two pass phrases differ; nothing was written.")
+                return 1
+            count = secret.export_keys(Path(export), phrase)
+            print(f"{count} keys written to {export}, encrypted. Take it to the other PC and run "
+                  f"amigent-setup --import-keys there; delete it afterwards.")
+        if source:
+            phrase = getpass.getpass("Pass phrase of the export: ")
+            print("\n".join(secret.import_keys(Path(source), phrase)))
+    except (secret.KeyStoreError, ValueError, OSError) as e:
+        print(e)
+        return 1
+    return 0
 
 
 def _named(name: str, host: str) -> int:

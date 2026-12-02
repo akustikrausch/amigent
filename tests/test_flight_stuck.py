@@ -253,3 +253,12 @@ def test_amiga_status_pulls_the_flight_recorder_now_and_then(tmp_path, monkeypat
     assert server._flight_pulled["a1200-test"][2] == 3
     server._flight_pull({})  # an older amigentd: nothing asked
     assert len(calls) == 1
+
+
+def test_the_problem_report_has_the_flight_recorder(tmp_path, monkeypatch):
+    from amigent import report
+    monkeypatch.setattr(flight.paths, "FOLDER", tmp_path)
+    assert report.SECTIONS["Before the freeze"] is flight.before_the_freeze
+    assert "no flight recorder snapshots" in flight.before_the_freeze("A1200")
+    flight.store("A1200", flight.parse(FLIGHT)["snaps"])
+    assert "Hog at priority 10 ran without waiting" in flight.before_the_freeze("A1200")

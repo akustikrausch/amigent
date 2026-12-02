@@ -225,3 +225,20 @@ def newest_seq(amiga: str, head: dict) -> int:
         if abs((s["clock"] - s["ms"] // 1000) - start) <= 5 and s["seq"] <= head.get("seq", 0):
             best = max(best, s["seq"])
     return best
+
+
+def before_the_freeze(machine: str) -> str:
+    """For the problem report (#77): what the flight recorder showed last, from this PC's copy."""
+    from . import machines
+    kept = stored(machines.identity(machine) or machine or "amiga")
+    if not kept:
+        return "no flight recorder snapshots on this PC (amigentd 1.7.0 and amiga_status or amiga_flight fill them)"
+    return describe({"head": {}, "snaps": kept, "before": []}, 10)
+
+
+def _hook() -> None:
+    from . import report
+    report.add_section("Before the freeze", before_the_freeze)
+
+
+_hook()

@@ -523,6 +523,9 @@ else.
 | 47 | QUIET | | y = seconds, 0 to end | | amigent-monitor draws nothing meanwhile |
 | 48 | EMU68 | 0 all, 2 counters, 1 set | x = payload length (for 1) | for 1: register, value, mask as three `u32` each | text, see [emu68](#emu68) (amigentd 1.5.0, `emu68` in SYSINFO) |
 | 49 | AUDIO | 0 one shot, 1 stream, 2 stop | y = milliseconds, at most 200, for a one shot | | Apollo build on ApolloOS or a 68080 only (`audio=49` in SYSINFO); not yet run on a V4-SA, see the GUIDE's Apollo section. One shot: status, `u32 rate`, `u32 length`, s16le stereo. A stream pushes the same 8-byte headers until length `0xffffffff`. |
+| 52 | DEVICES | bit 0: also try units 0-7 | | | text, see [disks](#disks) (amigentd 1.7.0, `disks` in SYSINFO, only with `ALLOWDISKS`) |
+| 53 | RAWREAD | | x = name length, y = unit | `<offset hex> <length hex> <device>` | `u32 length`, the bytes, `u32 CRC-32`, `u32 Adler-32`; see [disks](#disks) |
+| 54 | BLOCKSUM | | x = name length, y = unit, w/h = group size high/low | as RAWREAD | `u32 length`, 8 bytes per group; see [disks](#disks) |
 | 55 | FLIGHT | | w/h = only snapshots after this number, high/low | | text, see [flight](#flight) (1.7.0, `flight=1` in SYSINFO) |
 | 56 | STUCK | | | | text, see [stuck](#stuck) (1.7.0, `stuck=1` in SYSINFO) |
 
@@ -615,6 +618,11 @@ separated by tabs.
   amigentd lives (`PROGDIR:` and its name), for the job helper below.
 - From amigentd 1.5.0 SYSINFO also has `emu68`: present when EMU68 is
   understood, `1` when Emu68 runs on this Amiga, `0` otherwise.
+- From amigentd 1.7.0 SYSINFO also has `disks`: present when DEVICES, RAWREAD
+  and BLOCKSUM are understood, `1` when amigentd runs with `ALLOWDISKS` (or
+  that tool type), `0` otherwise. A client never sends opcodes 52-54 to an
+  amigentd without the key: an older one would not take the name and the
+  stream would lose its place.
 - From amigentd 1.7.0 SYSINFO also has `flight` and `stuck`, `1` when FLIGHT and
   STUCK are understood (and file calls have their time limit and the spare channel
   is there); `filewait`, the seconds of that limit (`0`: none); `flight_secs`, the
@@ -832,6 +840,88 @@ anew. The answer is that of arg 2. Nothing is written anywhere else.
 
 `amigentd EMU68JIT reg:value:mask,...` (hex) does the same from a Shell and
 quits; on an Amiga without Emu68 it changes nothing and returns 5.
+
+### disks
+
+DEVICES, RAWREAD and BLOCKSUM only read. No device is ever sent a write or
+format command; a device has no read-only open, so the code itself is the
+guarantee. Without `ALLOWDISKS` all three answer status `1` and
+`reading disks is off; start amigentd with ALLOWDISKS to allow it` (RAWREAD
+and BLOCKSUM take their name first). Amigent's PC side does not send them with
+`AMIGENT_READ_ONLY`: sector reads pass every file permission.
+
+DEVICES copies the DOS device list under its lock (no handler is asked) and
+then opens each unit behind it:
+
+    P  name  device  unit  flags  started  env
+    D  device  unit  geometry_error  sector_size  sectors  cylinders  heads  track_sectors  device_type  flags  nsd64  max_transfer  mask  buf_mem_type
+    E  device  unit  open_error
+
+`P` is a DOS device with a disk behind it (a valid `FileSysStartupMsg`):
+`flags` the open flags in hex, `started` `1` when its handler runs, `env` the
+`DosEnvec` from `de_TableSize` on, as space-separated hex longs (at most 20).
+`D` is a unit that opened: `TD_GETGEOMETRY` in hex (zeros with an error),
+`nsd64` `1` when `NSCMD_DEVICEQUERY` lists `NSCMD_TD_READ64`, and the
+MaxTransfer, Mask and buffer memory type amigentd uses for it (from the first
+DOS device on the unit, else `$FE00`, `$FFFFFFFE`, public memory). `E` is a
+unit that did not open. With arg bit 0, units 0 to 7 of every device seen
+(0 to 3 of `trackdisk.device`) are tried too. The RDB and an MBR are read by
+the client with RAWREAD.
+
+RAWREAD's name is `<offset> <length> <device>`, offset and length in hex
+(up to 16 digits, so offsets past 4 GB work), separated by one space; the
+unit is `y`. Offset and length must be whole blocks of the unit, length 1
+byte to 1 MB. A read below 4 GB is `CMD_READ`; past it `NSCMD_TD_READ64` when
+the device lists it, else `TD_READ64`; a piece never crosses the 4 GB line
+and never exceeds MaxTransfer. The buffer comes from the DOS device's buffer
+memory type and must fit its Mask, else 24-bit DMA memory, else Chip RAM.
+amigentd reads at task priority -1, so every program at normal priority goes
+first. The answer is the bytes as a blob (packed after COMPRESS), then the
+CRC-32 (zlib) and the Adler-32 of the bytes as the Amiga read them, so the
+client can tell a damaged transfer. A device error is status `1` with
+`device error <n> near byte $<offset>`, or that the driver cannot read past
+4 GB.
+
+BLOCKSUM takes the same name and the group size in `w/h` (512 bytes to 1 MB,
+whole blocks; at most 16384 groups). It reads the range and answers 8 bytes
+per group, CRC-32 then Adler-32, big-endian; the last group may be short.
+Only these 8 bytes cross the line, so the PC tells which groups changed
+without fetching them.
+
+### disk images
+
+`amiga_disk_image` writes a raw image file and a manifest next to it, named
+image + `.json`. The image is the bytes of the unit from `offset` for
+`length` bytes: a whole unit with its RDB (WinUAE opens it as an RDB
+hardfile) or one partition alone. Free blocks of OFS and FFS (read from the
+root block's bitmap, only when its flag says valid and every checksum is
+right) are left out in whole groups and are zeros in the image.
+
+The manifest, a JSON object:
+
+| key | value |
+|---|---|
+| `format` | `amigent-disk-image/1` |
+| `machine` | `{"id", "name"}` of the Amiga in Amigent |
+| `device`, `unit` | where it was read |
+| `block_size` | the unit's block (sector) size in bytes |
+| `scope`, `partition`, `name` | `disk` or `partition`; the partition's name or null; a short name |
+| `offset`, `length` | the image's byte range on the unit |
+| `partitions` | every partition on the unit: `name`, `dostype`, `dostype_hex`, `fs`, `first_block`, `blocks` (in unit blocks), `offset`, `length` (bytes on the unit), `image_offset` (bytes into this image, null when it is not inside), `bootpri`, `buffers`, `mask`, `max_transfer`, `block_size` (the file system's), `reserved`, `mounted`, `source` (`dos`, `rdb`, `both`, `mbr`) |
+| `group_size` | bytes per group, 65536 |
+| `groups` | one entry per group in order: `sum` (16 hex digits from the Amiga, CRC-32 then Adler-32; null for a left-out group), `sha256` (of the group as in the image), `skipped` (free blocks, zeros) |
+| `sha256` | of the whole image |
+| `consistent` | true when a last BLOCKSUM over the whole range found every copied group as copied, and every left-out group still free |
+| `complete` | false while a copy runs or after it stopped; such a manifest is the state it goes on from |
+| `created`, `finished` | UTC, ISO 8601 |
+| `free`, `free_notes` | the free byte ranges used, and why a partition was copied whole |
+| `fetched_bytes`, `skipped_bytes`, `rounds`, `changed`, `id` | what the copy cost; `id` the backup in the store |
+
+The backup store lives in the Amigent folder under `disks/`: `groups/` keeps
+each group once, zlib-packed, named by its SHA-256; `machines/<id>/backups/`
+has one manifest (as above, with `id`) per backup, `machines/<id>/partial/`
+the state of a copy into the store that has not finished. A new copy asks
+BLOCKSUM first and fetches only groups whose sum the store does not know.
 
 ### job helper
 
