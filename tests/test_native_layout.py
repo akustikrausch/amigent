@@ -14,6 +14,7 @@ def test_native_amiga_tree_exists():
     assert (native / "tools/amigent-monitor.c").is_file()
     assert (native / "tools/amigent-status.c").is_file()
     assert (native / "tools/amigent-levels.c").is_file()
+    assert (native / "tools/amigent-bench.c").is_file()
     assert (native / "apollo/apollo_detect.c").is_file()
     assert (native / "apollo/apollo_probe.c").is_file()
     assert (native / "apollo/apollo_audio.c").is_file()
@@ -39,7 +40,8 @@ def test_native_amiga_tests_exist():
 
 def test_packaged_binaries_stay_under_amigent_package():
     bins = ROOT / "src/amigent/amiga/bin"
-    for name in ("amigentd", "amigentd.000", "amigent-monitor", "amigent-status", "amigent-levels"):
+    for name in ("amigentd", "amigentd.000", "amigent-monitor", "amigent-status", "amigent-levels",
+                 "amigent-bench", "amigent-bench.020"):
         assert (bins / name).is_file()
 
 

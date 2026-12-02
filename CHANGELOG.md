@@ -25,6 +25,14 @@ Versions follow [semver](https://semver.org). The number lives in
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
 
+- `amiga_benchmark` measures the Amiga with the new helper amigent-bench: CPU and FPU
+  loops, Chip and Fast RAM read, write and copy, a file on disk (raw reads only where
+  amigentd allows them), blits, screen copies and graphics card transfers. Each part
+  calibrates itself and repeats, with its spread. It refuses on a busy Amiga and warns
+  when caches are off or the screen mode takes Chip RAM time. Runs are kept per machine
+  with the date, configuration and installations since; a drop after a change is named,
+  machines and a reference list are put side by side, and the limit is said in words. (#71)
+
 ## 1.6.0 (2026-11-29)
 
 - Amigent says which video output the picture is on. With a graphics card, a

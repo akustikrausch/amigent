@@ -1666,6 +1666,213 @@ def amiga_audio_levels(seconds: int = 2, hz: int = 10, peak: bool = True) -> str
     return amigus.levels(result.output, seconds, hz, peak)
 
 
+BENCH_HELPER = "T:amigent-bench"
+
+
+def _benchmarks() -> Path:
+    """Kept runs of all machines; one folder each, by machine ID."""
+    return secret.FOLDER / "benchmarks"
+
+
+def _bench_folder() -> Path:
+    from . import benchmark
+    return benchmark.folder_for(_benchmarks(), _amiga())
+
+
+@mcp.tool()
+def amiga_benchmark(action: str = "run", parts: str = "", folder: str = "T:", seconds: float = 1.5,
+                    runs: int = 3, raw: bool = False, force: bool = False, wait: float = 900,
+                    job: int = 0, others: str = "", name: str = "") -> str:
+    """How fast this Amiga is, in real units, kept with a history to see what a change did.
+
+    action='run' copies the small program amigent-bench to T: and runs it as a
+    job: CPU integer and FPU loops (million operations a second of a fixed
+    loop), Chip and Fast RAM read, write and copy, a temporary file written and
+    read in folder (default T:, often the RAM disk: name a folder on a disk to
+    measure the disk), blitter and screen copies, and graphics card reads and
+    writes (MB/s). parts limits it: cpu, fpu, chip, fast, disk, gfx, rtg, by
+    comma. Each part calibrates itself to about seconds a run and runs runs
+    times; the spread is shown. It refuses when the Amiga is busy before it
+    starts (force=True runs anyway) and warns when caches are off or the
+    screen mode takes Chip RAM time. raw=True also reads the disk's partition
+    raw, read only; only where amigentd allows raw disk reads and not in
+    read-only mode. Each run is kept per machine with the date, configuration
+    and what was installed since; the answer names what dropped or rose since
+    the run before and says what limits the machine.
+
+    A run outlasting wait seconds leaves a job: action='collect', job=n reads
+    it later. action='history' lists the kept runs. action='compare' puts this
+    machine's last run next to others (saved Amiga names or IDs, or names from
+    the reference list, by comma; empty for all). action='keep' copies this
+    machine's last run into the reference list under name.
+    """
+    from . import benchmark
+    action = action.strip().lower()
+    if action == "history":
+        return benchmark.describe_history(benchmark.history(_bench_folder()))
+    if action == "compare":
+        return _bench_compare(others)
+    if action == "keep":
+        runs_kept = benchmark.history(_bench_folder())
+        if not runs_kept:
+            raise AmigaError("no benchmark run kept for this machine yet")
+        label = name.strip() or f"{machines.name_of(_session().host) or _amiga()} {runs_kept[-1]['date'][:10]}"
+        benchmark.keep_reference(_benchmarks() / "reference.json", label, runs_kept[-1])
+        return f"kept as {label!r} in {_benchmarks() / 'reference.json'}"
+    if action == "collect":
+        if job <= 0:
+            raise AmigaError("collect needs job=n from the run that is still going")
+        said = _wait_job(job, max(0.0, wait))
+        if said is None:
+            return f"job {job} still running; amiga_benchmark(action='collect', job={job}) later"
+        return _bench_finish(said, job)
+    if action != "run":
+        raise AmigaError("action must be run, collect, history, compare or keep")
+
+    try:
+        chosen = benchmark.check_parts(parts)
+    except ValueError as e:
+        raise AmigaError(str(e)) from None
+    if not folder or any(c in folder for c in '"\n\r*;') or len(folder) > 190:
+        raise AmigaError("folder must be a plain Amiga path such as T: or DH1:Temp")
+    seconds = max(0.2, min(float(seconds), 10.0))
+    runs = max(1, min(int(runs), 9))
+    ctl = _session().ctl
+    if raw:
+        if safety.read_only():
+            raise AmigaError("raw disk reads are off in read-only mode (AMIGENT_READ_ONLY)")
+        if "disk" not in chosen.split(","):
+            raise AmigaError("raw=True belongs to the disk part; add disk to parts")
+        try:
+            allowed = _with_ctl(ctl.sysinfo).get("disks") == "1"
+        except AmigaError:
+            allowed = False
+        if not allowed:
+            raise AmigaError("raw disk reads are not allowed on this Amiga: amigentd has to run with "
+                             "ALLOWDISKS (and be 1.7.0 or newer). Without raw=True the rest runs")
+
+    # load before it starts, from amigentd's CPU sampling
+    idle, busy_text = None, ""
+    try:
+        lines = _with_ctl(lambda: ctl.cpu(2, 10))
+        idle = benchmark.idle_percent(lines)
+        busy_text = probes.cpu(lines)
+    except (AmigaError, AttributeError):
+        pass
+    if idle is not None and idle < benchmark.BUSY and not force:
+        return (f"not started: the Amiga is only {idle:.0f} % idle, so the numbers would show the other "
+                f"programs. Close them or wait; force=True measures anyway.\n{busy_text}")
+
+    # the 68020 build where the CPU has one and it is packaged
+    from .paths import AMIGA
+    try:
+        flags = system.attn_flags(_with_ctl(ctl.sysinfo))
+    except (AmigaError, AttributeError):
+        flags = None
+    local = AMIGA / "bin" / "amigent-bench"
+    helper = BENCH_HELPER
+    if flags is not None and flags & 0x02 and (AMIGA / "bin" / "amigent-bench.020").exists():
+        local, helper = AMIGA / "bin" / "amigent-bench.020", BENCH_HELPER + ".020"
+    if not local.exists():
+        raise AmigaError("amigent-bench is not part of this Amigent package; build it from "
+                         "src/native/amiga/tools/amigent-bench.c (see the note at its top)")
+    data = local.read_bytes()
+    try:
+        there = _with_ctl(lambda: ctl.read_file(helper))
+    except AmigaError:
+        there = None
+    if there != data:
+        _with_ctl(lambda: ctl.write_file(helper, data))
+
+    command = (f'{helper} PARTS {chosen} FOLDER "{folder}" MS {int(seconds * 1000)} RUNS {runs}'
+               + (" RAW" if raw else ""))
+    number = _start_job(command, title="amigent-bench " + chosen)
+    pending = {"idle": idle, "folder": folder, "raw": raw, "date": benchmark.now()}
+    _bench_folder().mkdir(parents=True, exist_ok=True)
+    (_bench_folder() / f"pending-{number}.json").write_text(json.dumps(pending), encoding="utf-8")
+    said = _wait_job(number, max(1.0, wait))
+    if said is None:
+        return (f"amigent-bench runs as job {number}; amiga_benchmark(action='collect', job={number}) "
+                "reads and keeps its result when it is done")
+    return _bench_finish(said, number)
+
+
+def _bench_finish(output: str, number: int) -> str:
+    """Parse, keep and explain a finished run."""
+    from . import benchmark
+    parsed = benchmark.parse(output)
+    if parsed["error"]:
+        raise AmigaError(f"amigent-bench: {parsed['error']}")
+    if not parsed["results"] and not parsed["skipped"]:
+        raise AmigaError("amigent-bench gave no results:\n" + output.strip()[-2000:])
+    folder = _bench_folder()
+    marker = folder / f"pending-{number}.json"
+    try:
+        pending = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pending = {}
+    try:
+        facts = _system_facts()
+    except AmigaError:
+        facts = {}
+    try:
+        emu = _with_ctl(_session().ctl.sysinfo).get("emu68")
+    except (AmigaError, AttributeError):
+        emu = None
+    before = benchmark.history(folder)
+    previous = before[-1] if before else None
+    date = pending.get("date") or benchmark.now()
+    installs = benchmark.installed_between(install.listing(_amiga()), previous["date"], date) if previous else []
+    rec = benchmark.record(parsed, date=date, machine=_amiga(), name=machines.name_of(_session().host) or "",
+                           config=benchmark.configuration(parsed, facts, None if emu is None else emu == "1"),
+                           installs=installs, idle=pending.get("idle"), folder=pending.get("folder", ""),
+                           raw=bool(pending.get("raw")))
+    text = benchmark.report(rec, previous)
+    if parsed["broken"] or parsed["done"] is None:
+        return text + "\nThe run did not reach its end (Ctrl-C or a failure): not kept."
+    path = benchmark.save(folder, rec)
+    try:
+        marker.unlink()
+    except OSError:
+        pass
+    return text + f"\nkept in {path}"
+
+
+def _bench_compare(others: str) -> str:
+    from . import benchmark
+    root = _benchmarks()
+    mine = benchmark.history(_bench_folder())
+    if not mine:
+        raise AmigaError("no benchmark run kept for this machine yet; amiga_benchmark() first")
+    me = machines.name_of(_session().host) or _amiga()
+    columns = [(me, benchmark.values_of(mine[-1]))]
+    reference = benchmark.load_reference(root / "reference.json")
+    latest = {}
+    for sub in sorted(p for p in root.glob("*") if p.is_dir()):
+        kept = benchmark.history(sub)
+        if kept and sub != _bench_folder():
+            latest[sub.name] = kept[-1]
+    wanted = [w.strip() for w in others.split(",") if w.strip()] or [*latest, *reference]
+    missing = []
+    for want in wanted:
+        w = want.lower()
+        hit = next((r for key, r in latest.items()
+                    if w in (key.lower(), str(r.get("name", "")).lower(), str(r.get("machine", "")).lower())), None)
+        ref = next((k for k in reference if k.lower() == w), None)
+        if hit:
+            columns.append((hit.get("name") or hit.get("machine"), benchmark.values_of(hit)))
+        elif ref:
+            columns.append((ref, benchmark.reference_values(reference[ref])))
+        else:
+            missing.append(want)
+    text = benchmark.side_by_side(columns)
+    if len(columns) == 1 and not missing:
+        text = "no other machine has a kept run and the reference list is empty\n" + text
+    if missing:
+        text += "\nnot found: " + ", ".join(missing)
+    return text
+
+
 def _graphics_info() -> "graphics.Info":
     """Board, driver and 3D libraries; remembered for the screenshot note."""
     from . import graphics

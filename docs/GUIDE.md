@@ -267,6 +267,7 @@ starts the old one again.
 | `amiga_emu68_option`, `amiga_emu68_kickstart`, `amiga_emu68_undo` | change one `cmdline.txt` option or the Kickstart file, and take it back; dry run until `confirm=True`, backup on the card and the PC first, see [Emu68's SD card](#emu68s-sd-card) |
 | `amiga_emu68_update` | update Emu68 from a release zip on the PC, after checking version, board and VideoCore.card, with a backup of the whole boot partition |
 | `amiga_amigus_status`, `amiga_audio_levels` | an AmiGUS card: which driver holds PCM, wavetable and codec, without reserving anything; its left and right output level over a few seconds |
+| `amiga_benchmark` | how fast the Amiga is, in MB/s and million operations a second: CPU, FPU, Chip and Fast RAM, a file on disk (raw reads optional), blitter, screen copy and graphics card; each run kept per machine with its configuration and what was installed since, drops named, machines side by side, the limit in words |
 | `amiga_drag_measure` | drag a window by its title bar and time every step: median, p95, max, steps it did not follow |
 | `amiga_quiet_monitor` | amigent-monitor stops drawing for a while, so it does not spoil a measurement |
 | `amiga_software_failure` | a Software Failure requester: its text, the guru in words (for a line-F guru whether the FPU or its library is missing), and Suspend (never Reboot); a WarpOS or PowerUP crash window in words, and closing it |
@@ -978,6 +979,24 @@ A cross compiler on the PC works too: `m68k-amigaos-gcc -O2 -m68020 -noixemul -s
 Docker image; `-m68000` for the 68000 build). The released binaries are vbcc's and stay in `src/amigent/amiga/bin/`.
 The `amiga` workflow builds amigentd, amigent-status and amigent-monitor this way
 whenever something in `src/native/amiga/` changes and keeps them as an artifact of the run.
+
+The benchmark helper `src/native/amiga/tools/amigent-bench.c` is built with vbcc, once for
+the 68000 (`amigent-bench`) and once for the 68020 (`amigent-bench.020`); the build lines
+are at the top of the file. `amiga_benchmark` takes the 68020 build where the CPU has one.
+
+### Benchmark history and reference list
+
+`amiga_benchmark` keeps each run as JSON under `benchmarks/<machine ID>/` in the Amigent
+settings folder, with the date, the configuration (CPU, FPU, chipset, caches, screen mode,
+disk device and MaxTransfer, Emu68, the helper's build) and the installations begun since
+the run before. The next run names the parts that moved more than 10 % or more than the
+runs' own spread, with those changes as the likely causes. CPU and FPU loops are compared
+only between runs of the same build.
+
+`benchmarks/reference.json` is the reference list for `action='compare'`: machine names
+with values in the report's units (MB/s, million operations a second), for example
+`{"A4000/040": {"fast_read": 38.0, "chip_read": 6.9}}`. `action='keep'` adds the current
+machine's last run to it.
 
 ### Apollo V4 / 68080 (source-only)
 
