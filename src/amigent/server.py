@@ -24,7 +24,7 @@ except ImportError:  # mcp before 1.7: no annotations, the allowlist below works
 from . import aminet, files, install, inventory, locks, machines, notes, others, pack, pictures, screentext
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
-from . import capture, copyplan, display, emu68net, flight, hangs, noos, pace, serial_log
+from . import capture, copyplan, display, emu68net, flight, hangs, noos, notices, pace, serial_log
 from . import diskimage, disks
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
@@ -996,6 +996,7 @@ def amiga_job(command: str, wait: float = 600) -> str:
     said = _wait_job(number, wait)
     if said is not None:
         return said
+    _watch_job(number, command)
     return (f"job {number} still running; amiga_job_output({number}) shows what it printed, "
             f"amiga_break(job={number}) stops it")
 
@@ -1806,6 +1807,7 @@ def amiga_benchmark(action: str = "run", parts: str = "", folder: str = "T:", se
     (_bench_folder() / f"pending-{number}.json").write_text(json.dumps(pending), encoding="utf-8")
     said = _wait_job(number, max(1.0, wait))
     if said is None:
+        _watch_job(number, "amigent-bench " + on_amiga)  # a notice when it ends (#78)
         return (f"amigent-bench runs as job {number}; amiga_benchmark(action='collect', job={number}) "
                 "reads and keeps its result when it is done")
     return _bench_finish(said, number)
@@ -3428,7 +3430,8 @@ def amiga_put(local_path: str = "", amiga_path: str = "", preview: bool = False,
         guarded = _install_guard(targets)
     pacer = _pacer(speed, src, amiga_path, "put")
     try:
-        said = _with_ctl(lambda: _files_put(src, amiga_path, pacer))
+        said = _copy_told(f"{src.name} to {amiga_path}",
+                          lambda: _with_ctl(lambda: _files_put(src, amiga_path, pacer)))
     finally:
         if pacer:
             pacer.finish()
@@ -3525,6 +3528,23 @@ def _replan(made: copyplan.Plan, why: str, speed: str) -> str:
         copyplan.remember(new), _limit(speed))
 
 
+LONG_COPY = 30  # seconds after which the end of a copy is worth a notice
+
+
+def _copy_told(what: str, copy):
+    """Run copy(); if it took long, a notice when it ends, also when it failed."""
+    started = time.monotonic()
+    try:
+        said = copy()
+    except AmigaError as e:
+        if time.monotonic() - started >= LONG_COPY:
+            _tell("copy", f"copying {what} failed: {e}")
+        raise
+    if time.monotonic() - started >= LONG_COPY:
+        _tell("copy", f"copied {what}")
+    return said
+
+
 @mcp.tool()
 def amiga_get(amiga_path: str, local_path: str, speed: str = "") -> str:
     """Copy a file or a whole directory tree from the Amiga to the local machine.
@@ -3535,7 +3555,8 @@ def amiga_get(amiga_path: str, local_path: str, speed: str = "") -> str:
     target = Path(local_path).expanduser()
     pacer = _pacer(speed, target, amiga_path, "get", total=-1)
     try:
-        said = _with_ctl(lambda: files.get(_session().ctl, amiga_path, target, pacer=pacer))
+        said = _copy_told(f"{amiga_path} to this PC",
+                          lambda: _with_ctl(lambda: files.get(_session().ctl, amiga_path, target, pacer=pacer)))
     finally:
         if pacer:
             pacer.finish()
@@ -5578,6 +5599,84 @@ def amiga_note(topic: str, text: str = "", remove: str = "") -> str:
     return f"noted; {topic!r} has {count} note(s)"
 
 
+def _tell(kind: str, text: str) -> dict | None:
+    """A notice for the remote desktop's pages, and the Amiga's own window if its
+    settings want that (#78). Never the reason a tool fails."""
+    notice = notices.post(_amiga_name(), kind, text, name=machines.name_of(_session().host))
+    if notice and notices.for_amiga(notice):
+        try:
+            _with_ctl(lambda: notices.send_to_amiga(_session().ctl, notice))
+        except AmigaError:
+            pass
+    return notice
+
+
+@mcp.tool()
+def amiga_notify(text: str) -> str:
+    """Tell the user something through a desktop notification, for this Amiga.
+
+    For the end of long work the user waits for, or a question that needs them.
+    It shows up as the system's own notification while the remote desktop is
+    open and the user allowed notices there, and in a small window on the Amiga
+    if they turned that on. Rate limited: at most 3 a minute and 30 an hour.
+    """
+    text = notices.clean(text)
+    if not text:
+        raise AmigaError("nothing to tell: text is empty")
+    wait = notices.agent_allowed(_amiga_name())
+    if wait:
+        raise AmigaError(f"too many notices; the next one is possible in {int(wait) + 1} s")
+    notice = _tell("agent", text)
+    if notice is None:
+        return "the same notice went out a moment ago; not repeated"
+    setting = notices.settings(_amiga_name())
+    said = ["notice posted"]
+    if not setting["kinds"].get("agent"):
+        said.append("the user turned notices from the agent off for this Amiga: it is only listed")
+    elif notices.quiet(setting):
+        said.append("quiet time on this Amiga: it is listed without a notification")
+    return "; ".join(said)
+
+
+_job_watch: set = set()  # (machine, job) pairs watched for their end
+
+
+def _watch_job(number: int, command: str) -> None:
+    """A job outlived its wait: tell the user when it ends, in the background (#78).
+
+    One look every 30 s at first, then every 2 min: two small reads on the command
+    channel. Gives up after a day or when the Amiga is gone for good."""
+    key = (_amiga_name(), number)
+    if key in _job_watch:
+        return
+    _job_watch.add(key)
+
+    def watch():
+        try:
+            deadline, pause, misses = time.monotonic() + 86400, 30.0, 0
+            while time.monotonic() < deadline:
+                time.sleep(pause)
+                pause = min(pause * 1.5, 120.0)
+                try:
+                    with _session().calls:
+                        rc = _job_ended(number)
+                    misses = 0
+                except AmigaError:
+                    misses += 1
+                    if misses >= 30:
+                        return
+                    continue
+                if rc is not None:
+                    short = command if len(command) <= 60 else command[:59] + "…"
+                    _tell("job", f"job {number} ended" + ("" if rc == "0" else f" with rc {rc}")
+                          + f": {short}")
+                    return
+        finally:
+            _job_watch.discard(key)
+
+    threading.Thread(target=bind_callback(watch), daemon=True).start()
+
+
 # ---- installations that can be undone
 
 def _home() -> str:
@@ -6120,6 +6219,11 @@ def amiga_update(apply: bool = False, skip: bool = False) -> str:
     said: list[str] = []
     _close_for_update()
     ok = update.apply(amigas, say=said.append)
+    try:
+        notices.post("pc", "update", ("Amigent updated: " if ok else "Amigent update: ") + (said[-1] if said else ""),
+                     name="Amigent")
+    except (OSError, ValueError):
+        pass
     if ok:
         said.append("Done. Restart the AI app now, and the remote desktop if it is open, "
                     "so they run the new version.")
@@ -6440,6 +6544,7 @@ def amiga_disk_image(target: str = "", path: str = "", store: bool = True, skip_
                 job["result"] = imager.run()
             except Exception as e:  # noqa: BLE001 - kept for the report
                 job["error"] = e
+            _tell("copy", f"disk copy of {spec['name']} " + (f"failed: {job['error']}" if job["error"] else "done"))
 
     job["thread"] = threading.Thread(target=work, name=f"amigent disk copy {spec['name']}", daemon=True)
     _disk_jobs[key] = job

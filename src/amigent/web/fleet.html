@@ -19,6 +19,8 @@
   <symbol id="i-grid" viewBox="0 0 20 20"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></symbol>
   <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
   <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 20 20"><path d="M5.5 13.5V9a4.5 4.5 0 019 0v4.5l1.5 1.5h-12z"/><path d="M8.5 17h3"/></symbol>
+  <symbol id="i-more" viewBox="0 0 20 20"><circle cx="5" cy="10" r="1.2"/><circle cx="10" cy="10" r="1.2"/><circle cx="15" cy="10" r="1.2"/></symbol>
 </svg>
 <header id="bar">
   <button id="machine" class="machine" type="button">
@@ -30,16 +32,41 @@
     <svg class="chev"><use href="#i-chevron"/></svg>
   </button>
   <div class="center"></div>
-  <div class="actions"></div>
+  <div class="actions"><button id="notice-button" class="icon notice-button" type="button" data-i18n-label="nt_button"><svg><use href="#i-bell"/></svg><i id="notice-count" class="count" hidden></i></button></div>
 </header>
-<form id="run" class="runbar">
-  <input id="command" autocomplete="off" spellcheck="false" data-i18n-aria="fleet_run_placeholder" data-i18n-placeholder="fleet_run_placeholder" placeholder="An AmigaDOS command for every Amiga, e.g. Version">
-  <button id="run-go" class="primary" data-i18n="fleet_run">Run on all</button>
-</form>
+<section id="controls" class="dash-controls">
+  <div class="filters">
+    <input id="filter" type="search" autocomplete="off" spellcheck="false" data-i18n-aria="dash_filter" data-i18n-placeholder="dash_filter_placeholder">
+    <select id="show" data-i18n-aria="dash_show_label">
+      <option value="all" data-i18n="dash_show_all">All Amigas</option>
+      <option value="attention" data-i18n="dash_show_attention">Needs attention</option>
+      <option value="online" data-i18n="dash_show_online">Reachable</option>
+      <option value="offline" data-i18n="dash_show_offline">Not reachable</option>
+    </select>
+    <label class="check"><input id="select-all" type="checkbox"><span data-i18n="dash_select_all">Select all</span></label>
+  </div>
+  <form id="run" class="runbar">
+    <select id="action" data-i18n-aria="dash_action_label">
+      <option value="run" data-i18n="dash_action_run">Run a command</option>
+      <option value="file" data-i18n="dash_action_file">Send a file</option>
+      <option value="update" data-i18n="dash_action_update">Update amigentd</option>
+      <option value="restart" data-i18n="dash_action_restart">Restart</option>
+    </select>
+    <input id="command" autocomplete="off" spellcheck="false" data-i18n-aria="fleet_run_placeholder" data-i18n-placeholder="fleet_run_placeholder" placeholder="An AmigaDOS command for every Amiga, e.g. Version">
+    <span id="file-fields" class="file-fields" hidden>
+      <input id="file" type="file" data-i18n-aria="dash_file">
+      <input id="folder" value="RAM:" autocomplete="off" spellcheck="false" data-i18n-label="dash_folder">
+      <label class="check"><input id="overwrite" type="checkbox"><span data-i18n="dash_overwrite">Replace a file of that name</span></label>
+    </span>
+    <button id="run-go" class="primary">Run on all</button>
+  </form>
+</section>
 <section id="results" aria-live="polite" hidden></section>
-<main id="tiles" aria-live="polite"></main>
-<footer id="status"><span data-i18n="fleet_hint">Each Amiga is checked every 20 seconds.</span></footer>
+<section id="beside" hidden></section>
+<main id="tiles"></main>
+<footer id="status"><span data-i18n="fleet_hint">Each Amiga is checked every 20 seconds.</span>&nbsp;<span data-i18n="dash_keys_hint"></span></footer>
 <div id="notices"><div id="toasts" aria-live="polite"></div></div>
+<script src="notices.js"></script>
 <script src="fleet.js"></script>
 <script src="machines.js"></script>
 </body>

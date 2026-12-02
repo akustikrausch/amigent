@@ -302,6 +302,7 @@ starts the old one again.
 | `amiga_clipboard` | read or set the Amiga's clipboard |
 | `amiga_notes`, `amiga_note` | what the agent learned about programs on this Amiga, for next time |
 | `amiga_viewer` | open the remote desktop |
+| `amiga_notify` | tell the user something through a desktop notification for this Amiga; at most 3 a minute and 30 an hour (see [Notices](#notices)) |
 | `amiga_restart`, `amiga_power` | restart, and mains power if a smart plug is set up; both ask first while a program without the OS runs |
 | `amiga_capture` | a USB HDMI capture device for the Amiga's own video output (see [Programs without the OS](#programs-without-the-os)) |
 | `amiga_find` | find the Amiga again after its address changed, or set its address |
@@ -902,8 +903,59 @@ credentials and history on disk. The default is used by tools that need one
 machine; the viewer still shows the overview when several are registered.
 
 Each Amiga is checked every 20 seconds without taking over another viewer's
-screen connection. The fleet overview also samples previews, OS, CPU and memory
-while the page is open. Each Amiga needs its own credentials from `amigent-setup`.
+screen connection. Each Amiga needs its own credentials from `amigent-setup`.
+
+### The dashboard
+
+**Your Amigas** is a live dashboard with one card per Amiga: a small picture of
+its screen, how long it has been running, the CPU load, free memory, the fullest
+disk, the Pi's temperature on Emu68, and the last thing the AI agent did there.
+An Amiga that restarted, runs low on memory, has a full disk, kept a guru from
+before its last reset, or stopped answering gets a red frame and the reason on
+its card.
+
+The cards stay cheap. Only cards that are on screen are looked at closely: their
+numbers every 20 seconds, the picture of what changed at a pace that leaves most
+of the line free, the volumes every minute, the load every minute (a short
+sample of ten looks), the temperature every five minutes. An Amiga whose card
+nobody sees gets a SYSINFO every three minutes, enough to notice a restart, a
+full disk or a guru. While someone moves the mouse at the Amiga or the agent
+works there, the optional questions wait three times as long. An open remote
+desktop shares its picture with the card.
+
+- Click a card to open its desktop in place. **New tab** (or Ctrl+click) opens
+  it in a tab, **Beside** (or Shift+click) above the cards, next to other ones,
+  so several can be watched at once.
+- Filter by name, address or group, or show only the Amigas that need
+  attention, are reachable or are not.
+- **⋯ → Group…** puts Amigas into named groups. Drag cards to set their order,
+  or press Alt with an arrow key on a focused card. The arrow keys alone move
+  between cards. Order and groups are kept on the PC.
+- The bar above the cards runs one action on the selected Amigas, or on all
+  shown when none is selected: a command, a file into a folder, an amigentd
+  update, or a restart. Update and restart ask first. Each Amiga gets its own
+  line with its result; one that fails never hides the others.
+
+### Notices
+
+Amigent tells when something ends or goes wrong: a background job, a long copy
+or an update ends, an Amiga restarts, a disk runs full, a guru turns up. The AI
+agent can tell something itself with `amiga_notify`, at most 3 times a minute
+and 30 times an hour per Amiga.
+
+Notices come as the system's own notifications through the remote desktop. They
+are off until you allow them: the bell at the top right of **Your Amigas** asks
+the browser once. Until then, and while the page has the focus, notices show on
+the page and in the bell's list. **⋯ → Notices…** on a card sets, for that Amiga,
+which kinds are told, a quiet time (notices are only listed meanwhile) and
+whether they come without sound. A machine that stops answering and low memory
+are off by default.
+
+The same dialog can also show notices on the Amiga itself, in a small window
+that amigentd opens on the Workbench screen. It never takes the focus, waits
+while a game has its own screen in front or a program without the OS runs,
+gathers several notices in one window and closes by itself after a few seconds.
+This is off by default and needs amigentd 1.7.0.
 
 The same controls are available from the command line:
 

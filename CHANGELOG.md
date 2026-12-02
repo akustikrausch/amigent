@@ -24,6 +24,22 @@ Versions follow [semver](https://semver.org). The number lives in
   started, from which volume, and since when amigentd sees it.
   `amiga_memory(task=…, hunk=…)` and `amiga_where` work for them, and two programs of
   one name stay apart. (#82)
+- *Your Amigas* is a live dashboard: each card has a small picture of the screen (only
+  what changed, at a pace the line carries), uptime, CPU load, free memory, the fullest
+  disk, the Pi's temperature on Emu68, and the AI agent's last action there. An Amiga that
+  restarted, runs low, has a full disk, kept a guru or stopped answering stands out with the
+  reason. Only cards on screen are asked closely; the others get a SYSINFO every few
+  minutes, and an Amiga in use is asked less. A command, a file, an amigentd update or a
+  restart (asked first) runs on the selected Amigas, each with its own result. Cards open in
+  place, in a new tab or beside each other; filters, groups, an order of your own, and the
+  keyboard work throughout. (#72)
+- Notices: the remote desktop shows the system's own notification when a job, a long copy
+  or an update ends, an Amiga restarts, a disk runs full or a guru turns up, once the user
+  allowed it in the browser. Kinds, a quiet time and sound are set per Amiga.
+  `amiga_notify` lets the AI agent tell the user something, at most 3 times a minute and
+  30 times an hour. With amigentd 1.7.0, and only when turned on, amigentd shows them in a
+  small window of its own on the Workbench screen (NOTICE, opcode 57, `notice=1` in
+  SYSINFO), which never takes the focus and waits while a game has the screen. (#78)
 - `amiga_screenshot_color` refuses an empty, negative or impossibly large region with a
   clear message. A width or height of 0 ended in an internal error.
 - `amiga_job` sees a redirection anywhere on the line, as the Shell does, and leaves it

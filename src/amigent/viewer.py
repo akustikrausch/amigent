@@ -29,7 +29,7 @@ import webbrowser
 import zlib
 from pathlib import Path
 
-from . import __version__, capture, copyplan, display, files, machines, memory, noos, pace, pack, roster, tls, update
+from . import __version__, capture, copyplan, display, files, machines, memory, noos, notices, pace, pack, roster, tls, update
 from .amigactl import AmigaError, join_path
 from .amigentd import Amigentd, reset_chord
 from .channel import AUDIO, LOADED_PROTOCOL, NEWEST_PROTOCOL, Commands, audio_uses_tls, pc_outdated
@@ -175,6 +175,7 @@ UPLOAD_CHUNK = 32 * 1024
 INPUT_FRESH = 10.0  # seconds after the last mouse or key the screen counts as in use
 MOVING_KBPS = 2.0  # a picture that sends more than this a second is in use too
 INPUT_OPS = {"move", "buttons", "rel", "wheel", "key", "char", "text", "combo"}
+LONG_COPY = 30  # seconds after which the end of a copy is worth a notice
 MAX_DOWNLOAD = 16 * 2**20  # about six minutes over a plipbox, with the command line busy
 MAX_CLIP = 1 << 20
 CLIPBOARD = "CLIPS:0"  # clipboard.device keeps unit 0 there as IFF FTXT
@@ -1058,6 +1059,7 @@ class Viewer:
     def _upload_worker(self) -> None:
         while True:
             job, data = self.uploads.get()
+            started = time.monotonic()
             policy = pack.policy_for(roster.identity(self.host))
             pacer = pace.Pacer(self.host, self._limit(), policy.line, label=job["path"],
                                total=len(data), files=1)
@@ -1080,11 +1082,23 @@ class Viewer:
                 if self._ctl(lambda: self.ctl.checksum(job["path"])) != zlib.crc32(data):
                     raise AmigaError("checksum differs after the transfer")
                 self.event("upload", state="done", done=done, **job)
+                if time.monotonic() - started >= LONG_COPY:
+                    self._notice("copy", f"{job['path']} copied")
             except (AmigaError, OSError) as e:
                 self.event("upload", state="failed", error=str(e), **job)
+                if time.monotonic() - started >= LONG_COPY:
+                    self._notice("copy", f"copying {job['path']} failed: {e}")
             finally:
                 pacer.finish()
                 self._show_transfers()
+
+    def _notice(self, kind: str, text: str) -> None:
+        """A notice for the pages and the system's notifications (#78); never fails the work."""
+        try:
+            notices.post(machines.identity(self.host) or str(self.host), kind, text,
+                         name=machines.name_of(self.host))
+        except (OSError, ValueError):
+            pass
 
     def _with_pacer(self, pacer, fn):
         with files.attached(self.ctl, pacer):

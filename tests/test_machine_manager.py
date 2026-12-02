@@ -370,6 +370,15 @@ def test_overview_samples_without_an_open_desktop(private_config, monkeypatch):
     facts = {"os": "3.2", "cpu": "68040", "fast_free": 8192}
     monkeypatch.setattr(fleet.net, "greet", lambda *a, **kw: b"AMGT")
     monkeypatch.setattr(entry["stop"], "wait", lambda timeout: entry["stop"].set())
+
+    class Silent:  # the dashboard's own questions on the command channel (#72) get no answer here
+        def __getattr__(self, name):
+            raise OSError("no channel in this test")
+
+        def close(self):
+            pass
+
+    entry["commands"] = Silent()
     with patch("amigent.fleet.Viewer", wraps=Viewer) as make:
         fleet_state._watch(entry)
         make.assert_not_called()

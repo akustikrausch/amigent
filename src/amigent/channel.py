@@ -40,7 +40,9 @@ DEVICES, RAWREAD, BLOCKSUM = 52, 53, 54  # protocol 6, "disks" in SYSINFO (amige
 RAW_MAX = 1 << 20  # RAWREAD: most bytes at once
 SUM_GROUPS_MAX = 16384  # BLOCKSUM: most groups at once
 DISK_SUM_RATE = 100_000  # bytes/s a slow Amiga reads and sums its disk, pessimistic
+NOTICE = 57  # a line for amigentd's own notice window; "notice=1" in SYSINFO (#78)
 PEEK_MAX = 65536
+NOTICE_MAX = 120
 NOTE_MAX = 160
 CHANNEL_PROTOCOL = 3
 PACK_PROTOCOL = 5  # TEXT, WAIT, COMPRESS, TREE, DEBUGLOG, packed replies and writes
@@ -777,6 +779,20 @@ class AmigaChannel(VolumeFlush):
         raw = text.encode(ENCODING, "replace")[:NOTE_MAX]
         self._sock.settimeout(self.timeout)
         self._send(struct.pack(">BBHHHH", NOTE, 0, len(raw), 0, 0, 0) + raw)
+
+    def notice(self, text: str) -> None:
+        """A line for amigentd's own small notice window on the Amiga (#78).
+
+        Only when SYSINFO says "notice=1": an older amigentd does not know the
+        command and would not take its text off the line. Refused on a read-only
+        channel like any other command that is not on its list."""
+        if not self._sock:
+            self.connect()
+        if self.sysinfo().get("notice") != "1":
+            raise AmigaError("this amigentd has no notice window; amigent-setup --update brings it")
+        line = " ".join(str(text).split())
+        raw = line.encode(ENCODING, "replace")[:NOTICE_MAX].decode(ENCODING)
+        self._request(NOTICE, raw)
 
     # protocol 6
 

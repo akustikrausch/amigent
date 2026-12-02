@@ -142,7 +142,7 @@ def test_every_language_has_every_text():
     for page in ("index.html", "fleet.html"):
         used |= set(re.findall(r'data-i18n(?:-title|-label|-aria|-placeholder)?="([a-z_]+)"',
                                (web / page).read_text(encoding="utf-8")))
-    for script in ("ui.js", "viewer.js", "machines.js", "fleet.js"):
+    for script in ("ui.js", "viewer.js", "machines.js", "fleet.js", "notices.js"):
         used |= set(re.findall(r'\bt\("([a-z_]+)"', (web / script).read_text(encoding="utf-8")))
     used |= {"restarting", "restart_failed", "not_supported", "pause_failed"}  # sent by the server
     used |= {f"theme_{name}" for name in ("auto", "light", "dark")}

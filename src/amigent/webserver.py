@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from .amigactl import AmigaError
 
 WEB = Path(__file__).with_name("web")
-STATIC = {"ui.js": "text/javascript", "machines.js": "text/javascript", "machines.css": "text/css", "viewer.js": "text/javascript", "viewer.css": "text/css", "icon.svg": "image/svg+xml",
+STATIC = {"ui.js": "text/javascript", "machines.js": "text/javascript", "notices.js": "text/javascript", "machines.css": "text/css", "viewer.js": "text/javascript", "viewer.css": "text/css", "icon.svg": "image/svg+xml",
           "icon.png": "image/png", "amigent.ico": "image/x-icon"}
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_UPLOAD = 512 * 2**20
@@ -169,6 +169,13 @@ class _Handler(TokenHandler):
             return self._reply(200, (WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
         if url.path == "/ws":
             return self._websocket()
+        if url.path == "/api/notices":  # what ended or went wrong, for the system's notifications (#78)
+            from . import notices
+            try:
+                after = int(query.get("after", [""])[0])
+            except ValueError:
+                after = None
+            return self._json(200, notices.since(after))
         if url.path == "/api/machines":
             manager = self.viewer.machine_manager()
             return self._json(200, {"machines": manager.status(), "overview": manager.url,
