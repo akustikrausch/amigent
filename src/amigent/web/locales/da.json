@@ -355,5 +355,7 @@
  "transfer_resume": "Fortsæt",
  "transfer_paused": "på pause",
  "speed_full": "Fuld hastighed",
- "speed_polite": "Hensynsfuld"
+ "speed_polite": "Hensynsfuld",
+ "problem_long": "navnet er for langt til filsystemet på Amigaen",
+ "note_long_fs": "navnet er længere end filsystemet normalt tager (PFS3: 31 tegn)"
 }

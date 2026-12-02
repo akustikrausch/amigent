@@ -297,3 +297,86 @@ def test_every_plan_word_has_a_text_in_every_language():
     for path in folder.glob("*.json"):
         texts = json.loads(path.read_text(encoding="utf-8"))
         assert keys <= texts.keys(), (path.name, keys - texts.keys())
+
+
+@pytest.mark.parametrize("dostype, expect", [
+    (0x444F5301, "problem"),  # FFS refuses 31 characters
+    (0x444F5307, None),  # long-name FFS takes them
+    (0x50465303, "note_fs"),  # PFS3: only when set up for long names
+    (None, "note"),  # nothing tells: the plain warning
+])
+def test_long_names_against_the_real_file_system(amiga, tmp_path, dostype, expect):
+    from diskfake import Disk
+
+    src = files_of(tmp_path / "src", {"n" * 40: b"1"})
+    amiga.dirs.add("Work:dst")
+    if dostype is not None:
+        amiga.protocol = 6
+        amiga.info["disks"] = "1"
+        amiga.volume_of = {"DH0:": "Games", "DH1:": "Work:"}
+        disk = Disk()
+        amiga.dos_lines = [disk.dos_line("DH0", 2, 50, dostype=0x444F5301),
+                           disk.dos_line("DH1", 51, 100, unit=1, dostype=dostype),
+                           disk.dos_line("DF0", 0, 79, device="trackdisk.device", started=0)]
+    _, made = preview(amiga, src, "Work:dst")
+    item = made.items[0]
+    if expect == "problem":
+        assert item.problem_code == "long" and "FFS" in item.problem and made.filesystem == "FFS"
+    elif expect == "note_fs":
+        assert "long_fs" in item.codes and not item.problem and made.filesystem == "PFS3"
+    elif expect == "note":
+        assert "long" in item.codes and not item.problem and made.filesystem == ""
+    else:
+        assert not item.problem and not item.codes and made.filesystem == "FFS-LNFS"
+
+
+def test_file_system_from_a_volumes_line_and_never_in_read_only(amiga, tmp_path):
+    src = files_of(tmp_path / "src", {"n" * 40: b"1"})
+    amiga.dirs.add("Work:dst")
+    amiga.volume_lines = ["Work:\t1000\t50000\t51000\t512\t444F5301"]
+    _, made = preview(amiga, src, "Work:dst")
+    assert made.items[0].problem_code == "long"
+    amiga.volume_lines = ["Work:\t1000\t50000\t51000\t512"]
+    amiga.protocol, amiga.info["disks"] = 6, "1"
+    amiga.dos_lines = ["P\tDH0\tscsi.device\t0\t00000000\t1\t10 80 0 1 1 20 2 0 0 2 32 1e 1 fe00 7ffffffe 0 444f5301"]
+    amiga.volume_of = {"DH0:": "Work"}
+    ch = channel(amiga.port)
+    ch.connect()
+    ch.read_only = True  # sector-level DEVICES is never asked then
+    assert copyplan._filesystem(ch, "Work", amiga.volume_lines, {"disks": "1"}) is None
+    assert not amiga.counts.get(52)
+    ch.read_only = False
+    assert copyplan._filesystem(ch, "Work", amiga.volume_lines, {"disks": "1"}) == 0x444F5301
+
+
+def test_remote_desktop_downloads_are_paced(amiga, monkeypatch):
+    from amigent.viewer import Viewer
+
+    slept = []
+    now = [1000.0]
+    monkeypatch.setattr(pace.Clock, "now", lambda self: now[0])
+    monkeypatch.setattr(pace.Clock, "sleep", lambda self, s: (slept.append(s), now.__setitem__(0, now[0] + s)))
+    monkeypatch.setenv("AMIGENT_SPEED", "4")
+    amiga.files["Work:big"] = bytes(range(256)) * 160  # 40 KB
+    viewer = Viewer("127.0.0.1", screen_port=amiga.port)
+    viewer.event = lambda kind, **kw: None
+    try:
+        assert viewer.download("Work:big") == amiga.files["Work:big"]
+    finally:
+        viewer.ctl.close()
+    assert sum(slept) == pytest.approx(40960 / 4096, rel=0.1)  # held to 4 KB/s, by the clock
+    assert files_channel_free(viewer)
+    assert pace.board.transfers("127.0.0.1") == []
+
+
+def files_channel_free(viewer):
+    from amigent import files
+    ch = files.channel_of(viewer.ctl)
+    return ch is not None and ch.pacer is None
+
+
+def test_a_single_read_cannot_be_paused(tmp_path):
+    p = pace.Pacer("A1200", pace.FULL, 100.0, pausable=False, board_=pace.Board(tmp_path))
+    pace.Board(tmp_path).control(p.id, paused=True)
+    p.gate()  # returns at once
+    assert not p.paused and p.describe()["pausable"] is False

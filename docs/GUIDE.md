@@ -323,8 +323,12 @@ interrupted copy.
 Preview of a copy: `amiga_put(local, target, preview=True)` changes nothing
 and shows what the copy would do: new, changed, unchanged and
 newer-on-the-Amiga files with sizes, the time the line will take, names the
-Amiga cannot take (more than 30 characters on OFS and FFS, characters outside
-Latin-1, two names that differ only in case and become one), what gets
+Amiga cannot take (characters outside Latin-1, two names that differ only in
+case and become one, and names longer than the target's file system takes:
+30 characters on OFS and FFS, 107 on SFS and long-name FFS, 31 on PFS3 unless
+it was set up for more; the file system comes from the disk map of amigentd
+1.7.0 with `ALLOWDISKS`, otherwise a name over 30 characters is only a
+warning), what gets
 overwritten and whether an open installation copies it aside first, the room
 it needs and has, and files that are protected or held by a program. A big
 folder costs a few round trips: one listing of the whole tree, then CRCs of
@@ -344,8 +348,9 @@ quarter of it while the screen is in use (the remote desktop shows a moving
 picture or someone types, or the agent looks at the screen), and halve that
 while the remote desktop's answers stay slow. `speed="full"` turns that off.
 The remote desktop lists running copies, also the agent's, with their speed,
-a choice of limit and a pause button. A pause falls between two files or
-blocks, never inside one.
+a choice of limit and a pause button, and its own downloads the same way. A
+pause falls between two files or blocks, never inside one, so a download of a
+single file can be slowed down but not paused.
 
 Jobs: `amiga_job` gives every background job a number. Several can run at
 once; `amiga_jobs` lists them with their return codes, `amiga_job_output`

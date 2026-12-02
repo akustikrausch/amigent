@@ -75,6 +75,7 @@ class FakeAmiga:
         # (cmd, offset, length) before each answer (it may change a disk or raise OSError).
         self.disks: dict[tuple[str, int], bytearray] = {}
         self.dos_lines: list[str] = []
+        self.volume_of: dict[str, str] = {}  # STAT of a device's root ("DH0:") names its volume
         self.disk_hook = None
         self.disk_asked: list[tuple[int, int, int]] = []
         self.corrupt: set[str] = set()  # paths whose writes land with one byte flipped
@@ -333,6 +334,8 @@ class FakeAmiga:
                 return self.text(self._line("FILE", clean.rsplit("/", 1)[-1].split(":")[-1],
                                             len(self.files[clean]), self.stamps.get(clean, "2026-11-02 10:00:00"),
                                             path=clean))
+            if clean in self.volume_of:
+                return self.text(self._line("DIR", self.volume_of[clean], 0))
             if self._exists_dir(clean):
                 return self.text(self._line("DIR", clean.rsplit("/", 1)[-1], 0))
             return self.fail("Objekt nicht gefunden")

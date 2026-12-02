@@ -355,5 +355,7 @@
  "transfer_resume": "Wznów",
  "transfer_paused": "wstrzymano",
  "speed_full": "Pełna szybkość",
- "speed_polite": "Uprzejmie"
+ "speed_polite": "Uprzejmie",
+ "problem_long": "nazwa jest za długa dla systemu plików na Amidze",
+ "note_long_fs": "nazwa dłuższa, niż system plików zwykle przyjmuje (PFS3: 31 znaków)"
 }

@@ -21,13 +21,16 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import files, pace
-from .channel import (PACK_PROTOCOL, READ, SYSINFO, VOLUMES, AmigaChannel, Request, _read_blob,
+from . import disks, files, pace
+from .channel import (LOADED_PROTOCOL, PACK_PROTOCOL, READ, SYSINFO, VOLUMES, AmigaChannel, Request, _read_blob,
                       _read_text)
 from .client import join_path
 from .errors import AmigaError
 
 NAME_MAX = 30  # characters in a name on OFS and FFS
+PFS_NAME = 31  # PFS3 as set up by default
+LONG_NAME = 107  # the long-name kinds of FFS (DOS\6, DOS\7) and SFS
+FAT_NAME = 255
 PLAN_LIFE = 3600.0  # seconds a plan can be carried out
 PLANS_KEPT = 32
 TIME_SLACK = 2.0  # seconds: FAT keeps dates to 2 s
@@ -78,6 +81,7 @@ class Item:
     guarded: bool = False  # an open installation copies the old one aside first
     wire: int = 0  # bytes on the line, guessed
     codes: list[str] = field(default_factory=list)  # the notes as words for the remote desktop
+    long_parts: list[str] = field(default_factory=list)  # parts of the name over 30 characters
     problem_code: str = ""
 
     def note(self, code: str, text: str) -> None:
@@ -120,6 +124,7 @@ class Plan:
     local: dict = field(default_factory=dict)  # rel -> (size, mtime) when planned
     remote: dict = field(default_factory=dict)  # Amiga path (lower) -> (type, size, date) or None
     locals_: dict = field(default_factory=dict)  # rel -> Local
+    filesystem: str = ""  # of the target volume, when a long name made it worth asking
 
     def chosen(self, leave_out: set[str] | None = None) -> list[Item]:
         leave_out = leave_out or set()
@@ -149,7 +154,7 @@ class Plan:
         counts = {s: sum(1 for i in self.items if i.state == s) for s in ("new", "changed", "same", "newer")}
         return {"token": self.token, "target": self.target, "items": [i.to_dict() for i in self.items],
                 "counts": counts, "folders": self.folders, "problems": self.problems,
-                "volume": self.volume, "free": self.free, "needed": self.needed(),
+                "volume": self.volume, "free": self.free, "filesystem": self.filesystem, "needed": self.needed(),
                 "bytes": sum(i.size for i in self.chosen()), "wire": self.wire(),
                 "line_kbs": round(self.line_kbs, 1), "packed": self.packed,
                 "seconds": seconds_for(self.wire(), self.line_kbs, limit),
@@ -297,7 +302,7 @@ def plan(ch: AmigaChannel, locals_: list[Local], target: str, single: bool, *,
                 item.stop("name", f"{part!r} {why}")
                 break
             if len(part.encode("iso-8859-1")) > NAME_MAX:
-                item.note("long", f"{part!r} is longer than {NAME_MAX} characters: OFS and FFS refuse it")
+                item.long_parts.append(part)
         key = full.lower()
         if key in seen and not item.problem:
             item.stop("case", f"becomes one file with {seen[key]!r} on the Amiga (names are not case sensitive)")
@@ -346,6 +351,8 @@ def plan(ch: AmigaChannel, locals_: list[Local], target: str, single: bool, *,
         parts = line.split("\t")
         if len(parts) >= 5 and parts[0].rstrip(":").lower() == volume.rstrip(":").lower():
             free, block = int(parts[2]), int(parts[4]) or 512
+    dostype = _filesystem(ch, volume, volumes, info) if any(i.long_parts for i in items) else None
+    filesystem = _judge_names(items, dostype, volume)
     policy = ch.policy
     line = line_kbs if line_kbs is not None else (policy.line() if policy else pack_default())
     if packed is None:
@@ -357,10 +364,79 @@ def plan(ch: AmigaChannel, locals_: list[Local], target: str, single: bool, *,
                 remote={i.full.lower(): _snapshot(top if single else below.get(i.full.lower()))
                         for i in items},
                 locals_={loc.rel: loc for loc in locals_})
+    made.filesystem = filesystem
     if free is not None and made.needed() > free:
         made.problems.append(f"not enough room on {volume}: it needs about {size_text(made.needed())}, "
                              f"{size_text(free)} are free")
     return made
+
+
+def name_limit(dostype: int) -> tuple[int, bool, str]:
+    """The longest name a file system takes, whether that is sure, and its name."""
+    raw = dostype.to_bytes(4, "big")
+    fs = disks.fs_name(dostype)
+    if raw[:3] == b"DOS" and raw[3] in (6, 7):
+        return LONG_NAME, True, fs
+    if raw[:3] == b"DOS" and raw[3] <= 5:
+        return NAME_MAX, True, fs
+    if raw[:3] in (b"PFS", b"PDS"):
+        return PFS_NAME, False, fs  # PFS3 takes up to 107 when set up for it
+    if raw[:3] == b"SFS":
+        return LONG_NAME, True, fs
+    if fs == "FAT":
+        return FAT_NAME, True, fs
+    return NAME_MAX, False, fs
+
+
+def _filesystem(ch: AmigaChannel, volume: str, volumes: list[str], info: dict) -> int | None:
+    """The target volume's DosType: from VOLUMES when it carries one, else from DEVICES
+    (amigentd 1.7.0 with ALLOWDISKS) and a STAT of each started device's root, which
+    names its volume. None when neither tells; nothing is ever asked in read-only mode."""
+    want = volume.rstrip(":").lower()
+    for line in volumes:
+        parts = line.split("\t")
+        if len(parts) >= 6 and parts[0].rstrip(":").lower() == want:
+            try:
+                return int(parts[5], 16)
+            except ValueError:
+                break
+    if ch.read_only or ch.protocol < LOADED_PROTOCOL or info.get("disks") != "1":
+        return None
+    try:
+        ch._disks = "1"  # SYSINFO said so a moment ago
+        found, _ = disks.parse_devices(ch.devices())
+        started = [p for p in found if p.started]
+        answers = ch.pipeline([Request.stat(p.name + ":") for p in started]) if started else []
+    except AmigaError as e:
+        if e.code is None:
+            raise
+        return None
+    for p, answer in zip(started, answers):
+        if not isinstance(answer, AmigaError) and answer["name"].rstrip(":").lower() == want:
+            return p.dostype
+    return None
+
+
+def _judge_names(items: list[Item], dostype: int | None, volume: str) -> str:
+    """Names over 30 characters against the file system: a problem where it surely refuses
+    them, a note where it may, and the plain warning when the file system is unknown."""
+    if dostype is None:
+        for item in items:
+            for part in item.long_parts:
+                item.note("long", f"{part!r} is longer than {NAME_MAX} characters: OFS and FFS refuse it")
+        return ""
+    limit, sure, fs = name_limit(dostype)
+    for item in items:
+        for part in item.long_parts:
+            if len(part.encode("iso-8859-1")) <= limit:
+                continue
+            if sure:
+                item.stop("long", f"{part!r} is longer than {limit} characters, the most {fs} on "
+                                  f"{volume} takes")
+            else:
+                item.note("long_fs", f"{part!r} is longer than {limit} characters: {fs} on {volume} "
+                                     "takes it only when set up for long names")
+    return fs
 
 
 def pack_default() -> float:
@@ -591,6 +667,8 @@ def describe(made: Plan, limit: pace.Limit | None = None) -> str:
         elif limit is not None and limit.kind != "full":
             text += f", limited to {limit.text()}"
         lines.append(text + ".")
+    if made.filesystem:
+        lines.append(f"File system on {made.volume}: {made.filesystem}.")
     if made.free is not None:
         lines.append(f"Room on {made.volume}: needs about {size_text(max(made.needed(), 0))}, "
                      f"{size_text(made.free)} free.")

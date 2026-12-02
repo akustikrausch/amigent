@@ -355,5 +355,7 @@
  "transfer_resume": "Jatka",
  "transfer_paused": "tauolla",
  "speed_full": "Täysi nopeus",
- "speed_polite": "Hienovarainen"
+ "speed_polite": "Hienovarainen",
+ "problem_long": "nimi on liian pitkä Amigan tiedostojärjestelmälle",
+ "note_long_fs": "nimi on pidempi kuin tiedostojärjestelmä yleensä ottaa (PFS3: 31 merkkiä)"
 }

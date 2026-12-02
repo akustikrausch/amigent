@@ -355,5 +355,7 @@
  "transfer_resume": "Folytatás",
  "transfer_paused": "szünetel",
  "speed_full": "Teljes sebesség",
- "speed_polite": "Kíméletes"
+ "speed_polite": "Kíméletes",
+ "problem_long": "a név túl hosszú az Amiga fájlrendszerének",
+ "note_long_fs": "a név hosszabb, mint amit a fájlrendszer általában elfogad (PFS3: 31 karakter)"
 }

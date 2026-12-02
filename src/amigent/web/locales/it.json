@@ -355,5 +355,7 @@
  "transfer_resume": "Riprendi",
  "transfer_paused": "in pausa",
  "speed_full": "Velocità piena",
- "speed_polite": "Discreto"
+ "speed_polite": "Discreto",
+ "problem_long": "il nome è troppo lungo per il file system dell’Amiga",
+ "note_long_fs": "nome più lungo di quanto il file system accetti di solito (PFS3: 31 caratteri)"
 }

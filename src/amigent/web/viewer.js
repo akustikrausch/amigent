@@ -1701,6 +1701,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
     }
     if (document.activeElement !== select) select.value = item.limit;
     box.querySelector("button").textContent = t(item.paused ? "transfer_resume" : "transfer_pause");
+    box.querySelector("button").hidden = item.pausable === false;
     const allowed = item.allowed_kbs ? ` / ${item.allowed_kbs} KB/s` : "";
     box.querySelector("span").textContent = item.paused ? t("transfer_paused") : `${item.kbs} KB/s${allowed}`;
   }

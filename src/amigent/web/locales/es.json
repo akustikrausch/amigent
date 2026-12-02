@@ -355,5 +355,7 @@
  "transfer_resume": "Reanudar",
  "transfer_paused": "en pausa",
  "speed_full": "Velocidad máxima",
- "speed_polite": "Discreto"
+ "speed_polite": "Discreto",
+ "problem_long": "el nombre es demasiado largo para el sistema de archivos del Amiga",
+ "note_long_fs": "nombre más largo de lo que suele aceptar el sistema de archivos (PFS3: 31 caracteres)"
 }

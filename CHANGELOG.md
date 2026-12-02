@@ -85,13 +85,16 @@ Versions follow [semver](https://semver.org). The number lives in
   needed and free, protected files and files a program holds. `amiga_put(plan=token)`
   carries out exactly that plan, `leave_out` takes files out, and a change in between
   stops it with the new plan. The remote desktop's send dialog shows the plan first and
-  lets single files be left out. (#75)
+  lets single files be left out. Long names are checked against the target's real file
+  system when amigentd 1.7.0 runs with ALLOWDISKS; otherwise names over 30 characters
+  get a warning. (#75)
 - Speed limits for copies in both directions: KB/s or a share of the measured line, per
   call (`speed`), per Amiga (`"speed"` in amigas.json) or with `AMIGENT_SPEED`. The PC
   paces the wire after packing; the Amiga does no extra work. On slow lines the agent's
   big copies are polite: they give way while the screen is in use or the remote
   desktop's answers get slow, and take the whole line otherwise. The remote desktop
-  shows running copies with their speed, a limit to choose and a pause button. (#80)
+  shows running copies with their speed, a limit to choose and a pause button; its own
+  uploads and downloads are paced too. (#80)
 
 ## 1.6.0 (2026-11-29)
 

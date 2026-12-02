@@ -355,5 +355,7 @@
  "transfer_resume": "Sürdür",
  "transfer_paused": "duraklatıldı",
  "speed_full": "Tam hız",
- "speed_polite": "Nazik"
+ "speed_polite": "Nazik",
+ "problem_long": "ad, Amiga’daki dosya sistemi için fazla uzun",
+ "note_long_fs": "ad, dosya sisteminin genelde aldığından uzun (PFS3: 31 karakter)"
 }

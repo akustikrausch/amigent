@@ -355,5 +355,7 @@
  "transfer_resume": "Pokračovat",
  "transfer_paused": "pozastaveno",
  "speed_full": "Plná rychlost",
- "speed_polite": "Ohleduplně"
+ "speed_polite": "Ohleduplně",
+ "problem_long": "název je pro souborový systém na Amize příliš dlouhý",
+ "note_long_fs": "název delší, než souborový systém obvykle bere (PFS3: 31 znaků)"
 }

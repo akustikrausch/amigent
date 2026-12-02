@@ -355,5 +355,7 @@
  "transfer_resume": "Pokračovať",
  "transfer_paused": "pozastavené",
  "speed_full": "Plná rýchlosť",
- "speed_polite": "Ohľaduplne"
+ "speed_polite": "Ohľaduplne",
+ "problem_long": "názov je pre súborový systém na Amige pridlhý",
+ "note_long_fs": "názov dlhší, než súborový systém zvyčajne berie (PFS3: 31 znakov)"
 }
