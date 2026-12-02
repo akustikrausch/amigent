@@ -1,6 +1,7 @@
 """Hard disk images on the PC: RDB, partitions, OFS/FFS variants, manifests, comparisons."""
 
 import gzip
+import struct
 import json
 import zlib
 
@@ -78,7 +79,7 @@ def test_floppies_and_gzipped_ones(tmp_path):
         assert img.volume().read(img.volume().lookup("S/User-Startup")) == b"Assign Foo: SYS:Foo\n"
 
 
-def test_pfs3_sfs_and_long_names_are_named_not_read():
+def test_sfs_and_long_names_are_named_not_read():
     pfs = bytearray(64 * 16384)
     pfs[:4] = b"PFS\x03"
     sfs = bytearray(64 * 16384)
@@ -86,9 +87,10 @@ def test_pfs3_sfs_and_long_names_are_named_not_read():
     disk = rdb_disk([("DH0", 0x50465303, bytes(pfs)), ("DH1", 0x53465300, bytes(sfs))])
     img = hdimage.Image(disk)
     lines = img.describe()
-    assert "PFS3" in lines[0] and "not read yet" in lines[0] and "SFS" in lines[1]
-    with pytest.raises(hdimage.ImageError, match="PFS3 is not read yet"):
-        img.volume("DH0")
+    assert "PFS3" in lines[0] and "no PFS3 root block" in lines[0]
+    assert "SFS" in lines[1] and "not read yet" in lines[1]
+    with pytest.raises(hdimage.ImageError, match="SFS is not read yet"):
+        img.volume("DH1")
     lnfs, _ = sample(7)
     with pytest.raises(hdimage.ImageError, match="long file names"):
         hdimage.Image(rdb_disk([("DH0", 0x444F5307, lnfs.bytes())])).volume()
@@ -141,3 +143,79 @@ def test_compare_two_snapshots():
     assert "protection" in changed["C/Big"] and "content" in changed["S/User-Startup"]
     text = "\n".join(hdimage.report(diff, "old", "new"))
     assert text.startswith("1 new, 2 changed, 1 removed")
+
+
+# ---- PFS3 -----------------------------------------------------------------
+
+from diskimages import PfsVolume  # noqa: E402
+
+
+def pfs_sample(superindex=True):
+    v = PfsVolume(sectors=16384, label="Work", superindex=superindex)
+    s = v.mkdir(5, "S", DAY, comment="scripts")
+    v.add(s, "Startup-Sequence", b"Echo hello\n", DAY, comment="boots", protection=0x40)
+    c = v.mkdir(5, "C", DAY)
+    big = bytes(range(256)) * 400  # 102400 bytes in 5 pieces
+    v.add(c, "Big", big, DAY, protection=0x05, fragments=5)
+    many = v.mkdir(5, "Many")
+    for i in range(120):  # needs several directory blocks
+        v.add(many, f"file-with-a-long-name-{i:03d}", f"body {i}".encode(), DAY, comment="c" * (i % 30))
+    v.add(5, "Empty", b"")
+    v.add(5, "Odd", b"x", high_protection=0x00010000)
+    v.softlink(5, "Soft", "Work:C/Big")
+    return v, big
+
+
+@pytest.mark.parametrize("superindex", [True, False])
+def test_pfs3_reads_through_an_rdb(superindex):
+    v, big = pfs_sample(superindex)
+    raw = v.bytes()
+    assert v.dir_blocks > 4
+    disk = rdb_disk([("DH0", 0x50465303, raw)])
+    with hdimage.Image(disk) as img:
+        assert "PFS3" in img.describe()[0] and 'volume "Work"' in img.describe()[0]
+        vol = img.volume()
+        assert isinstance(vol, hdimage.Pfs3Volume) and vol.label == "Work"
+        everything = vol.walk()
+        assert len(everything) == 3 + 1 + 1 + 120 + 3
+        assert len(vol.chain(vol.lookup("C/Big").block)) == 5
+        assert vol.read(vol.lookup("work:c/BIG")) == big
+        assert vol.read(vol.lookup("Empty")) == b""
+        start = vol.lookup("S/Startup-Sequence")
+        assert (start.comment, start.date, hdimage.flags(start.protection)) == \
+               ("boots", "2025-11-30 12:34:56", "-s--rwed")
+        assert vol.lookup("S").comment == "scripts"
+        assert hdimage.flags(vol.lookup("C/Big").protection) == "----r-e-"
+        assert vol.lookup("Odd").protection == 0x00010000
+        assert vol.lookup("Soft").target == "Work:C/Big"
+        names = [e.path for e in vol.walk("Many")]
+        assert names[0] == "file-with-a-long-name-000" and len(names) == 120
+        assert vol.read(vol.lookup("Many/file-with-a-long-name-119")) == b"body 119"
+        assert vol.lookup("Many/file-with-a-long-name-029").comment == "c" * 29
+        snap = hdimage.snapshot(vol)
+        assert snap["C/Big"]["crc"] == zlib.crc32(big) and "Soft" not in snap
+
+
+def test_pfs3_as_a_single_partition_and_inside_an_mbr(tmp_path):
+    v, big = pfs_sample()
+    raw = v.bytes()
+    single = hdimage.Image(raw)
+    assert single.volume().read(single.volume().lookup("C/Big")) == big
+    disk = rdb_disk([("DH0", 0x50465303, raw)])
+    mbr = bytearray(2048 * 512)
+    struct.pack_into("<II", mbr, 446 + 8, 2048, len(disk) // 512)
+    mbr[446 + 4] = 0x76
+    mbr[510:512] = b"\x55\xaa"
+    card = bytes(mbr) + disk
+    img = hdimage.Image(card)
+    assert img.partitions[0].source == "mbr"
+    assert img.volume("DH0").read(img.volume("DH0").lookup("C/Big")) == big
+
+
+def test_pfs3_broken_blocks_are_said():
+    v, _ = pfs_sample()
+    raw = bytearray(v.bytes())
+    raw[2 * 512:2 * 512 + 4] = b"XXXX"
+    raw[:4] = b"PFS\x03"
+    with pytest.raises(hdimage.ImageError, match="no PFS3 root block"):
+        hdimage.Image(bytes(raw)).volume()

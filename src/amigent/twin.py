@@ -263,6 +263,7 @@ def reset(machine: str) -> dict:
 
 def discard(machine: str) -> bool:
     stop(machine)
+    _started.pop(machine, None)
     here = folder(machine)
     if not here.is_dir():
         return False
@@ -273,6 +274,7 @@ def discard(machine: str) -> bool:
 # ---- running it ---------------------------------------------------------
 
 _running: dict[str, subprocess.Popen] = {}
+_started: dict[str, float] = {}  # time.monotonic() when WinUAE was started
 
 
 def start(machine: str, winuae: str, host_path=lambda p: p, popen=subprocess.Popen) -> int:
@@ -285,6 +287,10 @@ def start(machine: str, winuae: str, host_path=lambda p: p, popen=subprocess.Pop
     proc = popen([winuae, "-f", host_path(data["config"]), "-s", "use_gui=no"],
                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _running[machine] = proc
+    _started[machine] = time.monotonic()
+    data["started"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    data.pop("booted", None)
+    _save_state(machine, data)
     return proc.pid
 
 
@@ -303,6 +309,73 @@ def stop(machine: str) -> int | None:
     except subprocess.TimeoutExpired:
         proc.kill()
     return proc.pid
+
+
+# ---- booting and what got loaded --------------------------------------------
+
+def wait_boot(machine: str, probe, timeout: float, clock=None, sleep=None):
+    """Seconds from WinUAE's start to the first answer of the copy's amigentd, and probe's result.
+
+    probe() returns something once amigentd answers and raises OSError (or returns
+    None) while it does not. (None, None) when the time runs out first."""
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    if not running(machine):
+        raise TwinError("the twin is not running; amiga_twin(action='start') first")
+    began = _started.get(machine, clock())
+    deadline = clock() + max(0.0, timeout)
+    while True:
+        try:
+            said = probe()
+        except OSError:
+            said = None
+        if said is not None:
+            seconds = round(clock() - began, 1)
+            data = state(machine)
+            if "booted" not in data:
+                data["booted"] = seconds
+                data.setdefault("boot_times", []).append(seconds)
+                _save_state(machine, data)
+            return data["booted"], said
+        if clock() >= deadline or not running(machine):
+            return None, None
+        sleep(2)
+
+
+def loaded_names(lines: list[str]) -> dict[str, str]:
+    """LOADED lines as {'library exec.library': '47.5', 'resident ...': '47'}."""
+    from . import memory
+    found = memory.parse(lines)
+    out = {}
+    for lib in found.libraries:
+        out[f"{memory.KINDS[lib.kind]} {lib.name}"] = f"{lib.version}.{lib.revision}"
+    for res in found.residents:
+        out[f"resident {res.name}"] = str(res.version)
+    for hunk in found.hunks:
+        if hunk.number == 0:
+            out[f"program {hunk.command or hunk.task}"] = ""
+    return out
+
+
+def note_loaded(machine: str, names: dict[str, str]) -> str:
+    """Keep the first look after the twin's first boot as the baseline; '' or what changed since."""
+    data = state(machine)
+    if "loaded_baseline" not in data:
+        data["loaded_baseline"] = names
+        _save_state(machine, data)
+        return ""
+    return "\n".join(loaded_diff(data["loaded_baseline"], names))
+
+
+def loaded_diff(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    lines = []
+    for k in sorted(set(before) | set(after), key=str.lower):
+        if k not in before:
+            lines.append(f"+ {k} {after[k]}".rstrip())
+        elif k not in after:
+            lines.append(f"- {k} {before[k]}".rstrip())
+        elif before[k] != after[k]:
+            lines.append(f"~ {k} {before[k]} -> {after[k]}")
+    return lines
 
 
 # ---- what changed in the copy ---------------------------------------------
@@ -356,6 +429,10 @@ def diff(machine: str) -> list[str]:
                 new_ = [x for x in assigns(now or "") if x not in assigns(was or "")]
                 if gone or new_:
                     lines.append("  assigns: " + ", ".join([f"+ {x}" for x in new_] + [f"- {x}" for x in gone]))
-    lines.append("Not compared: what got loaded and the time to boot (ask the twin's amigentd "
-                 "with amiga_loaded and amiga_status if it runs one).")
+    times = data.get("boot_times") or []
+    if times:
+        lines.append("time to boot (to amigentd's first answer): " + ", ".join(f"{t} s" for t in times)
+                     + (" (first, ..., last)" if len(times) > 1 else ""))
+    else:
+        lines.append("time to boot: not measured; amiga_twin(action='boot') after a start measures it")
     return lines

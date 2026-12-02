@@ -283,7 +283,7 @@ starts the old one again.
 | `amiga_emulator` | for an Amiga in WinUAE 6.1: start and quit it, a disk in DF0:, pause, registers, memory, the custom chips (Paula, copper, sprites), a whole-machine save before installing |
 | `amiga_image_list`, `amiga_image_get` | look into a disk image on this PC (a hard disk .hdf with its partitions, one partition, an .adf): list and search files, take some out with their date, protection and comment |
 | `amiga_image_compare`, `amiga_image_diff` | what differs between an image and the Amiga now, or between two images: new, changed and removed files |
-| `amiga_twin` | a test twin: a copy of the Amiga in WinUAE from its disk image, on a working copy; start, stop, diff, reset, discard |
+| `amiga_twin` | a test twin: a copy of the Amiga in WinUAE from its disk image, on a working copy; start, boot (time and what got loaded), stop, diff, reset, discard |
 | `amiga_pistorm` | the classic PiStorm emulator under Linux on the Pi, over SSH: its configuration (with undo), restart, log, the Pi's temperature and power |
 | `amiga_link` | whether data travel packed, the measured speeds, and setting it by hand |
 | `amiga_install_begin`, `amiga_install_end`, `amiga_install_undo`, `amiga_installs` | installations that can be taken back |
@@ -375,19 +375,27 @@ Disk images on the PC: `amiga_image_list` reads a whole hard disk image with
 its Rigid Disk Block, one partition alone, or a floppy, without an Amiga and
 without an emulator. A manifest next to the image (the image's name plus
 `.json`) names the partitions when there is one. OFS and FFS are read, with
-international mode and directory caches; PFS3, SFS and long file names
+international mode and directory caches, and PFS3; so are the Amiga disks inside
+a PiStorm SD card image (MBR partitions of type 0x76). SFS and long file names
 (`DOS\6`, `DOS\7`) are named but not read yet. `amiga_image_get` takes files
 out with their Amiga date; `amiga_image_compare` lists what is new, changed or
 gone on the Amiga against the image (TREE with CRC-32), and how to bring a file
 back with `amiga_replace_file`. `amiga_image_diff` does the same for two images.
+In the remote desktop, More, Files in a backup does the same by hand: it lists
+the images in Amigent's folder (or takes a typed path), browses and searches a
+partition, saves a file to the PC, and brings one back to the Amiga with the
+present file kept in a backup folder first.
 
 A test twin: `amiga_twin(action="create", image=..., kickstart=...)` writes a
 WinUAE configuration from the Amiga's CPU, FPU, memory and screen, on a working
 copy of the disk image in Amigent's folder; the image itself is never changed.
 The Kickstart is a ROM file you name, or one read from your own Amiga with
 `amiga_twin(action="read_kickstart")`; it stays on this PC. `start` and `stop`
-run it, `diff` shows changed files, startup scripts and assigns against the
-backup, `reset` copies the backup again, `discard` removes the twin. A twin has
+run it. `boot` waits for the copy's own amigentd, which WinUAE's bsdsocket
+emulation makes reachable on this PC, says how long the boot took and keeps
+what is loaded as a baseline. `diff` shows changed files, startup scripts and
+assigns against the backup, and while the twin runs, what got loaded against
+that baseline, `reset` copies the backup again, `discard` removes the twin. A twin has
 no expansion boards, no PiStorm or Emu68, no network or sound hardware, and the
 emulator's speed; every result says so.
 

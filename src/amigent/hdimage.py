@@ -1,4 +1,4 @@
-"""Hard disk and floppy images read on the PC: RDB, partitions, OFS and FFS. Read only.
+"""Hard disk and floppy images read on the PC: RDB, MBR, partitions, OFS, FFS, PFS3. Read only.
 
 An image is a file of raw blocks: a whole disk with its Rigid Disk Block (an
 .hdf as WinUAE and Amigent's backups make them), one partition alone, or a
@@ -14,7 +14,8 @@ A manifest next to the image (image + ".json", format "amigent-disk-image/1")
 is used when present: its partition table names the partitions and where they
 are in the file. Plain .hdf and .adf files work without one.
 
-PFS3, SFS and long file names (DOS\\6, DOS\\7) are recognised and named, not read yet.
+PFS3 is read too (see Pfs3Volume). SFS and long file names (DOS\\6, DOS\\7) are
+recognised and named, not read yet.
 Nothing here writes to the image.
 """
 
@@ -59,9 +60,13 @@ def fs_name(dostype: int) -> str:
     return text
 
 
+PFS_TAGS = (b"PFS", b"PDS", b"AFS")
+
+
 def readable(dostype: int) -> bool:
+    """OFS and FFS (DOS\\0 to DOS\\5) and PFS3 are read."""
     tag = dostype.to_bytes(4, "big")
-    return tag[:3] == b"DOS" and tag[3] <= 5
+    return (tag[:3] == b"DOS" and tag[3] <= 5) or tag[:3] in PFS_TAGS
 
 
 def amiga_date(days: int, minutes: int, ticks: int) -> str:
@@ -100,8 +105,9 @@ class Partition:
     block_size: int = 512  # file system block
     reserved: int = 2
     bootpri: int = 0
-    source: str = ""  # rdb, manifest, floppy, single
+    source: str = ""  # rdb, mbr, manifest, floppy, single
     mount: bool = True
+    sector: int = 512  # the device's block, which PFS3 counts in
 
     @property
     def fs(self) -> str:
@@ -175,16 +181,22 @@ def _manifest_partitions(manifest: dict, size: int) -> list[Partition]:
         if isinstance(dostype, str):
             dostype = int(dostype, 16)
         out.append(Partition(str(p.get("name") or f"P{len(out)}"), int(dostype or 0), int(at), length,
-                             int(p.get("block_size") or 512), 2, int(p.get("bootpri") or 0), "manifest"))
+                             int(p.get("block_size") or 512), int(p.get("reserved") or 2), int(p.get("bootpri") or 0), "manifest",
+                             True, int(manifest.get("block_size") or 512)))
     return out
 
 
-def rdb_partitions(src: Source) -> list[Partition] | None:
-    """The partitions an RDB lists, None when there is no RDB."""
+def rdb_partitions(src: Source, base: int = 0, end: int | None = None,
+                   prefix: str = "") -> list[Partition] | None:
+    """The partitions an RDB lists, None when there is no RDB.
+
+    base is where the disk starts in the image: 0, or an MBR partition holding an
+    Amiga disk (type 0x76, as a PiStorm's SD card has them)."""
+    end = src.size if end is None else min(end, src.size)
     for blk in range(RDB_LIMIT):
-        if (blk + 1) * 512 > src.size:
+        if base + (blk + 1) * 512 > end:
             return None
-        raw = src.read(blk * 512, 512)
+        raw = src.read(base + blk * 512, 512)
         if raw[:4] == b"RDSK":
             break
     else:
@@ -195,13 +207,13 @@ def rdb_partitions(src: Source) -> list[Partition] | None:
     part, hops = rdsk[7], 0
     while part not in (-1, 0) and hops < 128:
         hops += 1
-        if (part + 1) * bb > src.size:
+        if base + (part + 1) * bb > end:
             raise ImageError(f"the RDB points at block {part}, outside the image")
-        raw = src.read(part * bb, bb)
+        raw = src.read(base + part * bb, bb)
         if raw[:4] != b"PART":
             raise ImageError(f"block {part} should be a partition (PART) block")
         longs = struct.unpack(f">{bb // 4}l", raw)
-        name = _bstr(raw, 36, 31) or f"P{len(out)}"
+        name = prefix + (_bstr(raw, 36, 31) or f"P{len(out)}")
         env = longs[32:32 + 17]
         table = env[0]
         sector = (env[1] or 128) * 4
@@ -210,9 +222,29 @@ def rdb_partitions(src: Source) -> list[Partition] | None:
         dostype = (env[16] & 0xFFFFFFFF) if table >= 16 else 0x444F5300
         bootpri = env[15] if table >= 15 else 0
         cyl = surfaces * per_track * sector
-        out.append(Partition(name, dostype, low * cyl, (high - low + 1) * cyl, sector * per_block,
-                             reserved, bootpri, "rdb", not (longs[5] & 2)))
+        out.append(Partition(name, dostype, base + low * cyl, (high - low + 1) * cyl, sector * per_block,
+                             reserved, bootpri, "rdb", not (longs[5] & 2), sector))
         part = longs[4]
+    return out
+
+
+MBR_AMIGA = 0x76  # an MBR partition that holds an Amiga disk with its own RDB
+
+
+def mbr_partitions(src: Source) -> list[Partition]:
+    """Amiga disks inside MBR partitions (a PiStorm SD card); [] without any."""
+    head = src.read(0, 512)
+    if head[510:512] != b"\x55\xaa":
+        return []
+    out: list[Partition] = []
+    disks = [struct.unpack_from("<II", head, 446 + 16 * i + 8) for i in range(4)
+             if head[446 + 16 * i + 4] == MBR_AMIGA]
+    for n, (lba, count) in enumerate(disks):
+        found = rdb_partitions(src, lba * 512, (lba + count) * 512,
+                               f"mbr{n + 1}/" if len(disks) > 1 else "")
+        for p in found or []:
+            p.source = "mbr"
+        out += found or []
     return out
 
 
@@ -224,6 +256,9 @@ def find_partitions(src: Source, name: str = "", manifest: dict | None = None) -
             return found
     found = rdb_partitions(src)
     if found is not None:
+        return found
+    found = mbr_partitions(src)
+    if found:
         return found
     if src.size < 1024:
         raise ImageError("too small for a disk image")
@@ -282,7 +317,7 @@ class Volume:
         self.dostype = dostype
         self.ffs = bool(dostype & 1)
         sizes = [part.block_size] + [s for s in (512, 1024, 2048, 4096, 8192) if s != part.block_size]
-        if part.source == "rdb":
+        if part.source in ("rdb", "mbr", "manifest"):
             sizes = sizes[:1]
         for bs in sizes:
             self.bs = bs
@@ -428,6 +463,239 @@ class Volume:
         return bytes(data[:size])
 
 
+# ---- PFS3 ---------------------------------------------------------------------
+#
+# Written from the published description of the PFS3 layout. Block numbers count
+# device sectors from the partition's start. The root block is sector 2; it and
+# every other "reserved" block (anode, index, directory blocks) is reserved_blksize
+# bytes long. Files and directories are anode chains: (clustersize, blocknr, next).
+# Anodes sit in anode blocks ('AB'), found through index blocks ('IB'), which the
+# root block lists itself or, in super mode, through super blocks ('SB') named in
+# the root block extension ('EX'). Directory blocks ('DB') hold packed entries.
+
+PFS_ROOT = 2
+PFS_ROOTDIR = 5  # the root directory's anode
+MODE_SPLITTED_ANODES, MODE_DIR_EXTENSION, MODE_EXTENSION = 0x2, 0x4, 0x20
+MODE_SUPERINDEX, MODE_LARGEFILE = 0x80, 0x800
+ST_ROLLOVER = -16
+
+
+class Pfs3Volume:
+    """One PFS3 partition of an image, read only."""
+
+    def __init__(self, src: Source, part: Partition):
+        self.src, self.part = src, part
+        self.sector = part.sector or 512
+        self._blocks: dict[tuple, bytes] = {}
+        root = self._read(PFS_ROOT * self.sector, 512)
+        if root[:3] not in PFS_TAGS and root[:4] != b"muPF":
+            raise ImageError(f"{part.name}: no PFS3 root block in sector {PFS_ROOT}")
+        (self.options,) = struct.unpack_from(">I", root, 4)
+        self.rbs = struct.unpack_from(">H", root, 64)[0] or 1024
+        if self.rbs % 512 or not 512 <= self.rbs <= 32768:
+            raise ImageError(f"{part.name}: PFS3 reserved blocks of {self.rbs} bytes make no sense")
+        root = self._read(PFS_ROOT * self.sector, self.rbs)
+        self.root = root
+        self.label = _bstr(root, 20, 31)
+        self.split = bool(self.options & MODE_SPLITTED_ANODES)
+        self.extension_mode = bool(self.options & MODE_DIR_EXTENSION)
+        self.super = bool(self.options & MODE_SUPERINDEX)
+        self.anodes_per_block = (self.rbs - 16) // 12
+        self.index_per_block = (self.rbs - 12) // 4
+        self.ext = None
+        ext_block = struct.unpack_from(">I", root, 88)[0]
+        if self.options & MODE_EXTENSION and ext_block:
+            self.ext = self.reserved(ext_block, b"EX")
+        if self.super and self.ext is None:
+            raise ImageError(f"{part.name}: PFS3 in super index mode without its root block extension")
+
+    def _read(self, at: int, n: int) -> bytes:
+        if at < 0 or at + n > self.part.length:
+            raise ImageError(f"byte {at} is outside {self.part.name}")
+        return self.src.read(self.part.offset + at, n)
+
+    def reserved(self, blk: int, kind: bytes) -> bytes:
+        raw = self._read(blk * self.sector, self.rbs)
+        if raw[:2] != kind:
+            raise ImageError(f"{self.part.name}: sector {blk} should be a PFS3 {kind.decode()} block")
+        return raw
+
+    def _cached(self, blk: int, kind: bytes) -> bytes:
+        key = (blk, kind)
+        if key not in self._blocks:
+            if len(self._blocks) > 4096:
+                self._blocks.clear()
+            self._blocks[key] = self.reserved(blk, kind)
+        return self._blocks[key]
+
+    def _index(self, seq: int) -> bytes:
+        if self.super:
+            sseq, soff = divmod(seq, self.index_per_block)
+            if sseq >= 16:
+                raise ImageError("anode index beyond the super blocks")
+            sblk = struct.unpack_from(">I", self.ext, 64 + 4 * sseq)[0]
+            blk = struct.unpack_from(">I", self._cached(sblk, b"SB"), 12 + 4 * soff)[0]
+        else:
+            if seq >= 99:
+                raise ImageError("anode index beyond the root block")
+            blk = struct.unpack_from(">I", self.root, 116 + 4 * seq)[0]
+        if not blk:
+            raise ImageError("an anode index that is not there")
+        return self._cached(blk, b"IB")
+
+    def anode(self, nr: int) -> tuple[int, int, int]:
+        """(clustersize, blocknr, next) of anode nr."""
+        if self.split:
+            seq, off = nr >> 16, nr & 0xFFFF
+        else:
+            seq, off = divmod(nr, self.anodes_per_block)
+        if off >= self.anodes_per_block:
+            raise ImageError(f"anode {nr:#x} does not fit its block")
+        iseq, ioff = divmod(seq, self.index_per_block)
+        blk = struct.unpack_from(">I", self._index(iseq), 12 + 4 * ioff)[0]
+        if not blk:
+            raise ImageError(f"anode {nr:#x} is in no anode block")
+        return struct.unpack_from(">III", self._cached(blk, b"AB"), 16 + 12 * off)
+
+    def chain(self, nr: int) -> list[tuple[int, int]]:
+        """(blocknr, clustersize) of every anode in a chain."""
+        out, seen = [], set()
+        while nr:
+            if nr in seen:
+                raise ImageError("an anode chain runs in a circle")
+            seen.add(nr)
+            size, blk, nr = self.anode(nr)
+            out.append((blk, size))
+        return out
+
+    def _entries(self, anode: int, prefix: str) -> list[Entry]:
+        out = []
+        step = self.rbs // self.sector
+        for blk, count in self.chain(anode):
+            for k in range(max(1, count)):
+                raw = self.reserved(blk + k * step, b"DB")
+                at = 20
+                while at + 18 <= len(raw):
+                    size = raw[at]
+                    if size == 0:
+                        break
+                    e = self._entry(raw[at:at + size], prefix)
+                    if e:
+                        out.append(e)
+                    at += size
+        return out
+
+    def _extra(self, ent: bytes, used: int) -> list[int]:
+        """The extra fields as 11 words (link, uid, gid, prot, virtualsize, rollpointer, fsizex)."""
+        words = [0] * 11
+        if not self.extension_mode or len(ent) < used + 2:
+            return words
+        end = len(ent)
+        (flags_,) = struct.unpack_from(">H", ent, end - 2)
+        end -= 2
+        for i in range(11):
+            if flags_ >> i & 1:
+                end -= 2
+                if end < used:
+                    return [0] * 11
+                (words[i],) = struct.unpack_from(">H", ent, end)
+        return words
+
+    def _entry(self, ent: bytes, prefix: str) -> Entry | None:
+        kind = struct.unpack_from(">b", ent, 1)[0]
+        anode, fsize, day, minute, tick = struct.unpack_from(">IIHHH", ent, 2)
+        prot, nlen = ent[16], ent[17]
+        name = ent[18:18 + nlen].decode("iso-8859-1")
+        clen = ent[18 + nlen] if 18 + nlen < len(ent) else 0
+        comment = ent[19 + nlen:19 + nlen + clen].decode("iso-8859-1")
+        used = 19 + nlen + clen
+        x = self._extra(ent, used + (used & 1))
+        prot |= ((x[4] << 16 | x[5]) & 0xFFFFFF00)
+        if self.options & MODE_LARGEFILE:
+            fsize |= x[10] << 32
+        if not name or "/" in name or ":" in name:
+            return None
+        e = Entry(prefix + name, "", 0, prot, amiga_date(day, minute, tick), comment, anode)
+        if kind in (ST_USERDIR, ST_LINKDIR):
+            e.kind = "dir"
+            if kind == ST_LINKDIR:
+                e.kind, e.target = "hardlink", "(a hard link to a folder)"
+        elif kind in (ST_FILE, ST_ROLLOVER):
+            e.kind, e.size = "file", fsize
+        elif kind == ST_LINKFILE:
+            e.kind, e.target = "hardlink", "(a hard link)"
+        elif kind == ST_SOFTLINK:
+            e.kind = "softlink"
+            try:
+                e.target = self._data(anode, fsize).split(b"\0", 1)[0].decode("iso-8859-1")
+            except ImageError:
+                e.target = "?"
+        else:
+            return None
+        return e
+
+    def _data(self, anode: int, size: int) -> bytes:
+        data = bytearray()
+        for blk, count in self.chain(anode):
+            if len(data) >= size:
+                break
+            data += self._read(blk * self.sector, min(count * self.sector,
+                                                     ((size - len(data)) + self.sector - 1)
+                                                     // self.sector * self.sector))
+        if len(data) < size:
+            raise ImageError("a file is shorter than its size says")
+        return bytes(data[:size])
+
+    def walk(self, folder: str = "", recursive: bool = True) -> list[Entry]:
+        top = PFS_ROOTDIR
+        if folder:
+            start = self.lookup(folder)
+            if start.kind != "dir":
+                raise ImageError(f"{folder} is not a folder")
+            top = start.block
+        out: list[Entry] = []
+        todo, seen = [(top, "")], {top}
+        while todo:
+            anode, prefix = todo.pop()
+            for e in self._entries(anode, prefix):
+                out.append(e)
+                if e.kind == "dir" and recursive and e.block not in seen:
+                    seen.add(e.block)
+                    todo.append((e.block, e.path + "/"))
+        return sorted(out, key=lambda e: e.path.lower())
+
+    def lookup(self, path: str) -> Entry:
+        path = path.split(":", 1)[-1].strip("/")
+        anode, prefix, found = PFS_ROOTDIR, "", None
+        for part in [p for p in path.split("/") if p]:
+            if found is not None and found.kind != "dir":
+                raise ImageError(f"{found.path} is not a folder")
+            for e in self._entries(anode, prefix):
+                if e.path.rsplit("/", 1)[-1].lower() == part.lower():
+                    found = e
+                    break
+            else:
+                raise ImageError(f"{prefix}{part} is not in {self.part.name}")
+            anode, prefix = found.block, found.path + "/"
+        if found is None:
+            raise ImageError("which file? give a path inside the partition")
+        return found
+
+    def read(self, entry: Entry) -> bytes:
+        if entry.kind != "file":
+            raise ImageError(f"{entry.path} is not a file")
+        return self._data(entry.block, entry.size)
+
+
+def open_volume(src: Source, part: Partition) -> "Volume | Pfs3Volume":
+    """The partition's file system: OFS/FFS or PFS3; others are refused by name."""
+    head = src.read(part.offset, 4) if part.length >= 4 else b""
+    if head[:3] in PFS_TAGS or head == b"muPF" or (
+            part.dostype.to_bytes(4, "big")[:3] in PFS_TAGS and head[:3] != b"DOS"):
+        return Pfs3Volume(src, part)
+    return Volume(src, part)
+
+
 class Image:
     """An image file with its partitions."""
 
@@ -464,8 +732,8 @@ class Image:
             return usable[0]
         raise ImageError("which partition? " + ", ".join(p.name for p in self.partitions))
 
-    def volume(self, name: str = "") -> Volume:
-        return Volume(self.src, self.partition(name))
+    def volume(self, name: str = "") -> "Volume | Pfs3Volume":
+        return open_volume(self.src, self.partition(name))
 
     def describe(self) -> list[str]:
         lines = []
@@ -479,7 +747,7 @@ class Image:
             line = p.describe()
             if readable(p.dostype) or p.fs.startswith("DOS"):
                 try:
-                    line += f', volume "{Volume(self.src, p).label}"'
+                    line += f', volume "{open_volume(self.src, p).label}"'
                 except ImageError as e:
                     line += f" ({e})"
             else:
@@ -503,7 +771,7 @@ def snapshot(volume: Volume, folder: str = "", crc: bool = True) -> dict:
     """{relative path: entry dict} like install.snapshot gets from TREE."""
     out = {}
     for e in volume.walk(folder):
-        if e.kind == "softlink":
+        if e.kind not in ("file", "dir"):
             continue
         d = {"type": "DIR" if e.kind == "dir" else "FILE", "name": e.path,
              "size": e.size if e.kind == "file" else 0, "protection": f"{e.protection:08x}",

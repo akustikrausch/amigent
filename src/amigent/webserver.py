@@ -192,6 +192,32 @@ class _Handler(TokenHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if url.path == "/api/images":
+            try:
+                return self._json(200, {"images": self.viewer.image_list()})
+            except (OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
+        if url.path == "/api/image":
+            one = lambda k: query.get(k, [""])[0]  # noqa: E731
+            try:
+                return self._json(200, self.viewer.image_browse(one("image"), one("partition"),
+                                                                one("folder"), one("pattern")))
+            except (OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
+        if url.path == "/api/image/file":
+            one = lambda k: query.get(k, [""])[0]  # noqa: E731
+            try:
+                name, data = self.viewer.image_take(one("image"), one("partition"), one("path"))
+            except (OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name)}")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if url.path == "/api/capture":
             try:
                 found = self.viewer.capture_devices() if query.get("list") else []
@@ -215,7 +241,7 @@ class _Handler(TokenHandler):
         query = parse_qs(url.query)
         if not self._allowed(query) or url.path not in ("/api/upload", "/api/clipboard", "/api/address",
                                                        "/api/machines", "/api/connect", "/api/update",
-                                                       "/api/capture"):
+                                                       "/api/capture", "/api/image/restore"):
             return self._reply(403, b"forbidden", "text/plain")
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -248,6 +274,18 @@ class _Handler(TokenHandler):
                     None if device is None else str(device), None if auto is None else bool(auto)))
             except (ValueError, AttributeError, OSError) as e:
                 return self._json(400, {"error": str(e)})
+        if url.path == "/api/image/restore":
+            try:
+                body = json.loads(data or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError("Expected an object.")
+                said = self.viewer.image_restore(*(str(body.get(k) or "") for k in (
+                    "image", "partition", "path", "amiga_path", "backup")))
+                return self._json(200, {"said": said})
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except (AmigaError, OSError) as e:
+                return self._json(502, {"error": str(e)})
         if url.path == "/api/update":
             try:
                 return self._json(200, self.viewer.update_action(data.decode("utf-8", "replace").strip()))
