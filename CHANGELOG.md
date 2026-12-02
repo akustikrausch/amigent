@@ -24,6 +24,18 @@ Versions follow [semver](https://semver.org). The number lives in
   Amiga's start arguments, key and TLS. After the restart the PC confirms the new one by
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
+- `amiga_disks` maps every disk: partitions as mounted and as the RDB or an MBR stores
+  them, so unmounted and damaged ones show up; file system, block size, boot priority,
+  buffers, Mask and MaxTransfer; overlaps, gaps, partitions past 4 GB and mismatched
+  geometry in words. amigentd 1.7.0 reads disks only when started with `ALLOWDISKS`, and
+  never with `AMIGENT_READ_ONLY`. (#64)
+- `amiga_disk_image` copies a whole disk or a partition of the running Amiga into an image
+  file WinUAE opens, with a JSON manifest: packed, every piece checked against the Amiga's
+  checksums, free OFS/FFS blocks left out, changed groups read again with a verdict on
+  consistency, resumable after a broken link or restart, at low priority. (#65)
+- Disk backups only fetch what changed: amigentd checksums 64 KB groups on the Amiga, and a
+  store on the PC keeps each group once. `amiga_disk_history` lists backups, compares two,
+  checks one, writes one out as an image, and prunes by count or age. (#66)
 
 ## 1.6.0 (2026-11-29)
 

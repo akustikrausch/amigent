@@ -273,6 +273,9 @@ starts the old one again.
 | `amiga_ppc` | a PowerPC board, read only: the card, the 68k CPU beside it, WarpOS or PowerUP with versions, the flash ROM, 68040/68060.library, patches at boot, known conflicts; the PowerPC tasks with their load; the crash window |
 | `amiga_trace` | tracepoints: the registers of a program when it gets to an address, without stopping it |
 | `amiga_memory_write` | patch RAM, only when amigentd runs with `ALLOWPOKE` |
+| `amiga_disks` | every disk as a map: partitions as mounted and as the RDB (or an MBR) stores them, file system, block size, boot priority, buffers, Mask, MaxTransfer, and what is odd in words; only with `ALLOWDISKS`, see [Disks and backups](#disks-and-backups) |
+| `amiga_disk_image` | a whole disk or one partition into an image file on the PC while the Amiga runs: packed, checked, resumable, free blocks left out; only with `ALLOWDISKS` |
+| `amiga_disk_history` | the disk backups in the store on the PC: list, what changed between two, check one, write one out as an image, prune |
 | `amiga_hrtmon` | load HRTmon (Aminet dev/debug/HRTmon) for the user at the Amiga; entering it halts the system, so the agent never does |
 | `amiga_gurus` | guru codes in words, the last one and those MCP logged; a line-F guru against this Amiga's FPU |
 | `amiga_state` | before and after: memory, open libraries, tasks and ports, to find leaks |
@@ -350,6 +353,52 @@ After a crash: amigentd reports exec's last alert, and Amigent puts it in
 words: `8100000C` is "exec.library: the memory list is insane; dead end". The
 PC keeps the agent's last calls for each Amiga, so `amiga_status` also says
 what was done and which programs ran just before the Amiga went away.
+
+### Disks and backups
+
+`amiga_disks`, `amiga_disk_image` and `amiga_disk_history` read disks block by
+block, past every file permission, so they are off unless the user turns them
+on: start `amigentd` with `ALLOWDISKS` (on its line in `S:User-Startup`, or as
+a tool type), and never with `AMIGENT_READ_ONLY`. Nothing here writes to a
+disk.
+
+`amiga_disks` shows each disk with a bar of its partitions, from the mounted
+DOS devices and from the disk's own partition table (the Rigid Disk Block, or
+an MBR on a FAT card), so partitions that are not mounted or are damaged show
+up too. It names what is odd: "DH2 starts before DH1 ends", unused space, a
+partition past 4 GB the driver cannot reach, a mounted geometry that differs
+from the table.
+
+`amiga_disk_image("DH0", "D:/backup/dh0.hdf")` copies a partition (or a
+whole unit, `"scsi.device:0"`, with its RDB) into an image file. WinUAE opens
+it as a hardfile as it is. Next to it goes a manifest, the image's name plus
+`.json`, with the machine, the disk, the partition table, a checksum per
+64 KB group and the SHA-256 of the whole image; its format is in
+[PROTOCOL.md](PROTOCOL.md#disk-images). The copy runs in the background at
+low priority and paced, so the Amiga stays usable; `amiga_disk_image()` shows
+how far it is, with speed and time left, and `stop=True` stops it.
+
+- Every piece carries a checksum the Amiga made, and travels packed when
+  that pays.
+- Free blocks of OFS and FFS partitions are left out and are zeros in the
+  image, so a half-empty partition is quick. Other file systems are copied
+  whole.
+- Groups that change during the copy are read again, and the result says
+  whether the image is consistent. Close programs that write to the disk
+  first if it is not.
+- After a broken link, a restart of either side or a full disk on the PC,
+  the same call goes on where it stopped.
+
+Each copy is also kept as a backup in a store in the Amigent folder
+(`store=False` leaves it out). The store keeps each group once, across
+backups, partitions and machines. The next backup of the same disk asks the
+Amiga for its checksums first and fetches only the groups that changed, so a
+weekly backup of a mostly unchanged disk carries little over a slow line.
+Without `path` a copy goes only into the store. `amiga_disk_history` lists the
+backups, says what changed between two (`compare="A B"`), reads one back and
+checks it (`verify=`, with `check_amiga=True` also what differs on the Amiga
+now), writes one out as a full image (`rebuild=`, `path=`), and prunes older
+ones by count (`keep=`) or age (`days=`).
 
 Memory and code: `amiga_loaded` shows what really runs, such as the AHI
 driver in memory rather than the files on disk. `amiga_where` names an
@@ -904,7 +953,7 @@ An Amiga's entry in `amigas.json` can also hold `"gdb"`, `"winuae"`,
 `"devpack"` (the folder with vbcc and the NDK, for `amiga_build`).
 
 On the Amiga, `amigentd` takes `SETUP`, `KEY=file`, `PORT=number`, `QUIET`,
-`TLSONLY` and `ALLOWPOKE` (writing memory) from the command line or, started from Workbench, from the tool types
+`TLSONLY`, `ALLOWPOKE` (writing memory) and `ALLOWDISKS` (reading disks block by block) from the command line or, started from Workbench, from the tool types
 of its icon. It answers ARexx on the port `AMIGENT` (`STATUS`, `CLIENTS`,
 `VERSION`, `PAUSE`, `RESUME`, `ACTIVATEWINDOW`, `TYPE`, `KEY`, `BUSY`, `HELP`, `QUIT`;
 see [the protocol](PROTOCOL.md#arexx)), and `amigent-status` shows the same in a small
@@ -949,7 +998,9 @@ or the close gadget ends it, C clears the log.
   `amigent-monitor` gets no line per tool. `amiga_tasks` leaves out the
   PowerPC section (it runs WarpOS's `stat`), and the server does not look for
   a new Amigent release. Its instructions to the AI name only those seven tools.
-  `amiga_list` lists one directory at a time there, never recursively. With
+  `amiga_list` lists one directory at a time there, never recursively. The
+  disk tools are not offered there, and the command channel does not send
+  DEVICES, RAWREAD or BLOCKSUM. With
   mcp 1.7 or later these tools carry the MCP hint `readOnlyHint`; hints are
   for the AI app, the server does the enforcing. These tools do show the
   Amiga's file names, screen text and tasks to the AI.
@@ -959,6 +1010,9 @@ or the close gadget ends it, C clears the log.
   remote desktop, the overview and `amigent-setup` follow the variable only
   when they see it, so set it for them too when they are started on their
   own.
+- Reading disks block by block (`amiga_disks`, `amiga_disk_image`) needs
+  `amigentd` started with `ALLOWDISKS`; without it amigentd refuses. It only
+  ever reads; no write command is ever sent to a disk.
 - Setup commands only work in `SETUP` mode, which `amigent-setup` switches off.
 - The remote desktop and the overview listen only on the PC itself and need the
   token in their address.

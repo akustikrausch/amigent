@@ -70,6 +70,13 @@ class FakeAmiga:
         # None: one Workbench screen of the picture, without the 1.5.0 display bits.
         self.screen_list: list[dict] | None = None
         self.volume_lines: list[str] | None = None  # VOLUMES: name, used, free, capacity, block size
+        # DEVICES, RAWREAD, BLOCKSUM (52-54), answered when info["disks"] is set ("1" on, "0" off):
+        # units as (device, unit) -> bytearray, DEVICES' P lines, and a hook called with
+        # (cmd, offset, length) before each answer (it may change a disk or raise OSError).
+        self.disks: dict[tuple[str, int], bytearray] = {}
+        self.dos_lines: list[str] = []
+        self.disk_hook = None
+        self.disk_asked: list[tuple[int, int, int]] = []
         self.corrupt: set[str] = set()  # paths whose writes land with one byte flipped
         self.hello_flags = 0  # 4 (TLSONLY): the hello, then the line is closed, as amigentd does
         self.received: list[bytes] = []  # every byte a client sent, per connection
@@ -234,6 +241,8 @@ class FakeAmiga:
         if cmd == 30:
             extra = "".join(f"{k}={v}\n" for k, v in self.info.items())
             return self.text(f"chip_free=100\nkickstart=47.115\nscreen_paused={self.pause_left()}\n{extra}")
+        if cmd in (52, 53, 54) and self.protocol >= 6 and "disks" in self.info:
+            return self._disk(cmd, arg, path, y, w << 16 | h)
         if cmd == 48 and self.protocol >= 6:
             return self._emu68(arg, path.encode("iso-8859-1"))
         if cmd == 38 and self.protocol >= 6:
@@ -243,6 +252,35 @@ class FakeAmiga:
         if cmd == 6:
             return b"\0"
         return self.fail("not on a command channel")
+
+    def _disk(self, cmd: int, arg: int, name: str, unit: int, group: int) -> bytes:
+        if self.info["disks"] != "1":
+            return self.fail("reading disks is off; start amigentd with ALLOWDISKS to allow it")
+        if cmd == 52:
+            lines = list(self.dos_lines)
+            for (device, number), data in sorted(self.disks.items()):
+                lines.append(f"D\t{device}\t{number}\t0\t200\t{len(data) // 512:x}\t{len(data) // 16384:x}"
+                             f"\t1\t20\t0\t0\t0\tfe00\t7ffffffe\t1")
+            return self.text("".join(line + "\n" for line in lines))
+        m = re.fullmatch(r"([0-9a-f]+) ([0-9a-f]+) (.+)", name)
+        if not m:
+            return self.fail("RAWREAD wants offset, length (1 byte to 1 MB) and a device")
+        offset, length, device = int(m[1], 16), int(m[2], 16), m[3]
+        self.disk_asked.append((cmd, offset, length))
+        if self.disk_hook:
+            self.disk_hook(cmd, offset, length)
+        data = self.disks.get((device, unit))
+        if data is None:
+            return self.fail(f"cannot open {device} unit {unit}, error -1")
+        if offset % 512 or length % 512 or offset + length > len(data):
+            return self.fail("device error 45 near byte $0")
+        piece = bytes(data[offset:offset + length])
+        if cmd == 53:
+            return self.ok(struct.pack(">I", len(piece)) + piece
+                           + struct.pack(">II", zlib.crc32(piece), zlib.adler32(piece)))
+        sums = b"".join(struct.pack(">II", zlib.crc32(piece[i:i + group]), zlib.adler32(piece[i:i + group]))
+                        for i in range(0, len(piece), group))
+        return self.ok(struct.pack(">I", len(sums)) + sums)
 
     def _emu68(self, arg: int, raw: bytes) -> bytes:
         if self.emu68 is None:
