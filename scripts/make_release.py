@@ -186,23 +186,26 @@ the network and sets everything up from the PC.
 
 NEW IN THIS VERSION
 
-- Amigent says which video output the picture is on. A chipset screen in
-  front moves it from a graphics card to the Amiga's own output, on a
-  PiStorm from HDMI to the RGB port.
-- A program without the OS, such as a WHDLoad game, is no longer taken for
-  a crash: a lost connection says what runs and which key quits it, and
-  restart and power ask first. It runs at priority 0.
-- An optional USB HDMI capture device shows the Amiga's own video output
-  while such a program runs, in the remote desktop and to the AI agent.
-- Encrypted only (AMIGENT_REQUIRE_TLS) and read only (AMIGENT_READ_ONLY),
-  both enforced by Amigent on the PC.
-- The AI agent pictures and watches one window, waits for a file or for
-  the Amiga to come back, reads the mouse pointer and file protection.
-- Apollo builds hear AHI programs (Hear), from a source build.
-- Task lists no longer miss a running program now and then.
-- A job with its own output redirection works.
-- Thanks to reinauer and AmanitaHouse for their pull requests.
-
+- A flight recorder: after a freeze or a restart the AI agent sees what ran,
+  what waited and what ran short in the minutes before.
+- A file system that hangs no longer holds amigentd up: each file call gives
+  up after 20 seconds, and the agent names the stuck handler and requester.
+- A map of every disk with its partitions, and backups of a disk or
+  partition to an image on the PC that fetch only what changed. Read only,
+  and only where amigentd is started with ALLOWDISKS.
+- Disk images on the PC can be browsed, searched and compared with the
+  Amiga; a test twin starts a copy of an Amiga in WinUAE.
+- A benchmark with a history, to see what a change did.
+- Your Amigas: a live overview of several machines, and notices when a job
+  ends, a disk runs full or an Amiga restarts.
+- A copy shows its plan first; copies can be limited in speed and give way
+  while the remote desktop is in use.
+- Updates try the new amigentd before they stop the old one.
+- Keys go into the system's own key store; a problem report collects what a
+  bug report needs, with a preview.
+- Writing files is safer on a failing or full disk.
+- Programs started from Workbench show up in the list of loaded programs.
+- Thanks to reinauer for the update trial.
 
 TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
 
@@ -264,8 +267,9 @@ SECURITY
 
 amigentd asks every connection for a key that amigent-setup creates, and with
 AmiSSL it encrypts the connection with TLS, pinned to the certificate made for
-this Amiga. Keep it in your home network; do not open its port to the
-internet.
+this Amiga. Reading disks block by block stays off until it is allowed with
+amigent-setup --allow-disks. Keep it in your home network; do not open its
+port to the internet.
 
 
 Source, documentation and the wire protocol:
@@ -425,15 +429,18 @@ programs on the Amiga.
 
 @{b}New in this version@{ub}
 
-- It says which video output the picture is on, when a chipset screen
-  moves it from a graphics card to the Amiga's own output.
-- A program without the OS, such as a WHDLoad game, is not a crash. Its
-  quit key is named, and restart asks first.
-- A USB HDMI capture device can show the Amiga's own output meanwhile.
-- Encrypted only and read only modes on the PC.
-- One window can be pictured and watched; waiting for files and for the
-  Amiga to come back; the mouse pointer and file protection.
-- Apollo builds hear AHI programs (source build).
+- A flight recorder tells what happened before a freeze or restart.
+- A hanging file system no longer holds amigentd up; the agent names
+  the stuck handler.
+- A map of every disk, and disk backups to the PC that fetch only what
+  changed. Read only, and only with ALLOWDISKS.
+- Disk images on the PC can be browsed and compared; a test twin runs
+  a copy of the Amiga in WinUAE.
+- A benchmark with a history.
+- An overview of several Amigas, and notices when work ends.
+- Copies show their plan first and can be limited in speed.
+- Updates try the new amigentd before they stop the old one.
+- Writing files is safer on a failing or full disk.
 
 All tools are listed in the guide on the project page.
 """),

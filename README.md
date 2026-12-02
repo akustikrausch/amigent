@@ -156,6 +156,8 @@ working as before; the new features need both.
     "Find out whether my program leaks memory."
     "Windows stutter when I drag them. Find out what holds things up."
     "Is the Pi in my PiStorm too hot, and which Emu68 does it run?"
+    "Back up my boot partition to the PC."
+    "Is the Amiga slower since I installed the new driver?"
 
 ## Made for slow machines and slow wires
 
@@ -212,6 +214,17 @@ All numbers, how they were taken and how to repeat them are in
   the PC that survives a crash.
 - **A hang, a stutter, a guru?** The agent tells what a task waits for, who
   holds a lock, how much CPU each task takes, and what a guru code means.
+  amigentd keeps a flight recorder of the last minutes, so after a freeze or a
+  restart the agent sees what came before, and a disk that stops answering
+  no longer holds amigentd up.
+- **Backing up a disk?** The agent maps every disk and partition and copies a
+  whole disk or one partition into an image on the PC that WinUAE opens; the
+  next backup only fetches what changed. This reads disks block by block, so
+  it stays off until you allow it with `amigent-setup --allow-disks`.
+- **Slower than before?** `amiga_benchmark` measures CPU, memory, disk,
+  graphics and network and keeps a history, so a change shows up in numbers.
+- **Big copies?** The agent shows the plan first, and copies can be limited
+  in speed; on a slow line they give way while you use the remote desktop.
 - **Running a test or a benchmark?** *Pause the picture* in the remote desktop
   (or `PAUSE` by ARexx) gives the Amiga's CPU back to it for a while; mouse,
   keys and files keep working.
@@ -229,7 +242,8 @@ All numbers, how they were taken and how to repeat them are in
 - **Only looking?** `AMIGENT_READ_ONLY=1` gives the AI agent nothing but tools
   that change nothing, and `AMIGENT_REQUIRE_TLS=1` allows no unencrypted line.
 - **Safe at home.** A key keeps other computers on the network out, and the
-  connection can be encrypted. Don't open the Amiga to the internet.
+  connection can be encrypted. The keys stay in your system's own key store
+  where there is one. Don't open the Amiga to the internet.
 
 <p align="center"><img src="https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/monitor.png" width="772" alt="amigent-monitor on the Amiga: the agent's tool calls, commands and screen reads line by line, next to link, traffic and memory figures"></p>
 

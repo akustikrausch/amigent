@@ -3,7 +3,7 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
-## 1.7.0 (unreleased)
+## 1.7.0 (2026-12-03)
 
 - Flight recorder: amigentd keeps a ring of snapshots (load per task with priorities,
   tasks that got no time, free memory, front screen and window, the last request, open
@@ -124,7 +124,8 @@ Versions follow [semver](https://semver.org). The number lives in
   consistency, resumable after a broken link or restart, at low priority. (#65)
 - Disk backups only fetch what changed: amigentd checksums 64 KB groups on the Amiga, and a
   store on the PC keeps each group once. `amiga_disk_history` lists backups, compares two,
-  checks one, writes one out as an image, and prunes by count or age. (#66)
+  checks one, writes one out as an image, and prunes by count or age. Comparing two backups
+  also lists the files that are new, changed or gone. (#66)
 - `amiga_put(preview=True)` shows what a copy would do and changes nothing: new, changed,
   unchanged and newer-on-the-Amiga files, the time the line takes, names the Amiga cannot
   take, what gets overwritten and whether an open installation copies it aside, room
@@ -141,8 +142,6 @@ Versions follow [semver](https://semver.org). The number lives in
   desktop's answers get slow, and take the whole line otherwise. The remote desktop
   shows running copies with their speed, a limit to choose and a pause button; its own
   uploads and downloads are paced too. (#80)
-  checks one, writes one out as an image, and prunes by count or age. Comparing two backups
-  also lists the files that are new, changed or gone. (#66)
 - The remote desktop shows the disk map under About, This Amiga: a bar per disk with its
   partitions and the findings, in all its languages. (#64)
 - `amigent-setup --allow-disks` turns disk reads on for an Amiga after asking at the
