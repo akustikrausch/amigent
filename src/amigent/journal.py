@@ -30,11 +30,15 @@ class Journal:
             return secret.FOLDER / "journal" / f"{_safe(amiga)}.jsonl"
         return self.folder / f"{_safe(amiga)}.jsonl"
 
-    def add(self, amiga: str, line: str, ok: bool = True, now: float | None = None) -> None:
-        """One tool call; never raises, a lost line only costs the next postmortem."""
+    def add(self, amiga: str, line: str, ok: bool = True, now: float | None = None,
+            error: str = "") -> None:
+        """One tool call, with what went wrong if it failed; never raises, a lost line
+        only costs the next postmortem."""
         entry = {"at": time.time() if now is None else now, "did": line}
         if not ok:
             entry["failed"] = True
+            if error:
+                entry["error"] = " ".join(error.split())[:300]
         path = self._file(amiga)
         try:
             lines = path.read_text().splitlines()[-(KEEP - 1):] if path.exists() else []

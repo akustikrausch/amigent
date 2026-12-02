@@ -1253,6 +1253,64 @@ registerProcessor("amigent-pcm", AmigentPcm);
     canvas.focus();
   });
 
+  // ---------------------------------------------------------------- problem report
+  // The PC makes the text; this page only shows it and saves what the user saw.
+
+  let reportAsked = 0;
+  function reportChoices(save) {
+    const body = { save };
+    for (const box of document.querySelectorAll("#report-dialog [data-group]")) body[box.dataset.group] = box.checked;
+    if (body.pictures) body.picture = canvas.toDataURL("image/png");
+    return body;
+  }
+  async function reportPreview() {
+    const asked = ++reportAsked;
+    $("report-save").disabled = true;
+    $("report-preview").textContent = t("report_making");
+    const picture = $("report-picture");
+    picture.hidden = !document.querySelector('#report-dialog [data-group="pictures"]').checked;
+    if (!picture.hidden) picture.src = canvas.toDataURL("image/png");
+    const reply = await fetch(api("/api/report"), { method: "POST", body: JSON.stringify(reportChoices(false)) }).catch(() => null);
+    if (asked !== reportAsked) return;  // a newer choice is on its way
+    const got = reply ? await reply.json().catch(() => ({})) : {};
+    if (!reply || !reply.ok) {
+      $("report-preview").textContent = `${t("report_failed")}${got.error ? ": " + got.error : ""}`;
+      return;
+    }
+    $("report-preview").textContent = got.text;
+    for (const span of document.querySelectorAll("#report-dialog [data-count]")) {
+      const n = (got.found || {})[span.dataset.count] || 0;
+      span.textContent = n ? `(${n})` : "";
+    }
+    $("report-save").disabled = false;
+  }
+  async function reportSave() {
+    $("report-save").disabled = true;
+    try {
+      const reply = await fetch(api("/api/report"), { method: "POST", body: JSON.stringify(reportChoices(true)) });
+      if (!reply.ok) throw new Error((await reply.json().catch(() => ({}))).error || reply.status);
+      const name = (reply.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await reply.blob());
+      link.download = name ? name[1] : "amigent-report.txt";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      $("report-dialog").close();
+      toast(t("report_saved"));
+    } catch (error) {
+      toast(`${t("report_failed")}: ${error.message}`, true);
+      $("report-save").disabled = false;
+    }
+  }
+  $("m-report").addEventListener("click", () => {
+    for (const box of document.querySelectorAll("#report-dialog [data-group]")) box.checked = false;
+    $("report-dialog").showModal();
+    reportPreview();
+  });
+  for (const box of document.querySelectorAll("#report-dialog [data-group]")) box.addEventListener("change", reportPreview);
+  $("report-save").addEventListener("click", reportSave);
+  $("report-dialog").addEventListener("close", () => canvas.focus());
+
   // ---------------------------------------------------------------- files
 
   let chosen = [];

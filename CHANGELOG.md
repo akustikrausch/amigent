@@ -29,6 +29,12 @@ Versions follow [semver](https://semver.org). The number lives in
   keep the file. Existing keys move once, each read back first. `amigent-setup --keys`
   shows where they are and moves them back into files; `--export-keys` and
   `--import-keys` carry them to a second PC, encrypted with a pass phrase. (#76)
+- `amiga_report` and *Problem report…* in the remote desktop make one file for a bug
+  report: versions, the connection, the last calls with their errors and times, the
+  Amiga's system data and, if wanted, a screenshot. A preview comes first; names,
+  addresses and PC folders become placeholders unless chosen, and keys, tokens and
+  passwords are never in it. Nothing is sent anywhere. Failed calls now keep their
+  error text in the journal. (#77)
 
 ## 1.6.0 (2026-11-29)
 

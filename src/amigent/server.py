@@ -242,15 +242,18 @@ def _noted(fn):
     def run(*args, **kwargs):
         line = note_line(fn.__name__, kwargs, defaults)
         sent = _note(line)
-        ok = False
+        ok, error = False, ""
         try:
             result = fn(*args, **kwargs)
             ok = True
+        except Exception as e:
+            error = f"{e.__class__.__name__}: {e}" if not isinstance(e, AmigaError) else str(e)
+            raise
         finally:
             if not sent:  # the tool may have brought the link up
                 _note(line)
             if fn.__name__ not in UNJOURNALED and not READ_ONLY:
-                diary.add(_amiga_name(), line, ok)
+                diary.add(_amiga_name(), line, ok, error=error)
         if isinstance(result, str):
             result = _outdated_note() + result
         if fn.__name__ in INPUT_TOOLS:
@@ -475,7 +478,7 @@ UNJOURNALED = {"amiga_status", "amiga_pointer", "amiga_screenshot", "amiga_scree
                "amiga_installs", "amiga_loaded", "amiga_memory", "amiga_where", "amiga_jobs",
                "amiga_job_output", "amiga_wait_change", "amiga_wait_window", "amiga_wait_text",
                "amiga_tasks", "amiga_gurus", "amiga_state", "amiga_screen_diff", "amiga_debug_log",
-               "amiga_emu68"}
+               "amiga_emu68", "amiga_report"}
 
 
 def _amiga_name() -> str:
@@ -538,6 +541,46 @@ def amiga_status() -> str:
                                "debug_output": info.get("debug") == "1"}
         report["packing"] = pack.policy_for(_session().host).describe()
     return json.dumps(report, indent=1)
+
+
+@mcp.tool()
+def amiga_report(show_names: bool = False, show_addresses: bool = False, show_paths: bool = False,
+                 picture: bool = False, save: bool = False, file: str = "") -> str:
+    """Make a report about a problem, for the user to attach where they want.
+
+    One file: versions, settings, the connection, the last calls with their
+    errors and times, the Amiga's system data and volumes, the Pi's serial
+    line if recorded, and with picture=True a screenshot. Names, addresses and
+    PC paths become placeholders (<amiga-1>, <address-2>, <home>) unless
+    show_names, show_addresses or show_paths; keys, tokens and passwords are
+    never in it. Without save=True it only returns the preview: show it to the
+    user, ask which groups they want to show, then call again with save=True.
+    file= is where to save it (default: Amigent's reports folder). Nothing is
+    sent anywhere. Works while the Amiga does not answer, too.
+    """
+    from . import report
+    session = _session()
+    backend = getattr(session.ctl, "backend", None)
+    link = {"protocol": getattr(backend, "protocol", None),
+            "encrypted": hasattr(getattr(backend, "_sock", None), "version"),
+            "connected": bool(getattr(session.ctl, "connected", False)),
+            "read_only_server": READ_ONLY}
+
+    def shot() -> bytes:
+        image, _box = _observe("", "", 0, 0, 0, 0)
+        return pictures.png(image)
+    facts = report.collect(session.host, sysinfo=lambda: _with_ctl(session.ctl.sysinfo),
+                           volumes=lambda: _with_ctl(session.ctl.volumes), link=link,
+                           picture=shot if picture else None)
+    keep = {g for g, on in (("names", show_names), ("addresses", show_addresses), ("paths", show_paths),
+                            ("pictures", picture)) if on}
+    rendered = report.render(facts, keep)
+    if not save:
+        found = ", ".join(f"{n} {g}" for g, n in rendered.found.items() if n) or "nothing to hide"
+        return (rendered.text + "\n---\nPreview only, nothing saved. Found: " + found + ". Show this to the "
+                "user and ask what to show; then amiga_report(..., save=True).")
+    path = report.save(rendered, file or None, facts.made)
+    return f"Saved the report to {path}. Nothing was sent; the user attaches it where they want."
 
 
 def _emu68_status(report: dict) -> None:

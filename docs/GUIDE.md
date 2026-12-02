@@ -255,6 +255,7 @@ starts the old one again.
 | `amiga_arexx_sample` | one ARexx command every few seconds, sent on the Amiga itself, all results in one reply |
 | `amiga_break` | Ctrl-C (or D, E, F) for a running command or a job by its number |
 | `amiga_status`, `amiga_inventory` | memory, volumes, installed programs and versions, the CPU and FPU ("68040 with FPU (68040.library loaded)"); after a crash the guru in words and what happened before |
+| `amiga_report` | a report about a problem for the user to attach: versions, connection, last calls and errors with times, system data, a screenshot if wanted; a preview first, names, addresses and paths as placeholders, never keys |
 | `amiga_update` | is a newer Amigent out, and what is new; with `apply=True` (after the user agrees) updates this PC and every saved Amiga |
 | `amiga_loaded` | libraries, devices, resources, running programs and resident modules in memory, with versions |
 | `amiga_where`, `amiga_memory` | name an address (program and hunk, library function, ROM module); read memory as hex, text or 68k code; `prog hunk 4 +$10` (or `task=`, `hunk=`, `offset=`, kept inside the hunk) and the vectors below $400 (ExecBase at 4) work too |
@@ -518,6 +519,22 @@ Spectrum, Retina, Domino, Vampire SAGA, Mediator cards and CyberGraphX are not
 tested with this: their names come from the Zorro ID table and the driver
 names, and `amiga_graphics` says so.
 
+### A report for problems
+
+`amiga_report`, or *Problem report…* in the remote desktop, makes one file to
+attach to a bug report: Amigent's and Python's versions, the settings, the
+connection, the last calls on this Amiga with their errors and times, its system
+data and volumes, the Pi's serial line if recorded and, if wanted, a screenshot
+(then the file is a ZIP with the text and the picture).
+
+Before anything is saved there is a preview. Names, addresses and folders on the
+PC are replaced by placeholders unless you choose to show them: `<amiga-1>`,
+`<address-2>`, `<home>`. The same machine or address keeps its placeholder in the
+whole report, and the text around it stays as it was. Model names such as A1200
+stay. Keys, tokens, passwords and private keys are never included, whatever you
+choose. Nothing is sent anywhere; the file lands in `~/.config/amigent/reports/`
+(or where the browser saves downloads), and you attach it where you want.
+
 ## Emu68's SD card
 
 On a PiStorm, Emu68 starts from the FAT partition of the Pi's SD card:
@@ -680,6 +697,9 @@ documentation and WarpOS 4.0, and reports from owners are welcome.
 - **System information.** *About Amigent* in the More menu (⋯), tab *This
   Amiga*, shows Kickstart and Workbench versions, CPU, FPU, the connected
   amigentd, memory, the network stack and the free space of each volume.
+- **Problem report.** *Problem report…* in the More menu (⋯) makes the same
+  file as `amiga_report`, see [A report for problems](#a-report-for-problems). The
+  preview changes with each choice; *Save report* downloads exactly what it shows.
 
 ![Choosing the target folder on the Amiga](screenshots/send.png)
 
