@@ -208,9 +208,25 @@ def check_write(exe, before: Disk, res: Result, new: bytes, label: str, append: 
             # it fails half way: then the reply says so and where the whole new file is
             damaged = got is not None and "kept as" in said and kept
             assert got in allowed or aside or damaged, (label, res.text, None if got is None else len(got))
-    outcome = "complete" if got in (new, old + new if append and old else new) else \
-        "old kept" if got == old else "absent" if got is None else "other"
-    record("amigentd", "append" if append else "write", label.split(":")[0], label, outcome)
+    if got is None:
+        outcome = "absent, the reply names the new one" if kept else "absent, as before"
+    elif got == (old + new if append and old else new):
+        outcome = "complete"
+    elif got == old:
+        outcome = "old kept"
+    elif second is not None and got == second:
+        outcome = "the second writer's"
+    elif before.reborn and got == before.reborn[1]:
+        outcome = "the recreated one"
+    elif append:
+        outcome = "part appended"
+    else:
+        outcome = "damaged, the reply names the new one"
+    op, name = "append" if append else "write", label
+    for prefix, kind in (("packed: ", "packed write"), ("append: ", "append")):
+        if name.startswith(prefix):
+            op, name = kind, name[len(prefix):]
+    record("amigentd", op, "random faults" if name.startswith("fuzz") else name.split(":")[0], name, outcome)
     # and then the same name takes a later upload, with nothing in the way any more
     again = Disk(dict(res.files), res.dirs, before.held)
     res2 = run(exe, again, "write", TARGET, LATER)
@@ -301,7 +317,7 @@ def test_a_write_on_a_failing_disk(fileops, label, disk, faults):
     if label == "temporary file can't be deleted":
         # a leftover the reply can't name: the only case that leaves one; the real name is safe
         assert not res.ok and res.files[TARGET] == OLD and len(leftovers(disk, res)) == 1
-        record("amigentd", "write", "delete", label, "old kept, temporary file left")
+        record("amigentd", "write", label, "", "old kept, temporary file left")
         return
     check_write(fileops, disk, res, NEW, label)
     if not faults and not disk.cap and disk.dirs:
@@ -589,4 +605,4 @@ def test_fuzz_random_faults(fileops):
             raise AssertionError(f"seed {seed}, case {i}: {case['op']} {case['faults']} cut={case['cut']} "
                                  f"held={case['disk'].held} reborn={bool(case['disk'].reborn)} "
                                  f"cap={case['disk'].cap} writer={case['writer'] and case['writer'][0]}: {e}")
-        record("amigentd", op, "fuzz", f"seed {seed}", "ok")
+        record("amigentd", "packed write" if op == "packed" else op, "random faults", f"seed {seed}", "ok")

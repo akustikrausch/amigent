@@ -548,7 +548,14 @@ separated by tabs.
   touched. When the old file can't be replaced (a program keeps a lock on it,
   or a handler puts it right back), the new content is written into it in
   place, keeping its protection bits; if that fails as well, the error says
-  why the old file could not go.
+  why the old file could not go. The same happens when the old file went but
+  the new one can't take its name. That copy first makes the file as long as
+  the new one, so a full disk stops it before anything changed. If it still
+  fails half way, or the old file is gone and nothing could take its name,
+  the temporary file stays and the error names it:
+  `<text>; the new file is kept as <path> [<code>]`. From 1.7.0 one WRITE at a
+  time does this last step, and an append whose seek to the end fails writes
+  nothing.
 - DIR lists the directory, one line per entry:
   `FILE` or `DIR`, name, size (`0` for directories), protection as 8 hex
   digits, date as `YYYY-MM-DD HH:MM:SS`. Soft links count as files. STAT is

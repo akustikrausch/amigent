@@ -611,4 +611,4 @@ def test_fuzz_pc_transfers(tmp_path, monkeypatch):
             assert got == data, context
         amiga.plan = {}
         assert upload(amiga, data)[1] == "done" and amiga.files[TARGET] == data, context
-        record("pc", "viewer upload", "fuzz", f"seed {seed}", "ok")
+        record("pc", "viewer upload", "random faults", f"seed {seed}", "ok")

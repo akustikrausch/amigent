@@ -89,6 +89,8 @@ static char *get_line(char **buf, size_t *cap)
     }
     if (ch == EOF && !n)
         return NULL;
+    if (n && (*buf)[n - 1] == '\r')  /* Windows sends CR LF through a text pipe */
+        n--;
     if (!*buf)
         *buf = malloc(*cap = 256);
     (*buf)[n] = 0;

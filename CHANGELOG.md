@@ -24,6 +24,21 @@ Versions follow [semver](https://semver.org). The number lives in
   Amiga's start arguments, key and TLS. After the restart the PC confirms the new one by
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
+- Transfers on a failing disk are tested: amigentd's file commands run on the PC against
+  a disk that fails at every step (full, refused, in use, recreated, the line gone, a
+  second writer), with a fuzzer; `scripts/fault_coverage.py` prints what was covered.
+  Fixed on the way (#73):
+  - amigentd: a WRITE whose rename was refused after the old file was deleted lost both
+    files. The new content now goes under the name another way, or stays in the
+    temporary file, which the error names.
+  - amigentd: writing into a file in use takes the room first, so a full disk no longer
+    leaves it half old, half new; two WRITEs to such a file no longer mix.
+  - amigentd: an append whose seek to the end failed wrote over the start of the file.
+  - `amiga_get` keeps the old local file when this PC's disk fills up.
+  - The remote desktop's upload goes to `amigent-ID.part` next to the file and takes
+    the name only when its checksum is right; a broken upload leaves the old file.
+  - `python -m amigent.transfer` resumes only from its own start: another, shorter file
+    under the name made every run end with "damaged".
 
 ## 1.6.0 (2026-11-29)
 
