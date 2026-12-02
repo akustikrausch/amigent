@@ -24,6 +24,15 @@ Versions follow [semver](https://semver.org). The number lives in
   Amiga's start arguments, key and TLS. After the restart the PC confirms the new one by
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
+- `scripts/make_release.py` packs the release archive on the PC, in Python: `-lh5-`, level 1
+  headers as the Amiga's LhA writes them, protection bits, file comments and one date for
+  every file, so the same files give the same bytes. It unpacks the archive again and compares
+  every file, and writes a manifest with sizes and checksums and the release notes from this
+  changelog. `--on-amiga HOST` lets the Amiga's LhA test and unpack it as a last check. (#74)
+- `scripts/aminet_check.py` checks a release for Aminet before the upload: readme fields,
+  line lengths and Latin-1, the archive's contents, dates and versions, leftovers of earlier
+  releases, and whether the version is newer than the one on Aminet. An error stops the upload;
+  `--upload` asks on the terminal first. (#79)
 
 ## 1.6.0 (2026-11-29)
 

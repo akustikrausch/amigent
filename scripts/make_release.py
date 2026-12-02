@@ -1,28 +1,55 @@
-"""Pack the Amiga side of a release as an .lha archive, using LhA on an Amiga.
+"""Pack the Amiga side of a release as an .lha archive, on this PC.
 
-Usage: make_release.py HOST
+Usage: make_release.py [--date YYYY-MM-DD] [--offline] [--on-amiga HOST]
+                       [--pack-on-amiga HOST] [--upload]
 
-Needs a running amigentd or amigactld on HOST and LhA in its C: (AmiKit has it).
-Writes dist/amigent.lha with an Amigent drawer: amigentd (68020),
-amigentd.000 (68000) if built, the icon, Amigent-Update, ReadMe, Amigent.guide
-and the licence,
-and next to it amigent.readme for Aminet. Aminet wants the version in the
-readme, not in the file name: uploading amigent.lha again replaces the last one.
-The same archive goes to the GitHub release as amigent-<version>.lha.
+Writes dist/amigent.lha with an Amigent drawer: amigentd (68020), amigentd.000
+(68000) if built, amigent-status and amigent-monitor if built, the icons,
+Amigent-Update, ReadMe, Amigent.guide and the licence. Next to it: the same
+archive as amigent-<version>.lha for the GitHub release, amigent.readme for
+Aminet, release-notes-<version>.md from CHANGELOG.md and
+amigent-<version>-manifest.txt with size, CRC and SHA-256 of every file.
+
+The archive is packed in Python (src/amigent/lzh.py), -lh5- with level 1
+headers, OS 'A', the drawer as a path extension and a header CRC: the form the
+Amiga's own "LhA -r -x a" writes, which its LhA and UnLHA read. Every file
+carries the release date, so the same files and the same date give the same
+bytes. The date is --date, else SOURCE_DATE_EPOCH, else the date of the
+version in CHANGELOG.md, else the time of the last commit. Afterwards the
+archive is unpacked again and every file compared; then scripts/aminet_check.py
+checks it for Aminet.
+
+--on-amiga HOST     afterwards lets the Amiga's LhA test and unpack the archive
+                    in RAM: and compares every file with the PC's (needs
+                    amigentd and LhA in C:)
+--pack-on-amiga HOST  packs with LhA on the Amiga, as up to 1.6.0, instead
+--upload            after a check without errors, uploads amigent.lha and
+                    amigent.readme to Aminet; asks on the terminal first
+
+Aminet wants the version in the readme, not in the file name: uploading
+amigent.lha again replaces the last one.
 """
 
 from __future__ import annotations
 
+import argparse
+import datetime
+import hashlib
+import os
+import re
+import subprocess
 import sys
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "src" / "amigent" / "amiga" / "bin"
+AMIGA = ROOT / "src" / "amigent" / "amiga"
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
-from amigent import __version__  # noqa: E402
-from amigent.channel import Commands  # noqa: E402
+from amigent import __version__, lzh  # noqa: E402
+
+import aminet_check  # noqa: E402
 
 README = f"""Amigent {__version__}
 
@@ -453,9 +480,9 @@ https://github.com/akustikrausch/amigent
 ]
 
 
-def amiga_guide(date: str) -> str:
+def amiga_guide(date: str, version: str = __version__) -> str:
     """The AmigaGuide document; date as in a version string, 18.11.2026."""
-    out = ["@database Amigent.guide", f"@$VER: Amigent.guide {__version__} ({date})",
+    out = ["@database Amigent.guide", f"@$VER: Amigent.guide {version} ({date})",
            "@author Andreas Wendorf", "@remark made by scripts/make_release.py", ""]
     for name, title, body in GUIDE_NODES:
         out += [f'@node {name} "{title}"', *([] if name == "MAIN" else ['@toc MAIN']), body.strip("\n"), "@endnode", ""]
@@ -472,52 +499,216 @@ def aminet_readme() -> str:
     return text
 
 
-def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit(__doc__)
-    host = sys.argv[1]
+DRAWER = "Amigent"
+ARCHIVE = "amigent.lha"
+SCRIPT = 0x40  # the s bit: a Shell script that runs by its name
+PROTECT = {"Amigent-Update": SCRIPT}
+COMMENTS: dict[str, str] = {}  # file comments (filenotes), by name in the drawer
+
+
+def release_date(given: str | None = None, root: Path = ROOT, version: str = __version__) -> tuple:
+    """(year, month, day, hour, minute, second) that every file in the archive carries."""
+    if given:
+        when = datetime.datetime.fromisoformat(given)
+        return when.timetuple()[:6] if len(given) > 10 else (when.year, when.month, when.day, 12, 0, 0)
+    if os.environ.get("SOURCE_DATE_EPOCH", "").isdigit():
+        when = datetime.datetime.fromtimestamp(int(os.environ["SOURCE_DATE_EPOCH"]), datetime.timezone.utc)
+        return when.timetuple()[:6]
+    log = (root / "CHANGELOG.md").read_text(encoding="utf-8") if (root / "CHANGELOG.md").exists() else ""
+    match = re.search(rf"^## {re.escape(version)} \((\d{{4}})-(\d{{2}})-(\d{{2}})\)", log, re.M)
+    if match:
+        return (*(int(g) for g in match.groups()), 12, 0, 0)
+    try:
+        stamp = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%ct"], capture_output=True,
+                               text=True, check=True).stdout.strip()
+        when = datetime.datetime.fromtimestamp(int(stamp), datetime.timezone.utc)
+        return when.timetuple()[:6]
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        raise SystemExit("No release date: give --date YYYY-MM-DD.") from None
+
+
+def release_entries(date: tuple, bin_dir: Path = BIN, amiga: Path = AMIGA, root: Path = ROOT) -> list:
+    """What goes into the archive, in the order LhA lists it: the drawer icon, then the drawer."""
+    files = {"amigentd": bin_dir / "amigentd", "amigentd.info": bin_dir / "amigentd.info",
+             "LICENSE": root / "LICENSE"}
+    for name in ("amigent-status", "amigent-monitor"):
+        if (bin_dir / name).exists():
+            files[name] = bin_dir / name
+            files[f"{name}.info"] = bin_dir / f"{name}.info"
+    if (bin_dir / "amigentd.000").exists():
+        files["amigentd.000"] = bin_dir / "amigentd.000"
+        files["amigentd.000.info"] = bin_dir / "amigentd.info"
+    for name in ("Amigent-Update", "Amigent-Update.info", "amigent-update.rexx", "Amigent.guide.info"):
+        files[name] = amiga / name
+    data = {name: path.read_bytes() for name, path in files.items()}
+    data["ReadMe"] = README.encode("iso-8859-1")
+    data["Amigent.guide"] = amiga_guide("%02d.%02d.%04d" % (date[2], date[1], date[0])).encode("iso-8859-1")
+    entries = [lzh.Entry(f"{DRAWER}.info", (bin_dir / "Amigent.info").read_bytes(), date)]
+    for name in sorted(data, key=str.lower):
+        entries.append(lzh.Entry(f"{DRAWER}/{name}", data[name], date, PROTECT.get(name, 0), COMMENTS.get(name, "")))
+    return entries
+
+
+def verify(archive: bytes, entries: list) -> list[str]:
+    """Unpack the archive again and compare every file, its date, bits and comment; the problems."""
+    problems = []
+    want = {e.path: e for e in entries}
+    seen = []
+    for m in lzh.members(archive):
+        seen.append(m.name)
+        e = want.get(m.name)
+        if e is None:
+            problems.append(f"{m.name}: not asked for")
+            continue
+        try:
+            body = lzh.unpack(m.method, m.body, m.size)
+        except (ValueError, IndexError) as exc:
+            problems.append(f"{m.name}: does not unpack ({exc})")
+            continue
+        if body != e.data:
+            problems.append(f"{m.name}: unpacks to other bytes")
+        if lzh.crc16(body) != m.crc:
+            problems.append(f"{m.name}: CRC")
+        if m.stamp != lzh.dos_time(e.stamp) or m.attr != e.protection or m.comment != e.comment or m.os != "A":
+            problems.append(f"{m.name}: date, protection, comment or OS differ")
+    if seen != [e.path for e in entries]:
+        problems.append(f"members {seen} instead of {[e.path for e in entries]}")
+    return problems
+
+
+def protection_text(bits: int) -> str:
+    flags = "".join(c if bits & 1 << (7 - i) else "-" for i, c in enumerate("hspa"))
+    return flags + "".join("-" if bits & 1 << (3 - i) else c for i, c in enumerate("rwed"))
+
+
+def manifest(entries: list, archive: bytes, readme: bytes, date: tuple, version: str = __version__) -> str:
+    lines = [f"# Amigent {version}: {ARCHIVE}, every file dated "
+             "%04d-%02d-%02d %02d:%02d:%02d" % date,
+             "# size  crc16  protection  sha256  path"]
+    for e in entries:
+        lines.append(f"{len(e.data):7d}  {lzh.crc16(e.data):04x}  {protection_text(e.protection)}  "
+                     f"{hashlib.sha256(e.data).hexdigest()}  {e.path}" + (f"  ({e.comment})" if e.comment else ""))
+    lines.append(f"# {len(entries)} files, {sum(len(e.data) for e in entries)} bytes")
+    for name, data in ((ARCHIVE, archive), (f"amigent-{version}.lha", archive), ("amigent.readme", readme)):
+        lines.append(f"{len(data):7d}  ----  --------  {hashlib.sha256(data).hexdigest()}  {name}")
+    return "\n".join(lines) + "\n"
+
+
+def release_notes(version: str = __version__, root: Path = ROOT) -> str:
+    """The GitHub release text: the version's section of CHANGELOG.md under a title."""
+    log = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    match = re.search(rf"^## {re.escape(version)}\b.*?\n(.*?)(?=^## |\Z)", log, re.M | re.S)
+    if not match:
+        raise SystemExit(f"CHANGELOG.md has no section for {version}.")
+    return f"# Amigent {version}\n\n{match.group(1).strip()}\n"
+
+
+def build(out: Path, date: tuple) -> tuple[list, bytes]:
+    """Make and check the archive and write everything into out; (entries, archive)."""
+    entries = release_entries(date)
+    archive = lzh.pack(entries)
+    problems = verify(archive, entries)
+    if problems:
+        raise SystemExit("The archive does not unpack to what went in:\n  " + "\n  ".join(problems))
+    write(out, entries, archive, date)
+    return entries, archive
+
+
+def write(out: Path, entries: list, archive: bytes, date: tuple) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    readme = aminet_readme().encode("iso-8859-1")
+    (out / ARCHIVE).write_bytes(archive)
+    (out / f"amigent-{__version__}.lha").write_bytes(archive)
+    (out / "amigent.readme").write_bytes(readme)
+    (out / f"release-notes-{__version__}.md").write_text(release_notes(), encoding="utf-8", newline="\n")
+    (out / f"amigent-{__version__}-manifest.txt").write_text(manifest(entries, archive, readme, date),
+                                                               encoding="utf-8", newline="\n")
+
+
+def pack_on_amiga(host: str, entries: list) -> bytes:
+    """The archive packed by LhA on the Amiga from the same files, as up to 1.6.0."""
+    from amigent.channel import Commands
     ctl = Commands(host, timeout=120)
     stage = "RAM:amigent-release"
-    folder = f"{stage}/Amigent"
     ctl.exec(f"Delete >NIL: {stage} ALL QUIET")
     ctl.makedir(stage)
-    ctl.makedir(folder)
-    files = {"amigentd": BIN / "amigentd", "amigentd.info": BIN / "amigentd.info",
-             "LICENSE": ROOT / "LICENSE"}
-    if (BIN / "amigent-status").exists():
-        files["amigent-status"] = BIN / "amigent-status"
-        files["amigent-status.info"] = BIN / "amigent-status.info"
-    if (BIN / "amigent-monitor").exists():
-        files["amigent-monitor"] = BIN / "amigent-monitor"
-        files["amigent-monitor.info"] = BIN / "amigent-monitor.info"
-    if (BIN / "amigentd.000").exists():
-        files["amigentd.000"] = BIN / "amigentd.000"
-        files["amigentd.000.info"] = BIN / "amigentd.info"
-    amiga = ROOT / "src" / "amigent" / "amiga"
-    for name in ("Amigent-Update", "Amigent-Update.info", "amigent-update.rexx"):
-        files[name] = amiga / name
-    for name, source in files.items():
-        ctl.write_file(f"{folder}/{name}", source.read_bytes())
-    ctl.write_file(f"{folder}/ReadMe", README.encode("iso-8859-1"))
-    ctl.write_file(f"{folder}/Amigent.guide", amiga_guide(time.strftime("%d.%m.%Y")).encode("iso-8859-1"))
-    ctl.write_file(f"{folder}/Amigent.guide.info", (amiga / "Amigent.guide.info").read_bytes())
-    ctl.write_file(f"{stage}/Amigent.info", (BIN / "Amigent.info").read_bytes())
-    for name in ("amigentd", "amigentd.000", "amigent-status", "amigent-monitor"):
-        if name in files:
-            ctl.exec(f"Protect {folder}/{name} +rwed")
-    archive = "amigent.lha"
-    result = ctl.exec(f"LhA -r -x -q a {stage}/{archive} Amigent Amigent.info", cd=stage, timeout=120)
+    ctl.makedir(f"{stage}/{DRAWER}")
+    for e in entries:
+        ctl.write_file(f"{stage}/{e.path}", e.data)
+    result = ctl.exec(f"LhA -r -x -q a {stage}/{ARCHIVE} {DRAWER} {DRAWER}.info", cd=stage, timeout=120)
     if result.rc > 5:
         raise SystemExit(f"LhA said {result.rc}:\n{result.output}")
-    data = ctl.read_file(f"{stage}/{archive}")
+    data = ctl.read_file(f"{stage}/{ARCHIVE}")
     ctl.exec(f"Delete >NIL: {stage} ALL QUIET")
-    out = ROOT / "dist" / archive
-    out.parent.mkdir(exist_ok=True)
-    out.write_bytes(data)
-    (out.parent / f"amigent-{__version__}.lha").write_bytes(data)
-    (out.parent / "amigent.readme").write_text(aminet_readme(), encoding="iso-8859-1")
-    print(f"{out} ({len(data)} bytes), amigent-{__version__}.lha for GitHub, amigent.readme")
+    return data
+
+
+def check_on_amiga(host: str, archive: bytes, entries: list, ctl=None) -> list[str]:
+    """The Amiga's LhA tests and unpacks the PC's archive; every file is compared. The problems."""
+    if ctl is None:
+        from amigent.channel import Commands
+        ctl = Commands(host, timeout=120)
+    stage = "RAM:amigent-check"
+    ctl.exec(f"Delete >NIL: {stage} ALL QUIET")
+    ctl.makedir(stage)
+    ctl.write_file(f"{stage}/{ARCHIVE}", archive)
+    problems = []
+    tested = ctl.exec(f"LhA -q t {stage}/{ARCHIVE}", cd=stage, timeout=120)
+    if tested.rc > 0:
+        problems.append(f"LhA t said {tested.rc}: {tested.output.strip()[-300:]}")
+    unpacked = ctl.exec(f"LhA -q x {stage}/{ARCHIVE} {stage}/", cd=stage, timeout=120)
+    if unpacked.rc > 0:
+        problems.append(f"LhA x said {unpacked.rc}: {unpacked.output.strip()[-300:]}")
+    for e in entries:
+        try:
+            if ctl.read_file(f"{stage}/{e.path}") != e.data:
+                problems.append(f"{e.path}: other bytes on the Amiga")
+        except Exception as exc:  # noqa: BLE001 - a missing file is a finding, whatever the error
+            problems.append(f"{e.path}: not unpacked ({exc})")
+    ctl.exec(f"Delete >NIL: {stage} ALL QUIET")
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Pack the Amiga side of a release.",
+                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    parser.add_argument("--date", help="release date YYYY-MM-DD (or with THH:MM:SS) for every file")
+    parser.add_argument("--out", default=str(ROOT / "dist"), help="where the files go (dist/)")
+    parser.add_argument("--offline", action="store_true", help="the Aminet check does not ask aminet.net")
+    parser.add_argument("--on-amiga", metavar="HOST", help="let the Amiga's LhA test and unpack the archive")
+    parser.add_argument("--pack-on-amiga", metavar="HOST", help="pack with LhA on the Amiga instead")
+    parser.add_argument("--upload", action="store_true", help="upload to Aminet after a passing check")
+    args = parser.parse_args(argv)
+    out = Path(args.out)
+    date = release_date(args.date)
+    if args.pack_on_amiga:
+        entries = release_entries(date)
+        archive = pack_on_amiga(args.pack_on_amiga, entries)
+        problems = verify(archive, entries)
+        if any("other bytes" in p or "not asked" in p for p in problems):
+            raise SystemExit("The Amiga's archive does not unpack to what went in:\n  " + "\n  ".join(problems))
+        write(out, entries, archive, date)
+    else:
+        entries, archive = build(out, date)
+    print(f"{out / ARCHIVE} ({len(archive)} bytes, {len(entries)} files, dated "
+          "%04d-%02d-%02d %02d:%02d)" % date[:5])
+    print(f"  amigent-{__version__}.lha for GitHub, amigent.readme, release-notes-{__version__}.md, "
+          f"amigent-{__version__}-manifest.txt")
+    if args.on_amiga:
+        problems = check_on_amiga(args.on_amiga, archive, entries)
+        print("On the Amiga: " + ("LhA tested and unpacked every file alike" if not problems
+                                  else "\n  " + "\n  ".join(problems)))
+        if problems:
+            return 1
+    print("\nAminet check:")
+    ok = aminet_check.report(aminet_check.run(out, offline=args.offline))
+    if args.upload:
+        if not ok:
+            print("The check found errors; not uploaded.")
+            return 1
+        return 0 if aminet_check.upload(out) else 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

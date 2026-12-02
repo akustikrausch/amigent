@@ -971,7 +971,21 @@ vbcc and the NDK are needed; AmiKit's DevPack includes both. The AmigaDOS
 script [`src/native/amiga/build-amigentd`](../src/native/amiga/build-amigentd) builds it on the Amiga
 from `src/native/amiga` (SOURCE defaults to `daemon/amigentd.c`); `CPU 68000 TO amigentd.000` makes the 68000
 build, `DEVPACK Work:DevPack` points it to another DevPack folder. `scripts/make_release.py` packs the
-archive with LhA on the Amiga. Tests for the PC side: `python3 -m pytest -q`.
+release archive on the PC, without an Amiga and without an `lha` program: `-lh5-` with level 1
+headers, OS `A`, the drawer as a path extension, protection bits, file comments and one date for
+every file, the form the Amiga's own `LhA -r -x a` writes. The same files and the same date give
+the same bytes; the date is `--date`, `SOURCE_DATE_EPOCH`, the version's date in `CHANGELOG.md`
+or the last commit's time. It unpacks the archive again and compares every file, and writes next
+to it the Aminet readme, the release notes from `CHANGELOG.md` and a manifest with size, CRC and
+SHA-256 of every file. `--on-amiga HOST` lets the Amiga's LhA test and unpack it as a last check;
+`--pack-on-amiga HOST` packs with LhA on the Amiga as before.
+
+`scripts/aminet_check.py` (also run by `make_release.py`) checks a release for Aminet before the
+upload: the readme's fields, lengths and characters, the archive's name, contents, dates and
+versions, file names of earlier releases, and what Aminet has published now. It prints one list of
+findings with the reason and the fix; an error stops the upload. `--offline` leaves aminet.net out.
+`--upload` sends `amigent.lha` and `amigent.readme` to Aminet after a check without errors, and
+only after you type `upload` on a terminal. Tests for the PC side: `python3 -m pytest -q`.
 
 A cross compiler on the PC works too: `m68k-amigaos-gcc -O2 -m68020 -noixemul -s
 -o amigentd src/native/amiga/daemon/amigentd.c` (GCC 16 from the `amigadev/crosstools:m68k-amigaos`
