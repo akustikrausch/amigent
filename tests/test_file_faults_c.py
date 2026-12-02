@@ -59,9 +59,9 @@ def build(folder: Path) -> Path:
     parts += [code[code.index("#define Z_WIN 32768L"):code.index("#define Z_BUF")],
               code[code.index("static const UWORD z_lbase[29]"):code.index("static BOOL z_ready;")],
               code[code.index("/* ---- inflate"):code.index("/* ---- how fast this Amiga packs")]]
-    for sig in FUNCTIONS[4:] + OPTIONAL:
-        if sig in code:
-            parts.append(_cut(code, sig))
+    # in the order of the source, so each comes after what it calls
+    parts += [_cut(code, sig) for sig in sorted((s for s in FUNCTIONS[4:] + OPTIONAL if s in code),
+                                                key=code.index)]
     src = folder / "fileops.c"
     src.write_text((ROOT / "tests/c/fileops_prelude.h").read_text(encoding="latin-1") + "\n".join(parts)
                    + (ROOT / "tests/c/fileops_main.c").read_text(encoding="latin-1"), encoding="latin-1")
@@ -197,8 +197,10 @@ def check_write(exe, before: Disk, res: Result, new: bytes, label: str, append: 
             assert got in whole, label
         else:
             allowed = {old} | whole | ({before.reborn[1]} if before.reborn else set())
+            # the old file went and the new one could not take its name: whole, under the one named
+            aside = got is None and kept and "kept as" in res.text
             damaged = TARGET in before.held and "kept as" in res.text and kept
-            assert got in allowed or damaged, (label, res.text, None if got is None else len(got))
+            assert got in allowed or aside or damaged, (label, res.text, None if got is None else len(got))
     if second is not None and res.second and res.second[0] and res.second[1] == 0:
         assert got in (new, second), label
     outcome = "complete" if got in (new, old + new if append and old else new) else \
@@ -218,11 +220,6 @@ BUGS = {
     "second": "two copies in place into the same file ran into each other",
 }
 KNOWN = {
-    "rename refused: 221": "rename", "rename refused: 222": "rename", "rename refused: 214": "rename",
-    "rename refused: 225": "rename", "rename refused: 218": "rename",
-    "rename refused, and the copy can't open it": "rename",
-    "rename refused, and the copy runs out of room": "rename",
-    "rename refused, and the copy can't write": "rename", "packed: rename refused": "rename",
     "target in use, not enough room to grow it": "room", "target recreated, not enough room": "room",
     "in place damage": "room", "fuzz": "room",
     "second writer, target in use": "second",
@@ -305,6 +302,8 @@ def test_a_write_on_a_failing_disk(fileops, label, disk, faults):
     check_write(fileops, disk, res, NEW, label)
     if not faults and not disk.cap and disk.dirs:
         assert res.ok, (label, res.text)
+    if label.startswith("rename refused: "):  # the old file went; the new one is written in its place
+        assert res.ok and res.files[TARGET] == NEW and not leftovers(disk, res)
 
 
 @known("in place damage")

@@ -4279,6 +4279,25 @@ static BOOL copy_over(const char *from, const char *to, UBYTE *buf)
     return ok;
 }
 
+/* An error, and the temporary file that keeps the whole new content. */
+static BOOL c_fault_kept(struct link *l, LONG code, const char *kept)
+{
+    char *buf = AllocVec(strlen(kept) + 120, MEMF_ANY);
+    BOOL ok;
+
+    if (!buf)
+        return c_fault(l, code);
+    Fault(code, NULL, buf, 72);
+    strcat(buf, "; the new file is kept as ");
+    strcat(buf, kept);
+    strcat(buf, " [");
+    dec(buf + strlen(buf), code);
+    strcat(buf, "]");
+    ok = c_fail(l, 1, buf);
+    FreeVec(buf);
+    return ok;
+}
+
 /* A new file is written under a temporary name next to it and renamed at the
  * end, so a broken transfer never leaves half a file. packed: the data are a
  * raw deflate stream of size bytes. */
@@ -4288,7 +4307,7 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
     char *tmp = NULL, name[24];
     BPTR fh = 0;
     LONG err = 0, n;
-    BOOL alive;
+    BOOL alive, kept = FALSE;
     char *path = c_name(l, len, &alive);
 
     if (!alive) {
@@ -4335,29 +4354,43 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
             LONG gone = DeleteFile(path) ? 0 : IoErr();  /* Rename doesn't replace */
             if (!Rename(tmp, path)) {
                 err = IoErr();
-                /* The old file can't go (someone keeps a lock on it), or comes
-                 * right back (a handler or program that watches it): write the
-                 * new content into it instead, and say why if that fails too. */
-                if ((gone && gone != ERROR_OBJECT_NOT_FOUND) || err == ERROR_OBJECT_EXISTS) {
+                /* The old file can't go (someone keeps a lock on it), comes
+                 * right back (a handler or program that watches it), or went
+                 * and the new one can't take its name: write the new content
+                 * into it instead, and say why if that fails too. */
+                if (gone != ERROR_OBJECT_NOT_FOUND || err == ERROR_OBJECT_EXISTS) {
                     if (copy_over(tmp, path, buf)) {
                         err = 0;
                         DeleteFile(tmp);
                     } else if (gone && gone != ERROR_OBJECT_NOT_FOUND)
                         err = gone;
+                    else if (!gone) {
+                        /* The old file is gone already: the temporary one is
+                         * the only whole copy, so it stays, under its name. */
+                        if (err != ERROR_OBJECT_EXISTS)
+                            DeleteFile(path);  /* what copy_over began */
+                        kept = TRUE;
+                    }
                 }
             }
         }
-        if (!alive || err)
+        if ((!alive || err) && !kept)
             DeleteFile(tmp);
     }
+    if (!alive) {
+        FreeVec(tmp);
+        FreeVec(path);
+        FreeVec(buf);
+        return FALSE;
+    }
+    if (err == -1)
+        alive = c_fail(l, 1, "bad compressed data");
+    else
+        alive = err ? (kept ? c_fault_kept(l, err, tmp) : c_fault(l, err)) : c_ok(l);
     FreeVec(tmp);
     FreeVec(path);
     FreeVec(buf);
-    if (!alive)
-        return FALSE;
-    if (err == -1)
-        return c_fail(l, 1, "bad compressed data");
-    return err ? c_fault(l, err) : c_ok(l);
+    return alive;
 }
 
 /* The zlib CRC-32. */
