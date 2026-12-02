@@ -231,7 +231,7 @@ starts the old one again.
 | `amiga_exec`, `amiga_job`, `amiga_start` | run commands, long jobs and programs |
 | `amiga_jobs`, `amiga_job_output` | the background jobs with number and return code; what a job printed so far |
 | `amiga_list`, `amiga_read_text`, `amiga_write_text` | read directories and files; `amiga_list(protection=True)` with the protection flags |
-| `amiga_put`, `amiga_get` | copy files and directory trees in both directions |
+| `amiga_put`, `amiga_get` | copy files and directory trees in both directions; `amiga_put(preview=True)` shows the plan first, `speed` limits the line |
 | `amiga_replace_file` | replace one file: backup, copy, check, and the old one back if that fails |
 | `amiga_mkdir`, `amiga_move`, `amiga_delete` | manage files |
 | `amiga_screen_text` | the text on the screen, window by window, with positions; far cheaper than a picture |
@@ -319,6 +319,33 @@ or a 68080 behind a plipbox, say), replies, files and screen tiles travel
 packed. Amigent measures both and decides; `amiga_link("off")` or
 `AMIGENT_COMPRESS=off` switches it off, `fast` or `best` on. For large files, `python -m amigent.transfer` can resume an
 interrupted copy.
+
+Preview of a copy: `amiga_put(local, target, preview=True)` changes nothing
+and shows what the copy would do: new, changed, unchanged and
+newer-on-the-Amiga files with sizes, the time the line will take, names the
+Amiga cannot take (more than 30 characters on OFS and FFS, characters outside
+Latin-1, two names that differ only in case and become one), what gets
+overwritten and whether an open installation copies it aside first, the room
+it needs and has, and files that are protected or held by a program. A big
+folder costs a few round trips: one listing of the whole tree, then CRCs of
+the files of the same size. The plan has a token; `amiga_put(plan=token)`
+carries out exactly that plan, `leave_out=[...]` takes single files or folders
+out. If something changed in between, on the PC or on the Amiga, nothing is
+copied and the new plan comes back. The remote desktop's send dialog shows
+the same plan, where single files can be left out.
+
+Speed limits: copies in both directions can be held to a rate, `speed="50"`
+for 50 KB/s or `speed="25%"` for a share of the measured line, per call, or
+for an Amiga with `"speed"` in `amigas.json` or `AMIGENT_SPEED`. The PC paces
+what goes over the wire, after packing; the Amiga does no extra work. On
+lines slower than about 2 MB/s the agent's big copies are `polite` unless
+told otherwise: they take the whole line while nobody needs it, drop to a
+quarter of it while the screen is in use (the remote desktop shows a moving
+picture or someone types, or the agent looks at the screen), and halve that
+while the remote desktop's answers stay slow. `speed="full"` turns that off.
+The remote desktop lists running copies, also the agent's, with their speed,
+a choice of limit and a pause button. A pause falls between two files or
+blocks, never inside one.
 
 Jobs: `amiga_job` gives every background job a number. Several can run at
 once; `amiga_jobs` lists them with their return codes, `amiga_job_output`
@@ -1025,6 +1052,7 @@ settings and menu entries; see
 | `AMIGENT_KEY_STORE` | the system's | `file` keeps new keys in files; also `dpapi`, `keychain`, `secret-service`, see [Where the keys are kept](#where-the-keys-are-kept) |
 | `AMIGENT_TLS` | `auto` | `off` talks to `amigentd` unencrypted even with a certificate |
 | `AMIGENT_REQUIRE_TLS` | off | `1`: TLS with the pinned certificate or no connection at all, see [Security](#security) |
+| `AMIGENT_SPEED` | | limit for copies: `full`, `polite`, KB/s such as `50`, or a share such as `25%`; also `"speed"` in `amigas.json` |
 | `AMIGENT_READ_ONLY` | off | `1`: the MCP server offers only tools that change nothing, see [Security](#security) |
 | `AMIGENT_GDB` | | `host:port` of WinUAE's GDB server, when not set as `"gdb"` in `amigas.json` |
 | `AMIGENT_WINUAE` | | WinUAE's program, when not set as `"winuae"` in `amigas.json` |

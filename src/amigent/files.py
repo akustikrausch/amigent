@@ -9,6 +9,7 @@ are not sent at all. amigactld can't pipeline; it gets the old one-by-one walk.
 from __future__ import annotations
 
 import zlib
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from .client import join_path
@@ -23,6 +24,20 @@ def channel_of(ctl) -> AmigaChannel | None:
     """The pipelining backend behind Commands, or None for amigactld."""
     backend = getattr(ctl, "backend", ctl)
     return backend if isinstance(backend, AmigaChannel) else None
+
+
+@contextmanager
+def attached(ctl, pacer):
+    """The copy inside runs at the pacer's speed (amigentd only; amigactld goes as it goes)."""
+    ch = channel_of(ctl)
+    if ch is None or pacer is None:
+        yield
+        return
+    old, ch.pacer = ch.pacer, pacer
+    try:
+        yield
+    finally:
+        ch.pacer = old
 
 
 def crc_of(path: Path) -> int:
@@ -63,22 +78,25 @@ def _parents(path: str) -> list[str]:
 
 # PC -> Amiga
 
-def put(ctl, src: Path, target: str) -> str:
+def put(ctl, src: Path, target: str, pacer=None) -> str:
     if not src.exists():
         raise AmigaError(f"{src} does not exist")
     ch = channel_of(ctl)
     if ch is None:
         return _put_one_by_one(ctl, src, target)
-    if src.is_file():
-        return _put_file(ch, src, target)
-    return _put_tree(ch, src, target)
+    with attached(ctl, pacer):
+        if src.is_file():
+            return _put_file(ch, src, target, pacer)
+        return _put_tree(ch, src, target, pacer)
 
 
-def _put_file(ch: AmigaChannel, src: Path, target: str) -> str:
+def _put_file(ch: AmigaChannel, src: Path, target: str, pacer=None) -> str:
     data = src.read_bytes()
     if len(data) >= CHECK_FROM and _same_on_amiga(ch, target, len(data), zlib.crc32(data)):
         return f"copied 0 file(s) to {target}; it was already there (same size and CRC)"
     ch.write_file(target, data)
+    if pacer:
+        pacer.advance(len(data), 1)
     return f"copied 1 file(s) to {target}"
 
 
@@ -94,7 +112,7 @@ def _same_on_amiga(ch: AmigaChannel, path: str, size: int, crc: int) -> bool:
         return False
 
 
-def _put_tree(ch: AmigaChannel, src: Path, target: str) -> str:
+def _put_tree(ch: AmigaChannel, src: Path, target: str, pacer=None) -> str:
     files = sorted(p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file())
     # every folder on the way, so a/b/c.txt makes a before a/b
     folders = sorted({str(p) for f in files for p in PurePosixPath(f).parents} - {"."},
@@ -105,20 +123,37 @@ def _put_tree(ch: AmigaChannel, src: Path, target: str) -> str:
     missing = ([] if "" in present else _parents(target)) + \
               [join_path(target, f) for f in folders if f not in present]
     todo = [f for f in files if f not in unchanged]
-    errors: list[tuple[str, AmigaError]] = []
-    first = True
-    for run in _batches(todo, lambda f: (src / f).stat().st_size) or [[]]:
-        dirs = missing if first else []
-        first = False
-        reqs = [Request.makedir(d) for d in dirs]
-        reqs += [Request.write(join_path(target, f), (src / f).read_bytes()) for f in run]
-        answers = ch.pipeline(reqs)
-        # MAKEDIR on a folder that's there fails too; only a write tells if it mattered
-        errors += [(f, a) for f, a in zip(run, answers[len(dirs):]) if isinstance(a, AmigaError)]
+    errors = send_files(ch, [(join_path(target, f), src / f, f) for f in todo], missing, pacer)
     if errors:
         raise _failure(len(todo) - len(errors), len(files), errors)
     skipped = f", {len(unchanged)} unchanged ones skipped" if unchanged else ""
     return f"copied {len(todo)} file(s) to {target}{skipped}"
+
+
+def send_files(ch: AmigaChannel, todo: list[tuple[str, Path, str]], missing: list[str],
+               pacer=None, check=None) -> list[tuple[str, AmigaError]]:
+    """(Amiga path, local file, name to report) in batches, the missing folders first.
+
+    check(name, data) may raise before a file goes, when it changed since it was
+    planned. The errors per name come back."""
+    errors: list[tuple[str, AmigaError]] = []
+    first = True
+    for run in _batches(todo, lambda t: t[1].stat().st_size) or [[]]:
+        dirs = missing if first else []
+        first = False
+        reqs = [Request.makedir(d) for d in dirs]
+        for full, local, name in run:
+            data = local.read_bytes()
+            if check:
+                check(name, data)
+            reqs.append(Request.write(full, data))
+        answers = ch.pipeline(reqs)
+        # MAKEDIR on a folder that's there fails too; only a write tells if it mattered
+        failed = [(t[2], a) for t, a in zip(run, answers[len(dirs):]) if isinstance(a, AmigaError)]
+        errors += failed
+        if pacer:
+            pacer.advance(sum(t[1].stat().st_size for t in run), len(run) - len(failed))
+    return errors
 
 
 def _remote_sizes(ch: AmigaChannel, target: str, folders: list[str]) -> tuple[dict, set]:
@@ -186,19 +221,22 @@ def makedirs(ctl, path: str, made: set | None = None) -> None:
 
 # Amiga -> PC
 
-def get(ctl, source: str, target: Path) -> str:
+def get(ctl, source: str, target: Path, pacer=None) -> str:
     ch = channel_of(ctl)
     if ch is None:
         return _save(target, ctl.read_file(source))
-    # STAT and READ in one go: a file costs one round trip, a folder gets a failed READ
-    info, data = ch.pipeline([Request.stat(source), Request.read_file(source)])
-    if isinstance(info, AmigaError):
-        raise info
-    if info["type"] == "DIR":
-        return _get_tree(ch, source, target)
-    if isinstance(data, AmigaError):
-        raise data
-    return _save(target, data)
+    with attached(ctl, pacer):
+        # STAT and READ in one go: a file costs one round trip, a folder gets a failed READ
+        info, data = ch.pipeline([Request.stat(source), Request.read_file(source)])
+        if isinstance(info, AmigaError):
+            raise info
+        if info["type"] == "DIR":
+            return _get_tree(ch, source, target, pacer)
+        if isinstance(data, AmigaError):
+            raise data
+        if pacer:
+            pacer.advance(len(data), 1)
+        return _save(target, data)
 
 
 def _save(target: Path, data: bytes) -> str:
@@ -207,7 +245,7 @@ def _save(target: Path, data: bytes) -> str:
     return f"saved {len(data)} bytes to {target}"
 
 
-def _get_tree(ch: AmigaChannel, source: str, target: Path) -> str:
+def _get_tree(ch: AmigaChannel, source: str, target: Path, pacer=None) -> str:
     # '..' is a perfectly legal AmigaDOS file name and a perfectly bad idea on the PC
     entries = [e for e in ch.walk(source) if not isinstance(e, dict)
                or not {".", ".."} & set(e["name"].split("/"))]
@@ -231,6 +269,8 @@ def _get_tree(ch: AmigaChannel, source: str, target: Path) -> str:
             else:
                 (target / f).write_bytes(data)
                 total += len(data)
+                if pacer:
+                    pacer.advance(len(data), 1)
     if errors:
         raise _failure(len(todo) - len(errors), len(files), errors)
     skipped = f", {len(unchanged)} unchanged ones skipped" if unchanged else ""

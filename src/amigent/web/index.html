@@ -306,6 +306,19 @@
   </form>
 </dialog>
 
+<dialog id="preview-dialog" aria-labelledby="preview-title">
+  <form method="dialog">
+    <h3 id="preview-title" data-i18n="preview_title">Before sending</h3>
+    <p id="preview-summary" class="hint"></p>
+    <ul id="preview-problems" hidden></ul>
+    <ul id="preview-files"></ul>
+    <div class="buttons">
+      <button value="cancel" data-i18n="cancel">Cancel</button>
+      <button id="preview-go" value="send" class="primary" data-i18n="send">Send</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="type-dialog" aria-labelledby="type-title">
   <form method="dialog">
     <h3 id="type-title" data-i18n="type_title">Type on the Amiga</h3>

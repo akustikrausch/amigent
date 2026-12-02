@@ -24,7 +24,7 @@ except ImportError:  # mcp before 1.7: no annotations, the allowlist below works
 from . import aminet, files, install, inventory, locks, machines, notes, others, pack, pictures, screentext
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
-from . import capture, display, emu68net, noos, serial_log
+from . import capture, copyplan, display, emu68net, noos, pace, serial_log
 from . import diskimage, disks
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
@@ -422,6 +422,7 @@ def _with_ctl_once(fn):
 
 def _with_screen(fn):
     """Run fn against amigentd; the client reconnects by itself."""
+    pace.note_screen(_session().host)  # polite copies give way meanwhile
     with _screen_lock():
         try:
             return fn()
@@ -3295,7 +3296,8 @@ exit 0
 
 
 @mcp.tool()
-def amiga_put(local_path: str, amiga_path: str) -> str:
+def amiga_put(local_path: str = "", amiga_path: str = "", preview: bool = False, plan: str = "",
+              leave_out: list[str] | None = None, speed: str = "") -> str:
     """Copy a local file or directory tree to the Amiga.
 
     amiga_path is the full target name, e.g. 'Work:Games/Foo'. Files the Amiga
@@ -3303,8 +3305,32 @@ def amiga_put(local_path: str, amiga_path: str) -> str:
     again only sends what changed. While an installation is open
     (amiga_install_begin), recorded files it is about to overwrite are copied
     aside first, so undo can bring them back.
+
+    preview=True changes nothing and returns a plan: new, changed, unchanged
+    and newer-on-the-Amiga files, names the Amiga cannot take, what gets
+    overwritten, room and time. Show it to the user before big copies.
+    plan=<token> then carries out exactly that plan; leave_out=['name', ...]
+    takes files or folders out. If anything changed meanwhile, nothing is
+    copied and the new plan comes back.
+
+    speed: 'full', 'polite', KB/s such as '50', or a share of the line such
+    as '25%'. Unless told otherwise, big copies on slow lines are polite: they
+    give way while the screen is in use and take the whole line otherwise.
     """
+    if plan:
+        return _put_plan(plan, leave_out, speed)
+    if leave_out:
+        raise AmigaError("leave_out goes with plan=; preview the copy first")
     src = Path(local_path).expanduser()
+    if not src.exists():
+        raise AmigaError(f"{src} does not exist")
+    if not amiga_path:
+        raise AmigaError("amiga_path is missing")
+    if preview:
+        found = copyplan.scan(src)
+        made = _with_ctl(lambda: copyplan.plan(_plan_channel(), found, amiga_path, src.is_file(),
+                                               source=str(src), guard=_guard_preview()))
+        return copyplan.describe(copyplan.remember(made), _limit(speed))
     guarded = ""
     if _installs_open():
         if src.is_dir():
@@ -3312,17 +3338,120 @@ def amiga_put(local_path: str, amiga_path: str) -> str:
         else:
             targets = [amiga_path]
         guarded = _install_guard(targets)
-    said = _with_ctl(lambda: files.put(_session().ctl, src, amiga_path))
+    pacer = _pacer(speed, src, amiga_path, "put")
+    try:
+        said = _with_ctl(lambda: _files_put(src, amiga_path, pacer))
+    finally:
+        if pacer:
+            pacer.finish()
+    said += f" ({pace.summary(pacer)})" if pace.summary(pacer) else ""
     return f"{said}; {guarded}" if guarded else said
 
 
+def _files_put(src: Path, target: str, pacer) -> str:
+    if pacer is None:  # the plain call, as before speed limits
+        return files.put(_session().ctl, src, target)
+    return files.put(_session().ctl, src, target, pacer=pacer)
+
+
+def _plan_channel():
+    ch = files.channel_of(_session().ctl)
+    if ch is None:
+        raise copyplan.PlanError("a preview needs amigentd's command channel; this Amiga runs only "
+                                 "amigactld: run amigent-setup --update")
+    return ch
+
+
+def _guard_preview():
+    """Which overwritten paths an open installation would copy aside; nothing is copied."""
+    if not _installs_open():
+        return None
+    records = _open_installs()
+    return lambda fulls: [f for r in records for f in install.to_guard(r, fulls)]
+
+
+def _limit(speed: str) -> pace.Limit:
+    try:
+        if speed.strip():
+            return pace.parse(speed)
+    except ValueError as e:
+        raise AmigaError(str(e)) from e
+    return pace.default(_session().host, pack.policy_for(_session().host).line())
+
+
+def _pacer(speed: str, src: Path | None, target: str, direction: str, total: int | None = None,
+           count: int = 0) -> pace.Pacer | None:
+    """The speed limit for one copy; None for small copies nobody asked to limit."""
+    limit = _limit(speed)
+    if total is None and src is not None:
+        found = [src] if src.is_file() else [p for p in src.rglob("*") if p.is_file()]
+        total, count = sum(p.stat().st_size for p in found), len(found)
+    if not speed.strip() and total is not None and 0 <= total < pace.SMALL_COPY:
+        return None
+    policy = pack.policy_for(_session().host)
+    name = src.name if src is not None else ""
+    label = f"{name} -> {target}" if direction == "put" else f"{target} -> {name}"
+    return pace.Pacer(_session().host, limit, policy.line, label=label, direction=direction,
+                      total=max(total or 0, 0), files=count)
+
+
+def _put_plan(token: str, leave_out: list[str] | None, speed: str) -> str:
+    made = copyplan.recall(token)
+    leave = copyplan.leave_out_set(made, leave_out)
+    if stop := copyplan.blockers(made, leave):
+        raise copyplan.PlanError("the plan cannot go as it is; leave these out or fix them, nothing "
+                                 "was copied: " + "; ".join(stop[:8]))
+    src = Path(made.source)
+    fresh = copyplan.scan(src) if src.exists() else []
+    moved = _with_ctl(lambda: copyplan.changes(_plan_channel(), made, fresh))
+    if moved:
+        return _replan(made, "; ".join(moved[:8]), speed)
+    chosen = made.chosen(leave)
+    guarded = _install_guard([i.full for i in chosen if i.overwrites]) if _installs_open() else ""
+    pacer = _pacer(speed, None, made.target, "put", sum(i.size for i in chosen), len(chosen))
+    if pacer:
+        pacer.label = f"{src.name} -> {made.target}"
+    try:
+        said = _with_ctl(lambda: copyplan.carry_out(_plan_channel(), made, leave, fresh, pacer))
+    except copyplan.PlanChanged as e:
+        return _replan(made, str(e), speed)
+    finally:
+        if pacer:
+            pacer.finish()
+    said += f" ({pace.summary(pacer)})" if pace.summary(pacer) else ""
+    return f"{said}; {guarded}" if guarded else said
+
+
+def _replan(made: copyplan.Plan, why: str, speed: str) -> str:
+    """Something moved since the preview: say what, and show the plan as it is now."""
+    copyplan.forget(made.token)
+    src = Path(made.source)
+    if not src.exists():
+        return f"nothing was copied: {src} is gone"
+    found = copyplan.scan(src)
+    single = len(made.items) == 1 and made.items[0].full == made.target
+    new = _with_ctl(lambda: copyplan.plan(_plan_channel(), found, made.target, single,
+                                          source=str(src), guard=_guard_preview()))
+    why = why if why.startswith("nothing was copied") else f"nothing was copied: since the preview, {why}"
+    return f"{why}. Look at the new plan and ask again:\n\n" + copyplan.describe(
+        copyplan.remember(new), _limit(speed))
+
+
 @mcp.tool()
-def amiga_get(amiga_path: str, local_path: str) -> str:
+def amiga_get(amiga_path: str, local_path: str, speed: str = "") -> str:
     """Copy a file or a whole directory tree from the Amiga to the local machine.
 
-    Local files with the same size and CRC are not fetched again.
+    Local files with the same size and CRC are not fetched again. speed as
+    for amiga_put; by default polite on slow lines.
     """
-    return _with_ctl(lambda: files.get(_session().ctl, amiga_path, Path(local_path).expanduser()))
+    target = Path(local_path).expanduser()
+    pacer = _pacer(speed, target, amiga_path, "get", total=-1)
+    try:
+        said = _with_ctl(lambda: files.get(_session().ctl, amiga_path, target, pacer=pacer))
+    finally:
+        if pacer:
+            pacer.finish()
+    return said + (f" ({pace.summary(pacer)})" if pace.summary(pacer) else "")
 
 
 @mcp.tool()
@@ -5837,7 +5966,12 @@ def amiga_aminet_install(path: str, target: str) -> str:
             if _installs_open():
                 guarded = _install_guard([_join(target, "/".join(p))
                                           for p in map(_member_parts, members) if p])
-            _with_ctl(lambda: files.put(_session().ctl, Path(tmp), target))
+            pacer = _pacer("", Path(tmp), target, "put")
+            try:
+                _with_ctl(lambda: _files_put(Path(tmp), target, pacer))
+            finally:
+                if pacer:
+                    pacer.finish()
         how = f"unpacked on the PC ({len(members)} files) and sent"
     top = _with_ctl(lambda: _session().ctl.list_dir(target))
     return (f"{name} ({len(data) // 1024} KB) {how} into {target}. {target} now holds: "
