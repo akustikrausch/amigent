@@ -155,10 +155,11 @@ class SlowLink:
 
 
 class FakeAmiga:
-    """amigentd protocol 3 on localhost, with a desktop that can be made busy."""
+    """amigentd on localhost (protocol 3 unless told), with a desktop that can be made busy."""
 
     def __init__(self, width: int = 640, height: int = 256, profile: str = "68020",
-                 seed: int = 1200, planar: str = "yes", depth: int = 4):
+                 seed: int = 1200, planar: str = "yes", depth: int = 4, protocol: int = 3):
+        self.protocol = protocol
         self.w, self.h = width, height
         self.read_cost, self.pack_cost = PROFILES[profile]
         self.compare_cost, self.planar_pack = PLANAR_PROFILES[profile]
@@ -284,7 +285,7 @@ class FakeAmiga:
 
     def _serve(self, c: "_Conn") -> None:
         try:
-            c.sock.sendall(b"AMGT" + struct.pack(">HH", 3, 0))
+            c.sock.sendall(b"AMGT" + struct.pack(">HH", self.protocol, 0))
             first = True
             while not self.closed:
                 cmd = c.next_command()

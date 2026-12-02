@@ -313,7 +313,8 @@ class FakeAmiga:
             return b"\0" if me["client"] == self.owner else b"\1"
         if cmd == 2:
             self.owner = me["client"]
-            return self._frame(bool(arg & 1), x, y, w or width, h or height)
+            frame = self._frame(bool(arg & 1), x, y, w or width, h or height)
+            return b"\0" + frame if arg & 2 and self.protocol >= 4 else frame
         if cmd == 11:
             return self._screens(arg & 1)
         if cmd == 12 and arg & 1 and self.screen_list is not None:  # aim, from 1.5.0
