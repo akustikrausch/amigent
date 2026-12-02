@@ -39,6 +39,32 @@ class Hunk:
     number: int
     start: int
     size: int
+    how: str = ""          # amigentd 1.7.0: cli (a Shell), wb (Workbench) or proc (CreateNewProc)
+    task_address: int = 0  # 1.7.0: which process, so two programs of one name stay apart
+    origin: str = ""       # 1.7.0: the volume its directory is on, "Work:"
+    seconds: int = -1      # 1.7.0: since amigentd first saw it running; -1 unknown
+    early: bool = False    # 1.7.0: it ran already when amigentd first looked
+
+    def started(self) -> str:
+        """'started from Workbench (Work:), 5 min ago' in words; '' before amigentd 1.7.0."""
+        if not self.how:
+            return ""
+        how = {"wb": "started from Workbench", "cli": "started from a Shell",
+               "proc": "started as a process of its own"}.get(self.how, self.how)
+        if self.origin:
+            how += f" ({self.origin})"
+        if self.seconds >= 0:
+            how += (", running already when amigentd first looked" if self.early
+                    else f", running for {_ago(self.seconds)}")
+        return how
+
+
+def _ago(seconds: int) -> str:
+    if seconds < 120:
+        return f"{seconds} s"
+    if seconds < 7200:
+        return f"{seconds // 60} min"
+    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
 @dataclass
@@ -66,7 +92,11 @@ def parse(lines: list[str]) -> Loaded:
                                              int(p[5], 16), int(p[6]), int(p[7]),
                                              p[8].strip() if len(p) > 8 else ""))
             elif p[0] == "H" and len(p) >= 6:
-                out.hunks.append(Hunk(p[1], p[2], int(p[3]), int(p[4], 16), int(p[5])))
+                h = Hunk(p[1], p[2], int(p[3]), int(p[4], 16), int(p[5]))
+                if len(p) >= 11:  # amigentd 1.7.0: how, task, from, seconds, early
+                    h.how, h.task_address, h.origin = p[6], int(p[7], 16), p[8]
+                    h.seconds, h.early = int(p[9]), p[10].strip() == "1"
+                out.hunks.append(h)
             elif p[0] == "M" and len(p) >= 5:
                 out.residents.append(Resident(p[1], int(p[2]), int(p[3], 16), int(p[4], 16)))
         except ValueError:
@@ -92,18 +122,17 @@ def listing(loaded: Loaded, kind: str = "all", name: str = "") -> str:
             lines.append(f"{KINDS[lib.kind]:8} {lib.name:28} {ver:>8}  open {lib.open_count:<3} "
                          f"base {lib.base:08X}  {lib.id_string}".rstrip())
     if kind in ("all", "programs"):
-        seen = {}
-        for h in loaded.hunks:
-            key = (h.task, h.command)
-            seen.setdefault(key, []).append(h)
-        for (task, command), hunks in seen.items():
+        for hunks in programs(loaded):
+            task, command = hunks[0].task, hunks[0].command
             label = command or task
             if want and want not in label.lower() and want not in task.lower():
                 continue
             total = sum(h.size for h in hunks)
             first = hunks[0].start
+            where = f" ${hunks[0].task_address:08X}" if hunks[0].task_address else ""
+            started = hunks[0].started()
             lines.append(f"program  {label:28} {len(hunks):>3} hunks {total:>8} bytes  "
-                         f"first at {first:08X}  task {task}")
+                         f"first at {first:08X}  task {task}{where}" + (f"; {started}" if started else ""))
             if want:  # one program asked for: every hunk, for 'name hunk N +$off'
                 for h in hunks:
                     lines.append(f"           hunk {h.number:<3} {h.start:08X}-{h.start + h.size - 1:08X} "
@@ -310,7 +339,8 @@ def programs(loaded: Loaded) -> list[list[Hunk]]:
     """The hunks one program per list, as LOADED gives them: hunk 0 starts the next."""
     out: list[list[Hunk]] = []
     for h in loaded.hunks:
-        if out and h.number and (h.task, h.command) == (out[-1][0].task, out[-1][0].command):
+        if out and h.number and (h.task, h.command, h.task_address) == (
+                out[-1][0].task, out[-1][0].command, out[-1][0].task_address):
             out[-1].append(h)
         else:
             out.append([h])
@@ -323,8 +353,10 @@ def find_hunk(loaded: Loaded, who: str, number: int, task: TaskInfo | None = Non
     task: the task when it was given by address; then its name and command
     pick the program. Two programs that match are an error, not a guess."""
     if task is not None:
-        groups = [g for g in programs(loaded)
-                  if g[0].task == task.name and (not task.command or g[0].command == task.command)]
+        groups = [g for g in programs(loaded) if g[0].task_address == task.address]
+        if not groups:  # an amigentd before 1.7.0 does not say which task
+            groups = [g for g in programs(loaded) if not g[0].task_address and g[0].task == task.name
+                      and (not task.command or g[0].command == task.command)]
         who = f"{task.label} (${task.address:08X})"
     else:
         want = who.strip().lower()

@@ -8,6 +8,7 @@ keyboard; up to four more run commands and move files, see
 ## starting
 
     amigentd [PORT <n>] [SETUP] [KEY <file>] [QUIET] [TLSONLY] [NOTEXT] [NODEBUG]
+             [FILEWAIT <s>] [FLIGHT <s>] [FLIGHTFILE <file>] [FLIGHTSAVE <min>]
     amigentd FOLLOW <pipe> TO <file>         (job helper, see below)
     amigentd EMU68JIT <reg:value:mask,...>   (JIT settings, see emu68)
 
@@ -18,11 +19,17 @@ Running, it answers on the ARexx port `AMIGENT`, see [arexx](#arexx).
 `S:amigent.key`, see [key](#key). `QUIET` keeps it from saying anything, errors
 included. `TLSONLY` closes the plain port to other machines whether or not the TLS
 port opened, see [TLS](#tls). `NOTEXT` and `NODEBUG` leave out recording the text
-programs draw and their debug output, see [hooks](#hooks). The service runs at priority 2, waits at boot until
+programs draw and their debug output, see [hooks](#hooks). From 1.7.0 `FILEWAIT`
+sets the seconds a DOS call of a file command may take (default 20, `0` no limit, see
+[file time limit](#file-time-limit)); `FLIGHT` the seconds between flight recorder
+snapshots (default 10, `0` off), `FLIGHTFILE` where its copy goes (default
+`T:amigent-flight`) and `FLIGHTSAVE` every how many minutes (default 5, `0` only after
+something odd), see [flight](#flight). The service runs at priority 2, waits at boot until
 `bsdsocket.library` is there, and quits on Ctrl-C.
 
 Started from Workbench, the same come from the icon's tool types: `PORT=<n>`,
-`SETUP`, `KEY=<file>`, `QUIET`, `TLSONLY`, `NOTEXT`, `NODEBUG`. Tool types in brackets, like `(SETUP)`, are
+`SETUP`, `KEY=<file>`, `QUIET`, `TLSONLY`, `NOTEXT`, `NODEBUG`, `FILEWAIT=<s>`, `FLIGHT=<s>`,
+`FLIGHTFILE=<file>`, `FLIGHTSAVE=<min>`. Tool types in brackets, like `(SETUP)`, are
 off. When it can't start (no OS 2.04, port taken, out of memory) it says so in a
 requester, unless `QUIET` is set. A port that is taken is tried for a minute
 first, as at boot.
@@ -469,6 +476,11 @@ it never takes over or holds up the screen client, a new screen client doesn't
 drop it, and a long command on one channel doesn't stop the others. Up to four
 channels can be open. A fifth pushes out the one that has been idle longest; if
 all four are busy it gets `1` and is closed. Channels have no idle limit.
+From 1.7.0 there is a spare fifth slot: when all four are busy, a new channel
+gets it, but it only takes commands that look (PING, SYSINFO, TEXT, COMPRESS,
+NOTE, DEBUGLOG, LOADED, PEEK, TASKS, TASKCTL, LOCKS, CPU, QUIET, PAUSE, FLIGHT,
+STUCK, EMU68 without arg 1, EXEC with a timeout); others get status `1` after
+their payload was taken. Only when the spare one is busy too is a newcomer refused.
 
 Requests use the same 10 byte header, followed by their payload. Every reply
 starts with `u8 status`: `0` for success, followed by what the command returns;
@@ -511,6 +523,11 @@ else.
 | 47 | QUIET | | y = seconds, 0 to end | | amigent-monitor draws nothing meanwhile |
 | 48 | EMU68 | 0 all, 2 counters, 1 set | x = payload length (for 1) | for 1: register, value, mask as three `u32` each | text, see [emu68](#emu68) (amigentd 1.5.0, `emu68` in SYSINFO) |
 | 49 | AUDIO | 0 one shot, 1 stream, 2 stop | y = milliseconds, at most 200, for a one shot | | Apollo build on ApolloOS or a 68080 only (`audio=49` in SYSINFO); not yet run on a V4-SA, see the GUIDE's Apollo section. One shot: status, `u32 rate`, `u32 length`, s16le stereo. A stream pushes the same 8-byte headers until length `0xffffffff`. |
+| 52 | DEVICES | bit 0: also try units 0-7 | | | text, see [disks](#disks) (amigentd 1.7.0, `disks` in SYSINFO, only with `ALLOWDISKS`) |
+| 53 | RAWREAD | | x = name length, y = unit | `<offset hex> <length hex> <device>` | `u32 length`, the bytes, `u32 CRC-32`, `u32 Adler-32`; see [disks](#disks) |
+| 54 | BLOCKSUM | | x = name length, y = unit, w/h = group size high/low | as RAWREAD | `u32 length`, 8 bytes per group; see [disks](#disks) |
+| 55 | FLIGHT | | w/h = only snapshots after this number, high/low | | text, see [flight](#flight) (1.7.0, `flight=1` in SYSINFO) |
+| 56 | STUCK | | | | text, see [stuck](#stuck) (1.7.0, `stuck=1` in SYSINFO) |
 | 57 | NOTICE | | x = text length | text, Latin-1, one line | no data (the status alone); amigentd shows the line in its notice window (amigentd 1.7.0, `notice=1` in SYSINFO), see [notice](#notice) |
 
 PING and [PAUSE](#pause) work on a channel too. Other screen commands (1-18) get status `1`
@@ -602,6 +619,17 @@ separated by tabs.
   amigentd lives (`PROGDIR:` and its name), for the job helper below.
 - From amigentd 1.5.0 SYSINFO also has `emu68`: present when EMU68 is
   understood, `1` when Emu68 runs on this Amiga, `0` otherwise.
+- From amigentd 1.7.0 SYSINFO also has `disks`: present when DEVICES, RAWREAD
+  and BLOCKSUM are understood, `1` when amigentd runs with `ALLOWDISKS` (or
+  that tool type), `0` otherwise. A client never sends opcodes 52-54 to an
+  amigentd without the key: an older one would not take the name and the
+  stream would lose its place.
+- From amigentd 1.7.0 SYSINFO also has `flight` and `stuck`, `1` when FLIGHT and
+  STUCK are understood (and file calls have their time limit and the spare channel
+  is there); `filewait`, the seconds of that limit (`0`: none); `flight_secs`, the
+  seconds between snapshots (`0`: the recorder is off); `hung`, how many file calls
+  and file systems hang right now, and when that is not `0`, `hung_secs` and
+  `hung_what` for the oldest.
 - From amigentd 1.7.0 SYSINFO also has `notice`, `1` when NOTICE is understood.
 - From amigentd 1.6.0 SYSINFO also has `pointer`, the mouse pointer on the front
   screen and that screen's size: `x<TAB>y<TAB>width<TAB>height` in signed
@@ -623,17 +651,91 @@ separated by tabs.
 LOADED lists what is in memory, under Forbid, one line per entry:
 
     L|D|R  name  version  revision  open_count  base  neg_size  pos_size  id_string
-    H  task  command  hunk  start  size
+    H  task  command  hunk  start  size  [how  task_address  from  seconds  early]
     M  name  version  start  end
 
 `L` libraries, `D` devices, `R` resources from exec's lists (a resource that
 is a bare node has zeros); base, start and end in 8 hex digits. `H` lines are
 the hunks of every process that runs a program: the Shell's `cli_Module`, or
 the seglist a Workbench start or `CreateNewProc()` gave it; the size is that
-of the code, without the size and link longs. `M` lines are the resident
+of the code, without the size and link longs. From 1.7.0 a Workbench start is
+found through its start message: the C startup code keeps it on the program's
+stack for `main(0, msg)`, so amigentd looks at the top kilobyte of the stack of
+each process without a Shell for a `WBStartup` whose `sm_Process` is that
+process's port, and takes `sm_Segment`; then the command is the tool's name
+(`wa_Name`). The five fields after size are new in 1.7.0: how (`cli`, `wb` or
+`proc` for `pr_SegList`), the task's address in hex, the volume of its
+directory (`Work:`, or empty), the seconds since amigentd first saw it, and
+`1` when it ran already at amigentd's first look. Older clients read the first
+six fields only. `M` lines are the resident
 modules, from ROM and from disk (`rt_MatchTag` to `rt_EndSkip`). With them a
 client names an address: a program's hunk and offset, a library function
 through its jump table (read with PEEK), or a resident module.
+
+### file time limit
+
+From 1.7.0 every DOS call of READ, WRITE, DIR, STAT, TREE, CHECKSUM, DELETE,
+RENAME, MAKEDIR and VOLUMES, and EXEC's directory, goes through a helper
+process of the channel (`amigentd file`, priority 1, `pr_WindowPtr` -1). The
+channel waits at most `FILEWAIT` seconds for each call. When that runs out,
+the helper stays with the call and the command answers status `2` with
+`timeout: <call> <path> - no answer from the file system in time; it is left
+to a helper`; a READ whose size is out already closes the channel instead.
+Buffers and FileInfoBlocks the file system writes into belong to the helper,
+and when the call returns at last the helper closes what the command left
+open and ends. Until then, calls on the same volume fail at once with that
+status, and with eight hung helpers every file call does. VOLUMES leaves a
+volume that hangs out of its list. An amigentd with hung helpers waits for
+them when it quits, as for an EXEC runner.
+
+### stuck
+
+STUCK asks without taking any lock but `AttemptLockDosList`, which it skips
+when busy; the rest is read under Forbid.
+
+    N  now_ms  file_wait  hung  channels_busy  spare_in_use
+    C  slot  busy  busy_ms  command  spare
+    F  slot  busy|hung  ms  helper  what
+    H  device  port  task  task_name  run|ready|wait|?  priority  sig_wait  queued  stuck_ms
+    P  device  packet  type  arg1  arg2  arg3  waiter  waiter_name
+
+`C` lines are the open channels and their command numbers; `F` the file calls
+out now (`hung` once the channel let go). `H` lines are the DOS devices with a
+handler process: `stuck_ms` is how long the first request in its port has
+been first, as far as amigentd looked (the flight recorder looks every
+window), `0` when none waits; amigentd counts a handler as hung from 15
+seconds on. `P` lines are up to 8 of the DOS packets waiting in that port:
+`dp_Type`, the first three arguments in hex, and the task whose reply port
+it names. A packet the handler took already is not in its port.
+
+### flight
+
+A process at priority 30 (`amigentd flight`) wakes every 100 ms (200 ms
+without a 68020) and notes which task heads `TaskReady` (it ran) and which
+others are in it (they wanted to). Every `FLIGHT` seconds that window becomes
+a snapshot in a ring of 40. After a task above priority 0 that ran 95 % of a
+window, a task that was ready 80 % of a window and got nothing, free memory
+that fell by an eighth (and 64 KB), the sampler itself more than a second
+late, or a handler that hangs, and after 90 % load in two windows running,
+the next six windows last 2 seconds with a tick of 20 ms. The ring is copied
+to `FLIGHTFILE` (written as `<file>.new`, then renamed) by a process of its
+own every `FLIGHTSAVE` minutes and after an odd window, at most once a
+minute; at the start amigentd reads the last copy back. FLIGHT answers:
+
+    X  now_ms  clock  seconds  tick  fine  last_number  file  save_minutes
+    B  <a line of the saved copy>          (when w/h is 0)
+    S  number  ms  clock  flags  samples  tick  idle  gap_ms  chip  fast  largest  requests
+       front_screen  active_window  last_request  devices  stuck
+    T  number  task  priority  got  wanted  r|w|g  sig_wait  name
+
+`clock` is seconds since 1978-01-01 by the Amiga's clock, `ms` since amigentd
+started. Flags: 1 fine, 2 load (a task 90 %), 4 a task above 0 that never let
+others run, 8 a task got no time, 16 memory fell, 32 the sampler was late
+(`gap_ms`, 65535 for more), 64 a handler hangs (`stuck` names it and the
+seconds), 128 the first window. `T` lines are up to five tasks: those that
+starved, the highest priority one that ran, then the busiest; `got` and
+`wanted` count samples, the state is at the window's end (`g`: gone). The
+saved copy has an `R  clock  ms` line, then `S` and `T` lines as above.
 
 ### tasks
 
@@ -754,6 +856,88 @@ anew. The answer is that of arg 2. Nothing is written anywhere else.
 
 `amigentd EMU68JIT reg:value:mask,...` (hex) does the same from a Shell and
 quits; on an Amiga without Emu68 it changes nothing and returns 5.
+
+### disks
+
+DEVICES, RAWREAD and BLOCKSUM only read. No device is ever sent a write or
+format command; a device has no read-only open, so the code itself is the
+guarantee. Without `ALLOWDISKS` all three answer status `1` and
+`reading disks is off; start amigentd with ALLOWDISKS to allow it` (RAWREAD
+and BLOCKSUM take their name first). Amigent's PC side does not send them with
+`AMIGENT_READ_ONLY`: sector reads pass every file permission.
+
+DEVICES copies the DOS device list under its lock (no handler is asked) and
+then opens each unit behind it:
+
+    P  name  device  unit  flags  started  env
+    D  device  unit  geometry_error  sector_size  sectors  cylinders  heads  track_sectors  device_type  flags  nsd64  max_transfer  mask  buf_mem_type
+    E  device  unit  open_error
+
+`P` is a DOS device with a disk behind it (a valid `FileSysStartupMsg`):
+`flags` the open flags in hex, `started` `1` when its handler runs, `env` the
+`DosEnvec` from `de_TableSize` on, as space-separated hex longs (at most 20).
+`D` is a unit that opened: `TD_GETGEOMETRY` in hex (zeros with an error),
+`nsd64` `1` when `NSCMD_DEVICEQUERY` lists `NSCMD_TD_READ64`, and the
+MaxTransfer, Mask and buffer memory type amigentd uses for it (from the first
+DOS device on the unit, else `$FE00`, `$FFFFFFFE`, public memory). `E` is a
+unit that did not open. With arg bit 0, units 0 to 7 of every device seen
+(0 to 3 of `trackdisk.device`) are tried too. The RDB and an MBR are read by
+the client with RAWREAD.
+
+RAWREAD's name is `<offset> <length> <device>`, offset and length in hex
+(up to 16 digits, so offsets past 4 GB work), separated by one space; the
+unit is `y`. Offset and length must be whole blocks of the unit, length 1
+byte to 1 MB. A read below 4 GB is `CMD_READ`; past it `NSCMD_TD_READ64` when
+the device lists it, else `TD_READ64`; a piece never crosses the 4 GB line
+and never exceeds MaxTransfer. The buffer comes from the DOS device's buffer
+memory type and must fit its Mask, else 24-bit DMA memory, else Chip RAM.
+amigentd reads at task priority -1, so every program at normal priority goes
+first. The answer is the bytes as a blob (packed after COMPRESS), then the
+CRC-32 (zlib) and the Adler-32 of the bytes as the Amiga read them, so the
+client can tell a damaged transfer. A device error is status `1` with
+`device error <n> near byte $<offset>`, or that the driver cannot read past
+4 GB.
+
+BLOCKSUM takes the same name and the group size in `w/h` (512 bytes to 1 MB,
+whole blocks; at most 16384 groups). It reads the range and answers 8 bytes
+per group, CRC-32 then Adler-32, big-endian; the last group may be short.
+Only these 8 bytes cross the line, so the PC tells which groups changed
+without fetching them.
+
+### disk images
+
+`amiga_disk_image` writes a raw image file and a manifest next to it, named
+image + `.json`. The image is the bytes of the unit from `offset` for
+`length` bytes: a whole unit with its RDB (WinUAE opens it as an RDB
+hardfile) or one partition alone. Free blocks of OFS and FFS (read from the
+root block's bitmap, only when its flag says valid and every checksum is
+right) are left out in whole groups and are zeros in the image.
+
+The manifest, a JSON object:
+
+| key | value |
+|---|---|
+| `format` | `amigent-disk-image/1` |
+| `machine` | `{"id", "name"}` of the Amiga in Amigent |
+| `device`, `unit` | where it was read |
+| `block_size` | the unit's block (sector) size in bytes |
+| `scope`, `partition`, `name` | `disk` or `partition`; the partition's name or null; a short name |
+| `offset`, `length` | the image's byte range on the unit |
+| `partitions` | every partition on the unit: `name`, `dostype`, `dostype_hex`, `fs`, `first_block`, `blocks` (in unit blocks), `offset`, `length` (bytes on the unit), `image_offset` (bytes into this image, null when it is not inside), `bootpri`, `buffers`, `mask`, `max_transfer`, `block_size` (the file system's), `reserved`, `mounted`, `source` (`dos`, `rdb`, `both`, `mbr`) |
+| `group_size` | bytes per group, 65536 |
+| `groups` | one entry per group in order: `sum` (16 hex digits from the Amiga, CRC-32 then Adler-32; null for a left-out group), `sha256` (of the group as in the image), `skipped` (free blocks, zeros) |
+| `sha256` | of the whole image |
+| `consistent` | true when a last BLOCKSUM over the whole range found every copied group as copied, and every left-out group still free |
+| `complete` | false while a copy runs or after it stopped; such a manifest is the state it goes on from |
+| `created`, `finished` | UTC, ISO 8601 |
+| `free`, `free_notes` | the free byte ranges used, and why a partition was copied whole |
+| `fetched_bytes`, `skipped_bytes`, `rounds`, `changed`, `id` | what the copy cost; `id` the backup in the store |
+
+The backup store lives in the Amigent folder under `disks/`: `groups/` keeps
+each group once, zlib-packed, named by its SHA-256; `machines/<id>/backups/`
+has one manifest (as above, with `id`) per backup, `machines/<id>/partial/`
+the state of a copy into the store that has not finished. A new copy asks
+BLOCKSUM first and fetches only groups whose sum the store does not know.
 
 ### job helper
 

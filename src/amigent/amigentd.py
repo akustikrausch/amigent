@@ -18,7 +18,7 @@ from PIL import Image
 from . import pack, safety, tls
 from .planar import HAM, HAS_PALETTE, Chunky, Planes, PlanarError
 from .planar import header as planar_header
-from .secret import load_key
+from .secret import KeyStoreError, load_key
 
 CMD_INFO, CMD_FRAME, CMD_MOVE, CMD_BUTTON, CMD_RAWKEY, CMD_PING, CMD_CHAR = range(1, 8)
 CMD_PUT, CMD_RUN, CMD_SETUP_END = 8, 9, 10
@@ -190,7 +190,10 @@ class Amigentd:
 
     def _authenticate(self) -> None:
         if self.key is None:
-            self.key = load_key(self.host)  # read late: setup may have created it meanwhile
+            try:
+                self.key = load_key(self.host)  # read late: setup may have created it meanwhile
+            except KeyStoreError as e:
+                raise AmigentdError(str(e)) from None
         if not self.key:
             raise AmigentdError("amigentd wants a key: run amigent-setup, or set AMIGENT_KEY")
         raw = self.key.encode()

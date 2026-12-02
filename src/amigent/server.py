@@ -24,7 +24,8 @@ except ImportError:  # mcp before 1.7: no annotations, the allowlist below works
 from . import aminet, files, install, inventory, locks, machines, notes, others, pack, pictures, screentext
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
-from . import capture, display, emu68net, noos, notices, serial_log
+from . import capture, copyplan, display, emu68net, flight, hangs, noos, notices, pace, serial_log
+from . import diskimage, disks
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
 from .errors import AmigaError
@@ -95,13 +96,13 @@ INSTRUCTIONS = """Amigent operates registered Amigas.
 # A tool not named here is not offered and not run: new tools stay out until audited.
 READ_ONLY = safety.read_only()
 READ_ONLY_TOOLS = frozenset({"amiga_pointer", "amiga_list", "amiga_screen_text", "amiga_tasks", "amiga_loaded",
-                             "amiga_notes", "amiga_installs"})
+                             "amiga_notes", "amiga_installs", "amiga_flight", "amiga_stuck"})
 # MCP annotations are hints for the client, never the enforcement. Only the
 # read-only server gives them, where every tool it offers was audited to only look;
 # the default server makes no claim, so it stays as it was.
 READ_ONLY_INSTRUCTIONS = """Amigent looks at registered Amigas, read-only (AMIGENT_READ_ONLY).
 - The server enforces it: only amiga_list, amiga_pointer, amiga_screen_text, amiga_loaded,
-  amiga_tasks, amiga_notes and amiga_installs exist, and the line to the Amiga
+  amiga_tasks, amiga_flight, amiga_stuck, amiga_notes and amiga_installs exist, and the line to the Amiga
   takes only the read commands they use. Nothing is run, changed or written on
   the Amiga; when a request needs that, tell the user it needs the server
   without AMIGENT_READ_ONLY.
@@ -112,6 +113,8 @@ READ_ONLY_INSTRUCTIONS = """Amigent looks at registered Amigas, read-only (AMIGE
 - amiga_screen_text for what is on the screen, window by window.
 - amiga_loaded for what really runs (a driver, a library version); amiga_tasks
   for the tasks, their state and stack.
+- amiga_flight for what happened in the last minutes (load, starved tasks, a
+  hung disk); amiga_stuck for what hangs right now.
 - amiga_notes(topic) for what was learned earlier about a program; amiga_installs
   for the installations recorded on this Amiga."""
 if READ_ONLY:
@@ -243,15 +246,18 @@ def _noted(fn):
     def run(*args, **kwargs):
         line = note_line(fn.__name__, kwargs, defaults)
         sent = _note(line)
-        ok = False
+        ok, error = False, ""
         try:
             result = fn(*args, **kwargs)
             ok = True
+        except Exception as e:
+            error = f"{e.__class__.__name__}: {e}" if not isinstance(e, AmigaError) else str(e)
+            raise
         finally:
             if not sent:  # the tool may have brought the link up
                 _note(line)
             if fn.__name__ not in UNJOURNALED and not READ_ONLY:
-                diary.add(_amiga_name(), line, ok)
+                diary.add(_amiga_name(), line, ok, error=error)
         if isinstance(result, str):
             result = _outdated_note() + result
         if fn.__name__ in INPUT_TOOLS:
@@ -283,7 +289,8 @@ def _refused(fn):
     return refuse
 
 
-UNTARGETED = {"amiga_everywhere", "amiga_machines", "amiga_aminet_search", "amiga_aminet_readme", "amiga_update"}
+UNTARGETED = {"amiga_everywhere", "amiga_machines", "amiga_aminet_search", "amiga_aminet_readme", "amiga_update",
+              "amiga_image_list", "amiga_image_get", "amiga_image_diff"}
 
 
 def _tool_noted(*args, **kwargs):
@@ -417,6 +424,7 @@ def _with_ctl_once(fn):
 
 def _with_screen(fn):
     """Run fn against amigentd; the client reconnects by itself."""
+    pace.note_screen(_session().host)  # polite copies give way meanwhile
     with _screen_lock():
         try:
             return fn()
@@ -476,7 +484,7 @@ UNJOURNALED = {"amiga_status", "amiga_pointer", "amiga_screenshot", "amiga_scree
                "amiga_installs", "amiga_loaded", "amiga_memory", "amiga_where", "amiga_jobs",
                "amiga_job_output", "amiga_wait_change", "amiga_wait_window", "amiga_wait_text",
                "amiga_tasks", "amiga_gurus", "amiga_state", "amiga_screen_diff", "amiga_debug_log",
-               "amiga_emu68"}
+               "amiga_emu68", "amiga_report"}
 
 
 def _amiga_name() -> str:
@@ -519,6 +527,9 @@ def amiga_status() -> str:
         report["notes"] = said
     if uptime.restarted(said) or info.get("last_alert"):
         report["before_it_went_away"] = _postmortem(before, info, tasks)
+    if hang := hangs.status_line(info):
+        report["hang"] = hang
+    _flight_pull(info)
     report["system"] = _system_facts()
     if info.get("emu68") == "1":  # amigentd 1.5.0 found Emu68: the Pi's health in one line
         _emu68_status(report)
@@ -539,6 +550,46 @@ def amiga_status() -> str:
                                "debug_output": info.get("debug") == "1"}
         report["packing"] = pack.policy_for(_session().host).describe()
     return json.dumps(report, indent=1)
+
+
+@mcp.tool()
+def amiga_report(show_names: bool = False, show_addresses: bool = False, show_paths: bool = False,
+                 picture: bool = False, save: bool = False, file: str = "") -> str:
+    """Make a report about a problem, for the user to attach where they want.
+
+    One file: versions, settings, the connection, the last calls with their
+    errors and times, the Amiga's system data and volumes, the Pi's serial
+    line if recorded, and with picture=True a screenshot. Names, addresses and
+    PC paths become placeholders (<amiga-1>, <address-2>, <home>) unless
+    show_names, show_addresses or show_paths; keys, tokens and passwords are
+    never in it. Without save=True it only returns the preview: show it to the
+    user, ask which groups they want to show, then call again with save=True.
+    file= is where to save it (default: Amigent's reports folder). Nothing is
+    sent anywhere. Works while the Amiga does not answer, too.
+    """
+    from . import report
+    session = _session()
+    backend = getattr(session.ctl, "backend", None)
+    link = {"protocol": getattr(backend, "protocol", None),
+            "encrypted": hasattr(getattr(backend, "_sock", None), "version"),
+            "connected": bool(getattr(session.ctl, "connected", False)),
+            "read_only_server": READ_ONLY}
+
+    def shot() -> bytes:
+        image, _box = _observe("", "", 0, 0, 0, 0)
+        return pictures.png(image)
+    facts = report.collect(session.host, sysinfo=lambda: _with_ctl(session.ctl.sysinfo),
+                           volumes=lambda: _with_ctl(session.ctl.volumes), link=link,
+                           picture=shot if picture else None)
+    keep = {g for g, on in (("names", show_names), ("addresses", show_addresses), ("paths", show_paths),
+                            ("pictures", picture)) if on}
+    rendered = report.render(facts, keep)
+    if not save:
+        found = ", ".join(f"{n} {g}" for g, n in rendered.found.items() if n) or "nothing to hide"
+        return (rendered.text + "\n---\nPreview only, nothing saved. Found: " + found + ". Show this to the "
+                "user and ask what to show; then amiga_report(..., save=True).")
+    path = report.save(rendered, file or None, facts.made)
+    return f"Saved the report to {path}. Nothing was sent; the user attaches it where they want."
 
 
 def _emu68_status(report: dict) -> None:
@@ -572,6 +623,9 @@ def _postmortem(before: dict, info: dict, tasks: str | None) -> dict:
     serial = _serial_tail(before=started) if started else []
     if serial:
         out["serial_before_restart"] = serial
+    kept = flight.stored(_amiga_name())
+    if kept:  # read before the restart: this status pulls the new run's only afterwards
+        out["flight_recorder"] = flight.describe({"head": {}, "snaps": kept, "before": []}, 5)
     if not out:
         out["note"] = "nothing recorded from before; the journal starts with this version"
     return out
@@ -686,14 +740,17 @@ def amiga_find(address: str = "") -> str:
 
     Without an address the home network is searched; Amigent takes only the Amiga
     that proves to be this one (its certificate or key). Pass an address when the
-    user knows it. Amigent remembers the result for the remote desktop as well.
+    user knows it: it is kept only if this Amiga answers there and proves it. Amigent
+    remembers the result for the remote desktop as well.
     """
     if not _session().host:
         return "No Amiga known yet: run amigent-setup."
     before = machines.address(_session().host)
     if address:
-        machines.move(_session().host, address.strip())
-        found = address.strip()
+        if why := machines.proves_at(_session().host, address.strip()):
+            raise AmigaError(f"{why}; the address stays {before}")
+        found = machines.validate_address(address)
+        machines.move(_session().host, found)
     else:
         machines.forget_search(_session().host)
         found = machines.relocate(_session().host)
@@ -1372,63 +1429,9 @@ def amiga_replace_file(local_path: str, amiga_path: str, backup: str) -> str:
     comes back and is compared as well. The reply has both checksums. A program that
     is running keeps its old code until it is started again.
     """
-    src = Path(local_path).expanduser()
-    if not src.is_file():
-        raise AmigaError(f"{src} is not a file")
-    size, crc = src.stat().st_size, files.crc_of(src)
-    ctl = _session().ctl
-    name = amiga_path.replace(":", "/").rsplit("/", 1)[-1]
-    kept = _join(backup, name)
-
-    def there(path: str) -> tuple[int, int] | None:
-        try:
-            found = int(_with_ctl(lambda: ctl.stat(path))["size"])
-        except AmigaError as e:
-            if e.dos_code in NO_FILE:
-                return None
-            if e.code is not None and e.dos_code is None:
-                raise AmigaError("replacing a file needs amigentd 1.3.0 or newer; "
-                                 "run amigent-setup --update") from e
-            raise
-        return found, _with_ctl(lambda: ctl.checksum(path, found))
-
-    def copy(a: str, b: str) -> None:
-        said = _with_ctl(lambda: ctl.exec(f'Copy "{a}" "{b}" CLONE QUIET', timeout=600))
-        if said.rc:
-            raise AmigaError(f"Copy {a} to {b} failed (rc={said.rc}): {said.output.strip()[-200:]}")
-
-    for path in (amiga_path, backup):
-        if '"' in path or "*" in path:
-            raise AmigaError(f"{path!r}: no quotes or asterisks in a path here")
-    old = there(amiga_path)
-    if old is None:
-        raise AmigaError(f"{amiga_path} is not there; amiga_put copies a new file")
-    if old == (size, crc):
-        return f"{amiga_path} is already that file ({size} bytes, CRC-32 {crc:08x}); nothing changed"
-    amiga_mkdir(backup)
-    if there(kept) is not None:
-        raise AmigaError(f"{kept} exists already; choose another backup folder. Nothing was changed")
-    copy(amiga_path, kept)
-    if there(kept) != old:
-        raise AmigaError(f"the backup {kept} differs from {amiga_path}; nothing was changed")
-    guarded = _install_guard([amiga_path]) if _installs_open() else ""
-    try:
-        _with_ctl(lambda: files.put(ctl, src, amiga_path))
-        now = there(amiga_path)
-        problem = None if now == (size, crc) else f"it differs from {src.name} after the copy"
-    except (AmigaError, OSError) as e:
-        problem = str(e)
-    if problem:
-        try:
-            copy(kept, amiga_path)
-            back = there(amiga_path) == old
-        except (AmigaError, OSError) as e:
-            raise AmigaError(f"{amiga_path}: {problem}; and the old file could not be put back ({e}). "
-                             f"It is in {kept}") from e
-        raise AmigaError(f"{amiga_path}: {problem}; the old file is back" + (
-            "" if back else f" but differs from before, see {kept}"))
-    return (f"replaced {amiga_path}: {old[0]} bytes, CRC-32 {old[1]:08x} -> {size} bytes, CRC-32 {crc:08x}, "
-            f"checked; the old one is {kept}" + (f"; {guarded}" if guarded else ""))
+    return files.replace(_session().ctl, Path(local_path).expanduser(), amiga_path, backup,
+                         run=_with_ctl, mkdir=lambda path: amiga_mkdir(path),
+                         guard=lambda: _install_guard([amiga_path]) if _installs_open() else "")
 
 
 @mcp.tool()
@@ -1668,6 +1671,269 @@ def amiga_audio_levels(seconds: int = 2, hz: int = 10, peak: bool = True) -> str
     return amigus.levels(result.output, seconds, hz, peak)
 
 
+BENCH_HELPER = "T:amigent-bench"
+
+
+def _benchmarks() -> Path:
+    """Kept runs of all machines; one folder each, by machine ID."""
+    return secret.FOLDER / "benchmarks"
+
+
+def _bench_folder() -> Path:
+    from . import benchmark
+    return benchmark.folder_for(_benchmarks(), _amiga())
+
+
+@mcp.tool()
+def amiga_benchmark(action: str = "run", parts: str = "", folder: str = "T:", seconds: float = 1.5,
+                    runs: int = 3, raw: bool = False, force: bool = False, wait: float = 900,
+                    job: int = 0, others: str = "", name: str = "") -> str:
+    """How fast this Amiga is, in real units, kept with a history to see what a change did.
+
+    action='run' copies the small program amigent-bench to T: and runs it as a
+    job: CPU integer and FPU loops (million operations a second of a fixed
+    loop), Chip and Fast RAM read, write and copy, a temporary file written and
+    read in folder (default T:, often the RAM disk: name a folder on a disk to
+    measure the disk), blitter and screen copies, and graphics card reads and
+    writes (MB/s), and from the PC the network: a test file in T: sent and
+    fetched through amigentd, unpacked and packed (KB/s), and the round trip of
+    a small command (ms). parts limits it: cpu, fpu, chip, fast, disk, gfx,
+    rtg, net, by comma. Each part calibrates itself to about seconds a run and runs runs
+    times; the spread is shown. It refuses when the Amiga is busy before it
+    starts (force=True runs anyway) and warns when caches are off or the
+    screen mode takes Chip RAM time. raw=True also reads the disk's partition
+    raw, read only (64-bit reads past 4 GB where the device has them); only where amigentd allows raw disk reads and not in
+    read-only mode. Each run is kept per machine with the date, configuration
+    and what was installed since; the answer names what dropped or rose since
+    the run before and says what limits the machine.
+
+    A run outlasting wait seconds leaves a job: action='collect', job=n reads
+    it later. action='history' lists the kept runs. action='compare' puts this
+    machine's last run next to others (saved Amiga names or IDs, or names from
+    the reference list, by comma; empty for all). action='keep' copies this
+    machine's last run into the reference list under name.
+    """
+    from . import benchmark
+    action = action.strip().lower()
+    if action == "history":
+        return benchmark.describe_history(benchmark.history(_bench_folder()))
+    if action == "compare":
+        return _bench_compare(others)
+    if action == "keep":
+        runs_kept = benchmark.history(_bench_folder())
+        if not runs_kept:
+            raise AmigaError("no benchmark run kept for this machine yet")
+        label = name.strip() or f"{machines.name_of(_session().host) or _amiga()} {runs_kept[-1]['date'][:10]}"
+        benchmark.keep_reference(_benchmarks() / "reference.json", label, runs_kept[-1])
+        return f"kept as {label!r} in {_benchmarks() / 'reference.json'}"
+    if action == "collect":
+        if job <= 0:
+            raise AmigaError("collect needs job=n from the run that is still going")
+        said = _wait_job(job, max(0.0, wait))
+        if said is None:
+            return f"job {job} still running; amiga_benchmark(action='collect', job={job}) later"
+        return _bench_finish(said, job)
+    if action != "run":
+        raise AmigaError("action must be run, collect, history, compare or keep")
+
+    try:
+        chosen = benchmark.check_parts(parts)
+    except ValueError as e:
+        raise AmigaError(str(e)) from None
+    if not folder or any(c in folder for c in '"\n\r*;') or len(folder) > 190:
+        raise AmigaError("folder must be a plain Amiga path such as T: or DH1:Temp")
+    seconds = max(0.2, min(float(seconds), 10.0))
+    runs = max(1, min(int(runs), 9))
+    ctl = _session().ctl
+    if raw:
+        if safety.read_only():
+            raise AmigaError("raw disk reads are off in read-only mode (AMIGENT_READ_ONLY)")
+        if "disk" not in chosen.split(","):
+            raise AmigaError("raw=True belongs to the disk part; add disk to parts")
+        try:
+            allowed = _with_ctl(ctl.sysinfo).get("disks") == "1"
+        except AmigaError:
+            allowed = False
+        if not allowed:
+            raise AmigaError("raw disk reads are not allowed on this Amiga: amigentd has to run with "
+                             "ALLOWDISKS (and be 1.7.0 or newer). Without raw=True the rest runs")
+
+    # load before it starts, from amigentd's CPU sampling
+    idle, busy_text = None, ""
+    try:
+        lines = _with_ctl(lambda: ctl.cpu(2, 10))
+        idle = benchmark.idle_percent(lines)
+        busy_text = probes.cpu(lines)
+    except (AmigaError, AttributeError):
+        pass
+    if idle is not None and idle < benchmark.BUSY and not force:
+        return (f"not started: the Amiga is only {idle:.0f} % idle, so the numbers would show the other "
+                f"programs. Close them or wait; force=True measures anyway.\n{busy_text}")
+
+    pending = {"idle": idle, "folder": folder, "raw": raw, "date": benchmark.now(),
+               "address": _session().host}
+    if "net" in chosen.split(","):
+        results, skipped = _bench_network(ctl, seconds, runs)
+        pending["net"] = {"results": results, "skipped": skipped}
+    on_amiga = ",".join(p for p in chosen.split(",") if p in benchmark.AMIGA_PARTS)
+    if not on_amiga:
+        return _bench_finish("", 0, pending)
+
+    # the 68020 build where the CPU has one and it is packaged
+    from .paths import AMIGA
+    try:
+        flags = system.attn_flags(_with_ctl(ctl.sysinfo))
+    except (AmigaError, AttributeError):
+        flags = None
+    local = AMIGA / "bin" / "amigent-bench"
+    helper = BENCH_HELPER
+    if flags is not None and flags & 0x02 and (AMIGA / "bin" / "amigent-bench.020").exists():
+        local, helper = AMIGA / "bin" / "amigent-bench.020", BENCH_HELPER + ".020"
+    if not local.exists():
+        raise AmigaError("amigent-bench is not part of this Amigent package; build it from "
+                         "src/native/amiga/tools/amigent-bench.c (see the note at its top)")
+    data = local.read_bytes()
+    try:
+        there = _with_ctl(lambda: ctl.read_file(helper))
+    except AmigaError:
+        there = None
+    if there != data:
+        _with_ctl(lambda: ctl.write_file(helper, data))
+
+    command = (f'{helper} PARTS {on_amiga} FOLDER "{folder}" MS {int(seconds * 1000)} RUNS {runs}'
+               + (" RAW" if raw else ""))
+    number = _start_job(command, title="amigent-bench " + on_amiga)
+    _bench_folder().mkdir(parents=True, exist_ok=True)
+    (_bench_folder() / f"pending-{number}.json").write_text(json.dumps(pending), encoding="utf-8")
+    said = _wait_job(number, max(1.0, wait))
+    if said is None:
+        _watch_job(number, "amigent-bench " + on_amiga)  # a notice when it ends (#78)
+        return (f"amigent-bench runs as job {number}; amiga_benchmark(action='collect', job={number}) "
+                "reads and keeps its result when it is done")
+    return _bench_finish(said, number)
+
+
+def _bench_network(ctl, seconds: float, runs: int) -> tuple[dict, dict]:
+    """The line to the Amiga through amigentd's own commands: a test file in T: written
+    and read back, unpacked and packed, and the round trip of a small command."""
+    from . import benchmark
+    from .channel import PACK_PROTOCOL
+    policy = getattr(ctl, "policy", None)
+    saved = policy.mode if policy is not None else None
+
+    def packing(on: bool) -> bool:
+        if policy is None:
+            return not on
+        if not on:
+            policy.mode = "off"
+            return True
+        rates = getattr(policy, "rates", {}) or {}
+        if getattr(ctl, "protocol", 0) < PACK_PROTOCOL or not (rates.get("deflate_fast") and rates.get("inflate")):
+            return False
+        policy.mode = "fast"
+        return True
+
+    try:
+        return benchmark.measure_network(
+            up=lambda data: _with_ctl(lambda: ctl.write_file(benchmark.NET_FILE, data)),
+            down=lambda: _with_ctl(lambda: ctl.read_file(benchmark.NET_FILE)),
+            rtt=lambda: _with_ctl(lambda: ctl.stat("RAM:")),
+            packing=packing, seconds=seconds, runs=runs)
+    except ValueError as e:
+        raise AmigaError(f"network test: {e}") from None
+    finally:
+        if policy is not None:
+            policy.mode = saved
+        try:
+            _with_ctl(lambda: ctl.delete(benchmark.NET_FILE))
+        except AmigaError:
+            pass
+
+
+def _bench_finish(output: str, number: int, pending: dict | None = None) -> str:
+    """Parse, keep and explain a finished run."""
+    from . import benchmark
+    parsed = benchmark.parse(output)
+    if parsed["error"]:
+        raise AmigaError(f"amigent-bench: {parsed['error']}")
+    folder = _bench_folder()
+    marker = folder / f"pending-{number}.json"
+    if pending is None:
+        try:
+            pending = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pending = {}
+    net = pending.get("net") or {}
+    parsed["results"].update(net.get("results", {}))
+    parsed["skipped"].update(net.get("skipped", {}))
+    if not output:
+        parsed["done"] = 0  # the network alone: measured here, nothing ran on the Amiga
+    if not parsed["results"] and not parsed["skipped"]:
+        raise AmigaError("amigent-bench gave no results:\n" + output.strip()[-2000:])
+    try:
+        facts = _system_facts()
+    except AmigaError:
+        facts = {}
+    try:
+        emu = _with_ctl(_session().ctl.sysinfo).get("emu68")
+    except (AmigaError, AttributeError):
+        emu = None
+    before = benchmark.history(folder)
+    previous = before[-1] if before else None
+    date = pending.get("date") or benchmark.now()
+    installs = benchmark.installed_between(install.listing(_amiga()), previous["date"], date) if previous else []
+    config = benchmark.configuration(parsed, facts, None if emu is None else emu == "1")
+    if net and pending.get("address"):
+        config["address"] = pending["address"]
+    rec = benchmark.record(parsed, date=date, machine=_amiga(), name=machines.name_of(_session().host) or "",
+                           config=config, installs=installs, idle=pending.get("idle"),
+                           folder=pending.get("folder", ""), raw=bool(pending.get("raw")))
+    text = benchmark.report(rec, previous)
+    if parsed["broken"] or parsed["done"] is None:
+        return text + "\nThe run did not reach its end (Ctrl-C or a failure): not kept."
+    path = benchmark.save(folder, rec)
+    try:
+        marker.unlink()
+    except OSError:
+        pass
+    return text + f"\nkept in {path}"
+
+
+def _bench_compare(others: str) -> str:
+    from . import benchmark
+    root = _benchmarks()
+    mine = benchmark.history(_bench_folder())
+    if not mine:
+        raise AmigaError("no benchmark run kept for this machine yet; amiga_benchmark() first")
+    me = machines.name_of(_session().host) or _amiga()
+    columns = [(me, benchmark.values_of(mine[-1]))]
+    reference = benchmark.load_reference(root / "reference.json")
+    latest = {}
+    for sub in sorted(p for p in root.glob("*") if p.is_dir()):
+        kept = benchmark.history(sub)
+        if kept and sub != _bench_folder():
+            latest[sub.name] = kept[-1]
+    wanted = [w.strip() for w in others.split(",") if w.strip()] or [*latest, *reference]
+    missing = []
+    for want in wanted:
+        w = want.lower()
+        hit = next((r for key, r in latest.items()
+                    if w in (key.lower(), str(r.get("name", "")).lower(), str(r.get("machine", "")).lower())), None)
+        ref = next((k for k in reference if k.lower() == w), None)
+        if hit:
+            columns.append((hit.get("name") or hit.get("machine"), benchmark.values_of(hit)))
+        elif ref:
+            columns.append((ref, benchmark.reference_values(reference[ref])))
+        else:
+            missing.append(want)
+    text = benchmark.side_by_side(columns)
+    if len(columns) == 1 and not missing:
+        text = "no other machine has a kept run and the reference list is empty\n" + text
+    if missing:
+        text += "\nnot found: " + ", ".join(missing)
+    return text
+
+
 def _graphics_info() -> "graphics.Info":
     """Board, driver and 3D libraries; remembered for the screenshot note."""
     from . import graphics
@@ -1770,6 +2036,93 @@ def amiga_screen_modes(action: str = "list", modes: str = "", depth: int = 0, bo
     return (f"did {what}. The settings from before are in {graphics.UNDO} (undo: "
             "amiga_screen_modes(action='undo', confirm=True)). Picasso96 reads them when it starts: "
             "restart the Amiga (amiga_restart) for the change to count.")
+
+
+FLIGHT_PULL_EVERY = 60.0  # seconds between amiga_status's looks at the flight recorder
+_flight_pulled: dict[str, tuple[float, int, int]] = {}  # host: (when, amigentd start, last number)
+
+
+def _flight_pull(info: dict) -> None:
+    """Keep on this PC what the flight recorder holds, a little at a time, for an Amiga that
+    does not come back. Never fails amiga_status."""
+    if info.get("flight") != "1":
+        return
+    host = _session().host
+    when, start, seq = _flight_pulled.get(host, (0.0, 0, 0))
+    if time.monotonic() - when < FLIGHT_PULL_EVERY:
+        return
+    try:
+        data = flight.parse(_with_ctl(lambda: _session().ctl.flight(seq)))
+        head = data["head"]
+        now_start = head["clock"] - head["ms"] // 1000 if head else 0
+        if seq and abs(now_start - start) > 5:  # amigentd started again: all from its first
+            data = flight.parse(_with_ctl(lambda: _session().ctl.flight(0)))
+        flight.store(_amiga_name(), data["snaps"])
+        last = max([s["seq"] for s in data["snaps"]] or [0 if abs(now_start - start) > 5 else seq])
+        _flight_pulled[host] = (time.monotonic(), now_start, last)
+    except (AmigaError, AttributeError, OSError, KeyError, ValueError):
+        _flight_pulled[host] = (time.monotonic(), start, seq)
+
+
+@mcp.tool()
+def amiga_flight(minutes: int = 10) -> str:
+    """What happened on the Amiga in the last minutes, in plain words, from the
+    flight recorder in amigentd: the busiest tasks with their priorities, a task
+    that ran without waiting and the ones that got no time because of it, free
+    memory, a file system that hung, the front screen and window, the last
+    requests. For a freeze or a stutter after the fact, and as a monitor over
+    hours without network traffic. After a restart it also shows the copy saved
+    before (in T: by default, which only an amigentd restart survives; amigentd
+    FLIGHTFILE puts it on a disk). When the Amiga does not answer, it shows what
+    this PC read last. Needs amigentd 1.7.0.
+    """
+    minutes = max(1, min(int(minutes), 24 * 60))
+    name = _amiga_name()
+    try:
+        lines = _with_ctl(lambda: _session().ctl.flight(0))
+    except AttributeError:
+        raise AmigaError("the flight recorder needs amigentd 1.7.0; run amigent-setup --update") from None
+    except AmigaError as e:
+        kept = flight.stored(name)
+        if not kept or e.code is not None:
+            raise
+        return (f"The Amiga does not answer ({e}). What this PC read from its flight recorder last:\n"
+                + flight.describe({"head": {}, "snaps": kept, "before": []}, minutes))
+    data = flight.parse(lines)
+    try:
+        flight.store(name, data["snaps"])
+    except OSError:
+        pass
+    return flight.describe(data, minutes)
+
+
+@mcp.tool()
+def amiga_stuck() -> str:
+    """What hangs on the Amiga right now: a file system (disk, network
+    volume) that leaves requests waiting, since when, which programs wait for
+    it and for what (Read, Lock...); file calls amigentd gave up on (they answer
+    "timeout" and are left to a helper); a requester the Amiga put up, with its
+    text, to answer with amiga_click_text; and what can be done. Asks on a
+    connection of its own, so it works while other commands hang; amigentd keeps
+    a spare channel for it. Needs amigentd 1.7.0.
+    """
+    ctl = _session().ctl
+    if not hasattr(ctl, "_channel"):
+        raise AmigaError("amiga_stuck needs amigentd 1.7.0")
+    channel = ctl._channel()
+    channel.timeout = 20.0
+    try:
+        try:
+            lines = channel.stuck()
+        except AttributeError:
+            raise AmigaError("amiga_stuck needs amigentd 1.7.0; run amigent-setup --update") from None
+        try:
+            reqs = hangs.requesters(channel.screen_text())
+        except AmigaError:
+            reqs = None
+    finally:
+        channel.close()
+    return hangs.describe(hangs.parse(lines), reqs)
 
 
 @mcp.tool()
@@ -2631,6 +2984,310 @@ def _host_path(path: str) -> str:
     return path
 
 
+# ---- disk images on this PC (#67) and the test twin (#68) ----------------------------
+
+IMAGE_LINES = 2000
+
+
+def _open_image(image: str):
+    from . import hdimage
+    try:
+        return hdimage.Image(Path(image).expanduser())
+    except (hdimage.ImageError, OSError) as e:
+        raise AmigaError(f"{image}: {e}") from None
+
+
+def _image_volume(img, partition: str):
+    from . import hdimage
+    try:
+        return img.volume(partition)
+    except hdimage.ImageError as e:
+        raise AmigaError(str(e)) from None
+
+
+@mcp.tool()
+def amiga_image_list(image: str, partition: str = "", folder: str = "", pattern: str = "",
+                     recursive: bool = False) -> str:
+    """Look into a disk image on this PC, without an Amiga: partitions, folders and files.
+
+    image: a whole hard disk with its RDB (.hdf, as backups and WinUAE have them),
+    one partition alone, or a floppy (.adf, .adz). A manifest next to it
+    (image + '.json') is used when there is one. partition names one (DH0);
+    without it the partitions are listed, and the files too when there is only
+    one. folder lists one folder ('S', 'Devs/Monitors'); recursive=True all below
+    it; pattern ('#?.library', 'S/User-#?') searches the whole partition. A line:
+    size, protection (hsparwed), date, path, '; comment'. OFS, FFS and PFS3 are
+    read, also inside a PiStorm SD card image; SFS is named, not read yet.
+    Nothing is changed.
+    """
+    from . import hdimage
+    with _open_image(image) as img:
+        head = img.describe()
+        usable = [p for p in img.partitions if hdimage.readable(p.dostype)]
+        if not partition and len(usable) != 1:
+            return "\n".join(head + ["partition= one of these lists its files"])
+        vol = _image_volume(img, partition)
+        try:
+            if pattern:
+                found = [e for e in vol.walk(folder) if hdimage.matches(e, pattern)]
+            else:
+                found = vol.walk(folder, recursive=recursive)
+        except hdimage.ImageError as e:
+            raise AmigaError(str(e)) from None
+        lines = head + [f"{vol.part.name} ({vol.label}){': ' + folder if folder else ''}, "
+                        f"{len(found)} entr{'y' if len(found) == 1 else 'ies'}"]
+        lines += [e.line() for e in found[:IMAGE_LINES]]
+        if len(found) > IMAGE_LINES:
+            lines.append(f"... and {len(found) - IMAGE_LINES} more; narrow it with folder or pattern")
+        return "\n".join(lines)
+
+
+@mcp.tool()
+def amiga_image_get(image: str, path: str, partition: str = "", local_folder: str = "") -> str:
+    """Take files out of a disk image on this PC: one file, or a folder with all in it.
+
+    path is inside the partition ('S/User-Startup', 'Work:Prefs'). The files go to
+    local_folder (by default Amigent's images folder), each with its Amiga date as
+    its time; protection and comment are in the reply. An existing different file
+    there is not overwritten. To put one back on the Amiga, amiga_replace_file
+    with the local path keeps the present file as a backup.
+    """
+    import zlib
+    from . import hdimage, paths
+    with _open_image(image) as img:
+        vol = _image_volume(img, partition)
+        try:
+            top = vol.lookup(path)
+            entries = [top] if top.kind == "file" else [e for e in vol.walk(top.path) if e.kind == "file"]
+        except hdimage.ImageError as e:
+            raise AmigaError(str(e)) from None
+        base = top.path.rsplit("/", 1)[0] + "/" if "/" in top.path and top.kind == "file" else ""
+        dest = Path(local_folder).expanduser() if local_folder else (
+            paths.FOLDER / "images" / secret.safe(Path(image).stem) / secret.safe(vol.part.name))
+        out, refused = [], []
+        for e in entries:
+            rel = e.path[len(base):] if top.kind == "file" else f"{top.path.rsplit('/', 1)[-1]}/{e.path}"
+            target = dest.joinpath(*rel.split("/"))
+            data = vol.read(e)
+            if target.exists() and target.read_bytes() != data:
+                refused.append(str(target))
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            import datetime
+            stamp = datetime.datetime.strptime(e.date, "%Y-%m-%d %H:%M:%S").timestamp()
+            os.utime(target, (stamp, stamp))
+            out.append(f"{target}  {len(data)} bytes, CRC-32 {zlib.crc32(data):08x}, "
+                       f"{hdimage.flags(e.protection)}, {e.date}" + (f", comment {e.comment!r}" if e.comment else ""))
+        lines = out[:IMAGE_LINES] + ([f"... and {len(out) - IMAGE_LINES} more"] if len(out) > IMAGE_LINES else [])
+        if refused:
+            lines.append("not overwritten (a different file is there): " + ", ".join(refused[:20]))
+        return "\n".join(lines or ["no files there"])
+
+
+def _image_snapshot(image: str, partition: str, folder: str, crc: bool):
+    """(partition name, volume label, snapshot) of a partition, or a folder in it."""
+    from . import hdimage
+    with _open_image(image) as img:
+        vol = _image_volume(img, partition)
+        try:
+            return vol.part.name, vol.label, hdimage.snapshot(vol, folder, crc)
+        except hdimage.ImageError as e:
+            raise AmigaError(str(e)) from None
+
+
+@mcp.tool()
+def amiga_image_compare(image: str, amiga_path: str = "", partition: str = "", folder: str = "",
+                        crc: bool = True) -> str:
+    """What differs between a disk image on this PC and the Amiga now.
+
+    The image's partition (or folder in it) is compared with amiga_path on the
+    Amiga, by default the volume of the same name ('Work:'). New means on the
+    Amiga only, removed means in the image only; changed says what (size,
+    content by CRC-32, protection). crc=False compares by size and date, which is
+    quicker on a slow line. Ends with how to bring a file back.
+    """
+    from . import hdimage
+    part, label, before = _image_snapshot(image, partition, folder, crc)
+    where = amiga_path or f"{label}:" + folder
+    try:
+        entries = _with_ctl(lambda: _session().ctl.tree(where, crc=crc))
+    except AmigaError as e:
+        if e.code is not None and e.dos_code is None:
+            raise AmigaError("comparing needs amigentd 1.3.0 or newer (TREE)") from e
+        raise
+    cut = any(e["type"] == "MORE" for e in entries)
+    unread = [e["name"] for e in entries if e["type"] == "ERR"]
+    now = {e["name"]: e for e in entries if e["type"] in ("FILE", "DIR")}
+    if not crc:
+        for e in before.values():
+            e.pop("crc", None)
+    changes = hdimage.compare(before, now)
+    lines = hdimage.report(changes, f"{Path(image).name} {part}", where)
+    if cut:
+        lines.append("Note: the Amiga stopped after 50000 entries; compare a smaller folder for the rest.")
+    if unread:
+        lines.append("Note: not readable on the Amiga: " + ", ".join(unread[:20]))
+    back = [p for p, _ in changes["changed"]] + changes["removed"]
+    if back:
+        one = back[0]
+        target = _join(where, one)
+        lines.append(f"To bring one back: amiga_image_get(image, '{folder + '/' if folder else ''}{one}'"
+                     f"{', partition=' + repr(part) if partition else ''}) gives a local file; "
+                     f"then amiga_replace_file(that file, '{target}', backup='<a folder>') for a changed "
+                     "file, which keeps the present one, or amiga_put for a removed one.")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def amiga_image_diff(image: str, other: str, partition: str = "", folder: str = "") -> str:
+    """What changed between two disk images on this PC, e.g. two backups.
+
+    image is the older one, other the newer one; partition and folder as in
+    amiga_image_list (the same partition name in both). Answers 'which file
+    changed since it last worked?' without an Amiga.
+    """
+    from . import hdimage
+    part, _, before = _image_snapshot(image, partition, folder, True)
+    _, _, after = _image_snapshot(other, partition or part, folder, True)
+    changes = hdimage.compare(before, after)
+    return "\n".join(hdimage.report(changes, Path(image).name, Path(other).name))
+
+
+def _read_kickstart() -> bytes:
+    from . import twin
+    ctl = _session().ctl
+    spans = [(twin.ROM_BASE + i, 65536) for i in range(0, twin.ROM_SIZE, 65536)]
+    many = getattr(getattr(ctl, "backend", None), "peek_many", None)
+    if many:
+        parts = _with_ctl(lambda: many(spans))
+    else:
+        parts = [_with_ctl(lambda a=a, n=n: ctl.peek(a, n)) for a, n in spans]
+    for p in parts:
+        if isinstance(p, Exception):
+            raise p
+    return b"".join(parts)
+
+
+def _twin_look(port: int = 0) -> tuple[str, list[str]] | None:
+    """The copy's amigentd on this PC (WinUAE's bsdsocket): ('ok', LOADED lines) or
+    ('said', its refusal) once it answers; None while nobody listens."""
+    from .channel import AmigaChannel
+    chan = AmigaChannel(_session().host, port or SCREEN_PORT, timeout=5, address="127.0.0.1")
+    try:
+        chan.connect()
+    except AmigaError as e:
+        if "cannot reach amigentd" in str(e):
+            return None
+        return "said", [str(e)]
+    try:
+        return "ok", chan.loaded()
+    except AmigaError as e:
+        return "said", [f"LOADED: {e}"]
+    finally:
+        chan.close()
+
+
+@mcp.tool()
+def amiga_twin(action: str = "status", image: str = "", kickstart: str = "", wait: float = 180) -> str:
+    """A test twin: a copy of this Amiga in WinUAE, to try a driver, patch or installer first.
+
+    action: read_kickstart (reads the Kickstart ROM from this Amiga into
+    Amigent's folder on this PC, once; only on the user's request), create
+    (image: the Amiga's disk image backup, an .hdf; kickstart: a ROM file the
+    user names, else the one read before; writes a WinUAE configuration from
+    this Amiga's CPU, FPU, memory and screen, on a working copy of the image),
+    start, boot (waits up to wait seconds for the copy's own amigentd: the time
+    to boot, and what got loaded; the first look is the baseline), stop, status,
+    diff (files, startup scripts and assigns: the copy against the backup; what
+    got loaded against the baseline while the twin runs), reset (the copy back
+    to the backup) or discard (the twin is removed; the backup stays). The copy's
+    amigentd is reached on this PC through WinUAE's bsdsocket emulation, with
+    the real Amiga's key and certificate, which the copy has. The reply says what a twin cannot be.
+    Doing the same on the real Amiga afterwards needs the user's agreement and
+    amiga_install_begin.
+    """
+    from . import twin
+    name = _amiga_name()
+    try:
+        if action == "read_kickstart":
+            path = twin.save_kickstart(name, _read_kickstart())
+            return (f"Kickstart {twin.rom_version(path.read_bytes())} saved as {path} "
+                    "(for this PC only; never pass it on)")
+        if action == "create":
+            if not image:
+                raise AmigaError("create needs image= the Amiga's disk image (.hdf) on this PC")
+            try:
+                info = _with_ctl(_session().ctl.sysinfo)
+            except AmigaError:
+                info = {}
+            screens = _screens_or_none() or []
+            data = twin.create(name, machines.name_of(_session().host) or name, info,
+                               display.front(screens), image, kickstart, _host_path)
+            hw = data["hardware"]
+            said = [f"twin ready: {data['config']}",
+                    f"working copy: {data['work']} (the backup {data['original']} stays as it is)",
+                    f"{hw['cpu']}" + (f" with {hw['fpu']} FPU" if hw["fpu"] else "")
+                    + f", {hw['chip'] // 1024} KB chip, {hw['fast_mb'] or hw['z3_mb']} MB fast"
+                    + (", graphics card (uaegfx)" if hw["rtg"] else "")]
+            if not info:
+                said.append("Note: the Amiga did not answer; CPU and memory are guesses (68020, 2 MB chip)")
+            return "\n".join(said + ["It cannot be:"] + [f"- {x}" for x in data["limits"]]
+                             + ["amiga_twin(action='start') starts it."])
+        if action == "start":
+            pid = twin.start(name, _winuae(), _host_path)
+            data = twin.state(name)
+            return "\n".join([f"WinUAE started (pid {pid}) with {data['config']}", "It cannot be:"]
+                             + [f"- {x}" for x in data.get("limits", [])])
+        if action == "stop":
+            pid = twin.stop(name)
+            return f"the twin (pid {pid}) ended" if pid else "the twin was not running"
+        if action == "status":
+            data = twin.state(name)
+            if not data:
+                return "no twin of this Amiga; amiga_twin(action='create', image=...) makes one"
+            pid = twin.running(name)
+            return json.dumps({**data, "running": bool(pid), "pid": pid}, indent=1)
+        if action == "boot":
+            seconds, look = twin.wait_boot(name, _twin_look, wait)
+            if seconds is None:
+                return (f"no answer from the copy's amigentd within {wait:g} s. It needs to start from "
+                        "the copy's startup scripts, and its network is WinUAE's bsdsocket emulation; "
+                        "a TCP/IP stack started in the copy may take the sockets over")
+            kind, lines = look
+            if kind != "ok":
+                return f"the copy's amigentd answered after {seconds} s but: {lines[0]}"
+            changed = twin.note_loaded(name, twin.loaded_names(lines))
+            return (f"the copy's amigentd answered {seconds} s after WinUAE started\n"
+                    + (f"loaded, against the first boot:\n{changed}" if changed else
+                       "what is loaded now is the baseline for diff"))
+        if action == "diff":
+            lines = twin.diff(name)
+            base = twin.state(name).get("loaded_baseline")
+            look = _twin_look() if twin.running(name) else None
+            if look and look[0] == "ok" and base is not None:
+                changed = twin.loaded_diff(base, twin.loaded_names(look[1]))
+                lines.append("loaded, against the first boot: " + ("no change" if not changed else ""))
+                lines += ["  " + x for x in changed]
+            else:
+                lines.append("what got loaded: not compared; it needs the twin running and its amigentd "
+                             "answering (amiga_twin(action='boot'))")
+            return "\n".join(lines)
+        if action == "reset":
+            data = twin.reset(name)
+            return f"{data['work']} is a fresh copy of {data['original']} again"
+        if action == "discard":
+            return "the twin is removed; the backup is untouched" if twin.discard(name) else "there was no twin"
+    except (twin.TwinError, OSError) as e:
+        raise AmigaError(str(e)) from None
+    except Exception as e:  # noqa: BLE001
+        from . import hdimage
+        if isinstance(e, hdimage.ImageError):
+            raise AmigaError(str(e)) from None
+        raise
+    raise AmigaError("action: read_kickstart, create, start, boot, stop, status, diff, reset or discard")
+
+
 @mcp.tool()
 def amiga_list(path: str, recursive: bool = False, protection: bool = False) -> str:
     """List a directory, e.g. 'Work:Games'. Amiga paths use VOLUME:dir/file.
@@ -2729,7 +3386,8 @@ exit 0
 
 
 @mcp.tool()
-def amiga_put(local_path: str, amiga_path: str) -> str:
+def amiga_put(local_path: str = "", amiga_path: str = "", preview: bool = False, plan: str = "",
+              leave_out: list[str] | None = None, speed: str = "") -> str:
     """Copy a local file or directory tree to the Amiga.
 
     amiga_path is the full target name, e.g. 'Work:Games/Foo'. Files the Amiga
@@ -2737,8 +3395,32 @@ def amiga_put(local_path: str, amiga_path: str) -> str:
     again only sends what changed. While an installation is open
     (amiga_install_begin), recorded files it is about to overwrite are copied
     aside first, so undo can bring them back.
+
+    preview=True changes nothing and returns a plan: new, changed, unchanged
+    and newer-on-the-Amiga files, names the Amiga cannot take, what gets
+    overwritten, room and time. Show it to the user before big copies.
+    plan=<token> then carries out exactly that plan; leave_out=['name', ...]
+    takes files or folders out. If anything changed meanwhile, nothing is
+    copied and the new plan comes back.
+
+    speed: 'full', 'polite', KB/s such as '50', or a share of the line such
+    as '25%'. Unless told otherwise, big copies on slow lines are polite: they
+    give way while the screen is in use and take the whole line otherwise.
     """
+    if plan:
+        return _put_plan(plan, leave_out, speed)
+    if leave_out:
+        raise AmigaError("leave_out goes with plan=; preview the copy first")
     src = Path(local_path).expanduser()
+    if not src.exists():
+        raise AmigaError(f"{src} does not exist")
+    if not amiga_path:
+        raise AmigaError("amiga_path is missing")
+    if preview:
+        found = copyplan.scan(src)
+        made = _with_ctl(lambda: copyplan.plan(_plan_channel(), found, amiga_path, src.is_file(),
+                                               source=str(src), guard=_guard_preview()))
+        return copyplan.describe(copyplan.remember(made), _limit(speed))
     guarded = ""
     if _installs_open():
         if src.is_dir():
@@ -2746,8 +3428,104 @@ def amiga_put(local_path: str, amiga_path: str) -> str:
         else:
             targets = [amiga_path]
         guarded = _install_guard(targets)
-    said = _copy_told(f"{src.name} to {amiga_path}", lambda: _with_ctl(lambda: files.put(_session().ctl, src, amiga_path)))
+    pacer = _pacer(speed, src, amiga_path, "put")
+    try:
+        said = _copy_told(f"{src.name} to {amiga_path}",
+                          lambda: _with_ctl(lambda: _files_put(src, amiga_path, pacer)))
+    finally:
+        if pacer:
+            pacer.finish()
+    said += f" ({pace.summary(pacer)})" if pace.summary(pacer) else ""
     return f"{said}; {guarded}" if guarded else said
+
+
+def _files_put(src: Path, target: str, pacer) -> str:
+    if pacer is None:  # the plain call, as before speed limits
+        return files.put(_session().ctl, src, target)
+    return files.put(_session().ctl, src, target, pacer=pacer)
+
+
+def _plan_channel():
+    ch = files.channel_of(_session().ctl)
+    if ch is None:
+        raise copyplan.PlanError("a preview needs amigentd's command channel; this Amiga runs only "
+                                 "amigactld: run amigent-setup --update")
+    return ch
+
+
+def _guard_preview():
+    """Which overwritten paths an open installation would copy aside; nothing is copied."""
+    if not _installs_open():
+        return None
+    records = _open_installs()
+    return lambda fulls: [f for r in records for f in install.to_guard(r, fulls)]
+
+
+def _limit(speed: str) -> pace.Limit:
+    try:
+        if speed.strip():
+            return pace.parse(speed)
+    except ValueError as e:
+        raise AmigaError(str(e)) from e
+    return pace.default(_session().host, pack.policy_for(_session().host).line())
+
+
+def _pacer(speed: str, src: Path | None, target: str, direction: str, total: int | None = None,
+           count: int = 0) -> pace.Pacer | None:
+    """The speed limit for one copy; None for small copies nobody asked to limit."""
+    limit = _limit(speed)
+    if total is None and src is not None:
+        found = [src] if src.is_file() else [p for p in src.rglob("*") if p.is_file()]
+        total, count = sum(p.stat().st_size for p in found), len(found)
+    if not speed.strip() and total is not None and 0 <= total < pace.SMALL_COPY:
+        return None
+    policy = pack.policy_for(_session().host)
+    name = src.name if src is not None else ""
+    label = f"{name} -> {target}" if direction == "put" else f"{target} -> {name}"
+    return pace.Pacer(_session().host, limit, policy.line, label=label, direction=direction,
+                      total=max(total or 0, 0), files=count)
+
+
+def _put_plan(token: str, leave_out: list[str] | None, speed: str) -> str:
+    made = copyplan.recall(token)
+    leave = copyplan.leave_out_set(made, leave_out)
+    if stop := copyplan.blockers(made, leave):
+        raise copyplan.PlanError("the plan cannot go as it is; leave these out or fix them, nothing "
+                                 "was copied: " + "; ".join(stop[:8]))
+    src = Path(made.source)
+    fresh = copyplan.scan(src) if src.exists() else []
+    moved = _with_ctl(lambda: copyplan.changes(_plan_channel(), made, fresh))
+    if moved:
+        return _replan(made, "; ".join(moved[:8]), speed)
+    chosen = made.chosen(leave)
+    guarded = _install_guard([i.full for i in chosen if i.overwrites]) if _installs_open() else ""
+    pacer = _pacer(speed, None, made.target, "put", sum(i.size for i in chosen), len(chosen))
+    if pacer:
+        pacer.label = f"{src.name} -> {made.target}"
+    try:
+        said = _with_ctl(lambda: copyplan.carry_out(_plan_channel(), made, leave, fresh, pacer))
+    except copyplan.PlanChanged as e:
+        return _replan(made, str(e), speed)
+    finally:
+        if pacer:
+            pacer.finish()
+    said += f" ({pace.summary(pacer)})" if pace.summary(pacer) else ""
+    return f"{said}; {guarded}" if guarded else said
+
+
+def _replan(made: copyplan.Plan, why: str, speed: str) -> str:
+    """Something moved since the preview: say what, and show the plan as it is now."""
+    copyplan.forget(made.token)
+    src = Path(made.source)
+    if not src.exists():
+        return f"nothing was copied: {src} is gone"
+    found = copyplan.scan(src)
+    single = len(made.items) == 1 and made.items[0].full == made.target
+    new = _with_ctl(lambda: copyplan.plan(_plan_channel(), found, made.target, single,
+                                          source=str(src), guard=_guard_preview()))
+    why = why if why.startswith("nothing was copied") else f"nothing was copied: since the preview, {why}"
+    return f"{why}. Look at the new plan and ask again:\n\n" + copyplan.describe(
+        copyplan.remember(new), _limit(speed))
 
 
 LONG_COPY = 30  # seconds after which the end of a copy is worth a notice
@@ -2768,13 +3546,21 @@ def _copy_told(what: str, copy):
 
 
 @mcp.tool()
-def amiga_get(amiga_path: str, local_path: str) -> str:
+def amiga_get(amiga_path: str, local_path: str, speed: str = "") -> str:
     """Copy a file or a whole directory tree from the Amiga to the local machine.
 
-    Local files with the same size and CRC are not fetched again.
+    Local files with the same size and CRC are not fetched again. speed as
+    for amiga_put; by default polite on slow lines.
     """
-    return _copy_told(f"{amiga_path} to this PC",
-                      lambda: _with_ctl(lambda: files.get(_session().ctl, amiga_path, Path(local_path).expanduser())))
+    target = Path(local_path).expanduser()
+    pacer = _pacer(speed, target, amiga_path, "get", total=-1)
+    try:
+        said = _copy_told(f"{amiga_path} to this PC",
+                          lambda: _with_ctl(lambda: files.get(_session().ctl, amiga_path, target, pacer=pacer)))
+    finally:
+        if pacer:
+            pacer.finish()
+    return said + (f" ({pace.summary(pacer)})" if pace.summary(pacer) else "")
 
 
 @mcp.tool()
@@ -5367,7 +6153,12 @@ def amiga_aminet_install(path: str, target: str) -> str:
             if _installs_open():
                 guarded = _install_guard([_join(target, "/".join(p))
                                           for p in map(_member_parts, members) if p])
-            _with_ctl(lambda: files.put(_session().ctl, Path(tmp), target))
+            pacer = _pacer("", Path(tmp), target, "put")
+            try:
+                _with_ctl(lambda: _files_put(Path(tmp), target, pacer))
+            finally:
+                if pacer:
+                    pacer.finish()
         how = f"unpacked on the PC ({len(members)} files) and sent"
     top = _with_ctl(lambda: _session().ctl.list_dir(target))
     return (f"{name} ({len(data) // 1024} KB) {how} into {target}. {target} now holds: "
@@ -5646,6 +6437,172 @@ def _close_for_update() -> None:
                     session.screen.close()
         except Exception:  # noqa: BLE001 - nothing to close is fine
             pass
+
+
+# ---- disks (#64, #65, #66): only reads, only with ALLOWDISKS, never read-only ----
+
+_disk_jobs: dict[str, dict] = {}  # per Amiga: the copy running in the background, or the last one
+
+
+class _DiskLink:
+    """RAWREAD and BLOCKSUM through the shared lock, for a copy in its own thread."""
+
+    def raw_read(self, *args):
+        return _with_ctl(lambda: _session().ctl.raw_read(*args))
+
+    def block_sums(self, *args):
+        return _with_ctl(lambda: _session().ctl.block_sums(*args))
+
+
+def _disk_map(all_units: bool = False) -> list:
+    lines = _with_ctl(lambda: _session().ctl.devices(all_units))
+    return disks.build(lines, _DiskLink().raw_read)
+
+
+def _disk_machine() -> dict:
+    host = _session().host
+    return {"id": machines.identity(host) or host, "name": machines.name_of(host)}
+
+
+@mcp.tool()
+def amiga_disks(all_units: bool = False) -> str:
+    """Every disk the Amiga knows, as a map: device, unit, size, and the
+    partitions as mounted and as the disk's own table stores them (RDB, or an
+    MBR on a FAT card), so unmounted and damaged ones show up too. Per
+    partition the file system, block size, boot priority, buffers, Mask and
+    MaxTransfer; then what is odd, in words: overlaps, gaps, partitions past
+    4 GB the driver cannot reach, mounted geometry that differs from the table.
+    Only reads. all_units also tries units 0-7 of each device, for disks
+    nothing is mounted from (slower). Needs amigentd 1.7.0 started with
+    ALLOWDISKS (tool type or argument); not offered with AMIGENT_READ_ONLY.
+    """
+    return disks.text(_disk_map(all_units))
+
+
+def _disk_path(path: str) -> Path | None:
+    if not path:
+        return None
+    p = Path(path).expanduser()
+    return p if p.is_absolute() else diskimage.root() / "images" / p
+
+
+def _disk_report(job: dict, wait: float) -> str:
+    thread = job["thread"]
+    thread.join(timeout=max(0.0, min(float(wait), 3600.0)))
+    imager = job["imager"]
+    if thread.is_alive():
+        return (f"{job['target']}: {imager.progress()}. It runs on in the background; "
+                "amiga_disk_image() again shows how far it is.")
+    if job.get("error") is not None:
+        e = job["error"]
+        again = "" if isinstance(e, diskimage.Stopped) else " Run it again with the same target and path to go on."
+        return f"{job['target']}: stopped at {imager.progress()}: {e}.{again}"
+    return diskimage.summary(job["result"], imager.image)
+
+
+@mcp.tool()
+def amiga_disk_image(target: str = "", path: str = "", store: bool = True, skip_free: bool = True,
+                     wait: int = 60, stop: bool = False) -> str:
+    """Copy a whole disk (with its RDB) or one partition of the running Amiga
+    into an image file on this PC. target: a partition (DH0) or a unit
+    ('scsi.device:0') from amiga_disks. path: the image file (.hdf, WinUAE opens
+    it as it is); a JSON manifest goes next to it (path + '.json'). Without path
+    the copy only goes into the backup store (amiga_disk_history writes it out).
+    store: keep it as a backup too; the next backup of the same disk then only
+    fetches groups that changed. skip_free: free blocks of OFS/FFS are left out
+    and are zeros in the image. Packed on the line, every piece checked against
+    the Amiga's own checksums, at low priority and paced. Groups that changed
+    during the copy are read again, and the result says whether the image is
+    consistent. It runs in the background: without target it shows progress,
+    wait is how many seconds to wait for it, stop=True stops it. After a broken
+    link, a restart or a full PC disk, run it again with the same target and
+    path: it goes on where it stopped. Never writes to a disk. Needs amigentd
+    1.7.0 started with ALLOWDISKS; not offered with AMIGENT_READ_ONLY.
+    """
+    key = _session().host
+    job = _disk_jobs.get(key)
+    if stop:
+        if not job or not job["thread"].is_alive():
+            return "no copy is running"
+        job["imager"].stop.set()
+        return _disk_report(job, 30)
+    if not target:
+        if not job:
+            return "no copy has run since this server started; give a target"
+        return _disk_report(job, wait)
+    if job and job["thread"].is_alive():
+        raise AmigaError(f"a copy of {job['target']} is still running; wait for it or stop it first")
+    spec = diskimage.resolve(_disk_map(), target)
+    imager = diskimage.Imager(_DiskLink(), spec, _disk_machine(), image=_disk_path(path),
+                              store=diskimage.Store() if store else None, skip_free=skip_free)
+    session = _session()
+    job = {"target": spec["name"], "imager": imager, "result": None, "error": None}
+
+    def work():
+        with bound(session):
+            try:
+                job["result"] = imager.run()
+            except Exception as e:  # noqa: BLE001 - kept for the report
+                job["error"] = e
+            _tell("copy", f"disk copy of {spec['name']} " + (f"failed: {job['error']}" if job["error"] else "done"))
+
+    job["thread"] = threading.Thread(target=work, name=f"amigent disk copy {spec['name']}", daemon=True)
+    _disk_jobs[key] = job
+    job["thread"].start()
+    return _disk_report(job, wait)
+
+
+@mcp.tool()
+def amiga_disk_history(compare: str = "", files: bool = True, verify: str = "", check_amiga: bool = False,
+                       rebuild: str = "", path: str = "", keep: int = 0, days: int = 0) -> str:
+    """The disk backups of this Amiga in the store on this PC (made by
+    amiga_disk_image). Without arguments: the list. compare: two backup IDs
+    ('A B'): which groups and partitions changed between them, and with files
+    (on by default) which files are new, changed or gone, by size, date and
+    protection, where the file system can be read on the PC. verify: a
+    backup ID; reads every group back from the store and checks the backup's
+    SHA-256; check_amiga=True also tells how much differs on the Amiga now.
+    rebuild: a backup ID, written to path as a full image (.hdf) with its
+    manifest. keep (count) and days (age) prune older backups of each disk or
+    partition; the newest always stays, and groups no backup needs any more
+    are removed. Not offered with AMIGENT_READ_ONLY.
+    """
+    store = diskimage.Store()
+    mid = _disk_machine()["id"]
+    if compare:
+        ids = compare.replace(",", " ").split()
+        if len(ids) != 2:
+            raise AmigaError("compare wants two backup IDs")
+        a, b = store.backup(mid, ids[0]), store.backup(mid, ids[1])
+        text = diskimage.compare_text(a, b)
+        if files:
+            found = diskimage.file_changes(store, a, b)
+            text += ("\n" + "\n".join(found)) if found else ""
+        return text
+    if verify:
+        m = store.backup(mid, verify)
+        sums = None
+        if check_amiga:
+            link, g, n = _DiskLink(), m["group_size"], len(m["groups"])
+            sums = []
+            for first in range(0, n, 512):
+                last = min(n, first + 512)
+                a, b = m["offset"] + first * g, min(m["offset"] + last * g, m["offset"] + m["length"])
+                sums += link.block_sums(m["device"], m["unit"], a, b - a, g)
+        return diskimage.verify(store, m, sums)
+    if rebuild:
+        target = _disk_path(path)
+        if target is None:
+            raise AmigaError("rebuild wants a path for the image")
+        m = store.backup(mid, rebuild)
+        sha = diskimage.rebuild(store, m, target)
+        return f"{m['id']} written to {target} (SHA-256 {sha}), manifest {target}.json"
+    if keep or days:
+        gone = store.prune(mid, keep=max(0, keep), days=max(0, days))
+        n, size = store.gc()
+        return (f"removed {len(gone)} backups" + (f" ({', '.join(gone)})" if gone else "")
+                + f" and {n} groups no backup needed ({size // 1024} KB on this PC)")
+    return diskimage.history_text(store.backups(mid))
 
 
 def read_only_problems() -> list[str]:

@@ -5,6 +5,25 @@ Versions follow [semver](https://semver.org). The number lives in
 
 ## 1.7.0 (unreleased)
 
+- Flight recorder: amigentd keeps a ring of snapshots (load per task with priorities,
+  tasks that got no time, free memory, front screen and window, the last request, open
+  devices, hung file systems), sampled cheaply and finer after something odd. A copy goes
+  to `T:amigent-flight` every few minutes (`FLIGHTFILE`, `FLIGHTSAVE`, `FLIGHT` change
+  it); amigentd reads it back when it starts. `amiga_flight` tells the last minutes in
+  plain words; `amiga_status` keeps a copy on the PC now and then, shown when the Amiga
+  restarted or does not answer. (#69)
+- File commands (READ, WRITE, DIR, STAT, TREE, CHECKSUM, DELETE, RENAME, MAKEDIR,
+  VOLUMES) get a time limit for each DOS call, 20 seconds (`FILEWAIT`). A file system that
+  does not answer leaves the work to a helper, and the command answers `timeout`; later
+  calls on that volume fail at once until it answers. A fifth channel is kept for
+  commands that only look, so the Amiga can always be asked what is wrong. `amiga_stuck`
+  names the file system, since when, who waits and for what, a requester on the screen,
+  and what can be done; `amiga_status` says in one line when something hangs. (#70)
+- `amiga_loaded('programs')` lists programs started from Workbench too, with their hunks,
+  found through the start message Workbench gives them; each program says how it was
+  started, from which volume, and since when amigentd sees it.
+  `amiga_memory(task=…, hunk=…)` and `amiga_where` work for them, and two programs of
+  one name stay apart. (#82)
 - *Your Amigas* is a live dashboard: each card has a small picture of the screen (only
   what changed, at a pace the line carries), uptime, CPU load, free memory, the fullest
   disk, the Pi's temperature on Emu68, and the AI agent's last action there. An Amiga that
@@ -35,11 +54,93 @@ Versions follow [semver](https://semver.org). The number lives in
   back if that fails. (#62)
 - `amiga_arexx_sample` sends an ARexx command every few seconds on the Amiga itself and
   brings all results back at once, with the CPU load if wanted. (#63)
+- `amiga_find(address)` keeps an address only when this Amiga answers there and proves it
+  with its certificate or key; anything else leaves the saved address alone. (#81)
 - `amigent-setup --update` tries the new amigentd before it stops the old one: the upload
   is compared, the program tests itself and answers once on a port of its own, with the
   Amiga's start arguments, key and TLS. After the restart the PC confirms the new one by
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
+- The keys move into the system's own store: DPAPI on Windows, the login keychain on
+  macOS, the Secret Service on Linux when `secret-tool` is there; WSL and other systems
+  keep the file. Existing keys move once, each read back first. `amigent-setup --keys`
+  shows where they are and moves them back into files; `--export-keys` and
+  `--import-keys` carry them to a second PC, encrypted with a pass phrase. (#76)
+- `amiga_report` and *Problem report…* in the remote desktop make one file for a bug
+  report: versions, the connection, the last calls with their errors and times, the
+  Amiga's system data and, if wanted, a screenshot. A preview comes first; names,
+  addresses and PC folders become placeholders unless chosen, and keys, tokens and
+  passwords are never in it. Nothing is sent anywhere. Failed calls now keep their
+  error text in the journal. (#77)
+
+- Disk images on the PC: `amiga_image_list` and `amiga_image_get` read hard disk
+  images with an RDB, single partitions and floppies, OFS and FFS (also international
+  and with directory caches), read only: list, search, take files out with date,
+  protection and comment. A manifest next to the image is used when there is one.
+  `amiga_image_compare` shows what differs on the Amiga now, `amiga_image_diff` between
+  two images. PFS3 is read too, and Amiga disks inside the MBR of a PiStorm SD card
+  image. SFS and long file names are named, not read yet. (#67)
+- The remote desktop browses a backup image: More, Files in a backup. It lists and
+  searches a partition, saves a file to the PC, and brings one back to the Amiga the
+  way `amiga_replace_file` does, with the present file kept in a backup folder. (#67)
+- `amiga_twin` makes a WinUAE configuration from what Amigent knows about an Amiga and
+  runs it on a working copy of its disk image, with stop, diff (files, startup scripts,
+  assigns, what got loaded), reset and discard. `boot` measures the time until the
+  copy's own amigentd answers. The Kickstart is a file the user names or one read from
+  their own Amiga in a separate step. What a twin cannot be is said with it. (#68)
+- `scripts/make_release.py` packs the release archive on the PC, in Python: `-lh5-`, level 1
+  headers as the Amiga's LhA writes them, protection bits, file comments and one date for
+  every file, so the same files give the same bytes. It unpacks the archive again and compares
+  every file, and writes a manifest with sizes and checksums and the release notes from this
+  changelog. `--on-amiga HOST` lets the Amiga's LhA test and unpack it as a last check. (#74)
+- `scripts/aminet_check.py` checks a release for Aminet before the upload: readme fields,
+  line lengths and Latin-1, the archive's contents, dates and versions, leftovers of earlier
+  releases, and whether the version is newer than the one on Aminet. An error stops the upload;
+  `--upload` asks on the terminal first. (#79)
+
+- `amiga_benchmark` measures the Amiga with the new helper amigent-bench: CPU and FPU
+  loops, Chip and Fast RAM read, write and copy, a file on disk (raw reads only where
+  amigentd allows them), blits, screen copies, graphics card transfers, and the network to the PC both ways,
+  packed and unpacked, with the round trip of a command. Raw reads past 4 GB use
+  NSCMD_TD_READ64 or TD_READ64 where the device has them. Each part
+  calibrates itself and repeats, with its spread. It refuses on a busy Amiga and warns
+  when caches are off or the screen mode takes Chip RAM time. Runs are kept per machine
+  with the date, configuration and installations since; a drop after a change is named,
+  machines and a reference list are put side by side, and the limit is said in words. (#71)
+- `amiga_disks` maps every disk: partitions as mounted and as the RDB or an MBR stores
+  them, so unmounted and damaged ones show up; file system, block size, boot priority,
+  buffers, Mask and MaxTransfer; overlaps, gaps, partitions past 4 GB and mismatched
+  geometry in words. amigentd 1.7.0 reads disks only when started with `ALLOWDISKS`, and
+  never with `AMIGENT_READ_ONLY`. (#64)
+- `amiga_disk_image` copies a whole disk or a partition of the running Amiga into an image
+  file WinUAE opens, with a JSON manifest: packed, every piece checked against the Amiga's
+  checksums, free OFS/FFS blocks left out, changed groups read again with a verdict on
+  consistency, resumable after a broken link or restart, at low priority. (#65)
+- Disk backups only fetch what changed: amigentd checksums 64 KB groups on the Amiga, and a
+  store on the PC keeps each group once. `amiga_disk_history` lists backups, compares two,
+  checks one, writes one out as an image, and prunes by count or age. (#66)
+- `amiga_put(preview=True)` shows what a copy would do and changes nothing: new, changed,
+  unchanged and newer-on-the-Amiga files, the time the line takes, names the Amiga cannot
+  take, what gets overwritten and whether an open installation copies it aside, room
+  needed and free, protected files and files a program holds. `amiga_put(plan=token)`
+  carries out exactly that plan, `leave_out` takes files out, and a change in between
+  stops it with the new plan. The remote desktop's send dialog shows the plan first and
+  lets single files be left out. Long names are checked against the target's real file
+  system when amigentd 1.7.0 runs with ALLOWDISKS; otherwise names over 30 characters
+  get a warning. (#75)
+- Speed limits for copies in both directions: KB/s or a share of the measured line, per
+  call (`speed`), per Amiga (`"speed"` in amigas.json) or with `AMIGENT_SPEED`. The PC
+  paces the wire after packing; the Amiga does no extra work. On slow lines the agent's
+  big copies are polite: they give way while the screen is in use or the remote
+  desktop's answers get slow, and take the whole line otherwise. The remote desktop
+  shows running copies with their speed, a limit to choose and a pause button; its own
+  uploads and downloads are paced too. (#80)
+  checks one, writes one out as an image, and prunes by count or age. Comparing two backups
+  also lists the files that are new, changed or gone. (#66)
+- The remote desktop shows the disk map under About, This Amiga: a bar per disk with its
+  partitions and the findings, in all its languages. (#64)
+- `amigent-setup --allow-disks` turns disk reads on for an Amiga after asking at the
+  keyboard; `--no-disks` turns them off. (#64)
 
 ## 1.6.0 (2026-11-29)
 

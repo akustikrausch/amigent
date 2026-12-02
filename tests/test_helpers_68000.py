@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 BIN = Path(__file__).resolve().parents[1] / "src" / "amigent" / "amiga" / "bin"
-HELPERS = ("amigent-monitor", "amigent-status", "amigent-levels")
+HELPERS = ("amigent-monitor", "amigent-status", "amigent-levels", "amigent-bench")
 
 
 def code_hunks(data: bytes) -> list[bytes]:
