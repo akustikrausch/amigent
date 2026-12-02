@@ -18,7 +18,7 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import pack, safety, tls
+from . import pace, pack, safety, tls
 from .amigactl import AmigaCtl
 from .client import ExecResult, VolumeFlush, join_path
 from .errors import AmigaError
@@ -355,6 +355,7 @@ class AmigaChannel(VolumeFlush):
         self.zlevel = 0  # what COMPRESS last set on this connection
         self._asked = 0.0  # when the request whose answer comes next went out
         self._audio_opcode = 0
+        self.pacer = None  # a pace.Pacer while a copy runs with a speed limit
 
     # link
 
@@ -428,6 +429,16 @@ class AmigaChannel(VolumeFlush):
             data += chunk
         return bytes(data)
 
+    def _paced(self, n: int) -> bytes:
+        """n bytes read in pieces at the pacer's speed: TCP makes amigentd wait meanwhile."""
+        parts = []
+        while n > 0:
+            piece = min(n, pace.PIECE)
+            self.pacer.take(piece)
+            parts.append(self._exact(piece))
+            n -= piece
+        return b"".join(parts)
+
     def _allow(self, cmd: int) -> None:
         if self.read_only and not read_only_allows(self.protocol, cmd):
             raise ReadOnlyRefused(cmd)
@@ -443,12 +454,18 @@ class AmigaChannel(VolumeFlush):
         the only thing worth timing out on."""
         assert self._sock
         view = memoryview(data)
-        for at in range(0, len(view), SLICE):
-            self._sock.sendall(view[at:at + SLICE])
+        pacer = self.pacer
+        step = pacer and pace.PIECE or SLICE
+        for at in range(0, len(view), step):
+            if pacer:
+                pacer.take(len(view[at:at + step]))
+            self._sock.sendall(view[at:at + step])
 
     def _put(self, req: Request) -> None:
         """Fire one request at the Amiga without waiting for its answer."""
         self._allow(req.cmd)
+        if self.pacer and req.cmd in (READ, WRITE):
+            self.pacer.gate()  # a pause falls between requests, never inside one
         raw = req.path.encode(ENCODING)
         arg, w, h, payload = req.arg, req.w, req.h, req.payload
         if (req.cmd == WRITE and len(payload) >= PACK_WRITE_MIN and self.policy
@@ -464,11 +481,14 @@ class AmigaChannel(VolumeFlush):
     def _body(self, size: int) -> bytes:
         """size bytes of a reply body, unpacked if packing is on; the line is measured."""
         start = time.monotonic()
+        read = self._paced if self.pacer else self._exact
         if self.zlevel:
-            data, wire = unpack_frames(self._exact, size)
+            data, wire = unpack_frames(read, size)
         else:
-            data, wire = self._exact(size), size
-        if self.policy and self.zlevel:  # it waited on the Amiga's packing too: a floor
+            data, wire = read(size), size
+        if self.pacer and self.pacer.rate() is not None:
+            pass  # held back on purpose: that says nothing about the line
+        elif self.policy and self.zlevel:  # it waited on the Amiga's packing too: a floor
             self.policy.note(wire, time.monotonic() - self._asked, at_least=True)
         elif self.policy:
             self.policy.note(wire, time.monotonic() - start)

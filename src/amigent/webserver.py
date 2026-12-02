@@ -215,7 +215,7 @@ class _Handler(TokenHandler):
         query = parse_qs(url.query)
         if not self._allowed(query) or url.path not in ("/api/upload", "/api/clipboard", "/api/address",
                                                        "/api/machines", "/api/connect", "/api/update",
-                                                       "/api/capture"):
+                                                       "/api/capture", "/api/preview"):
             return self._reply(403, b"forbidden", "text/plain")
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -253,6 +253,16 @@ class _Handler(TokenHandler):
                 return self._json(200, self.viewer.update_action(data.decode("utf-8", "replace").strip()))
             except (OSError, ValueError) as e:
                 return self._json(400, {"error": str(e)})
+        if url.path == "/api/preview":
+            try:
+                body = json.loads(data or b"{}")
+                if not isinstance(body, dict) or not isinstance(body.get("files"), list):
+                    raise ValueError("Expected an object with files.")
+                return self._json(200, self.viewer.preview_upload(str(body.get("folder", "")), body["files"]))
+            except (ValueError, TypeError) as e:
+                return self._json(400, {"error": str(e)})
+            except (AmigaError, OSError) as e:
+                return self._json(502, {"error": str(e)})
         if url.path == "/api/clipboard":
             try:
                 self.viewer.write_clipboard(data.decode("utf-8", "replace"))
@@ -262,10 +272,11 @@ class _Handler(TokenHandler):
         try:
             job = self.viewer.queue_upload(query.get("folder", ["RAM:"])[0],
                                            query.get("name", ["file"])[0], data,
-                                           query.get("overwrite", ["0"])[0] == "1")
+                                           query.get("overwrite", ["0"])[0] == "1",
+                                           query.get("plan", [""])[0])
         except (AmigaError, OSError) as e:
             return self._json(502, {"error": str(e)})
-        self._json(409 if job.get("exists") else 200, job)
+        self._json(409 if job.get("exists") or job.get("changed") else 200, job)
 
     def _capture_stream(self) -> None:
         """The capture device as multipart JPEG, which an <img> shows as it comes (#3)."""

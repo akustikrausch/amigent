@@ -24,6 +24,19 @@ Versions follow [semver](https://semver.org). The number lives in
   Amiga's start arguments, key and TLS. After the restart the PC confirms the new one by
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
+- `amiga_put(preview=True)` shows what a copy would do and changes nothing: new, changed,
+  unchanged and newer-on-the-Amiga files, the time the line takes, names the Amiga cannot
+  take, what gets overwritten and whether an open installation copies it aside, room
+  needed and free, protected files and files a program holds. `amiga_put(plan=token)`
+  carries out exactly that plan, `leave_out` takes files out, and a change in between
+  stops it with the new plan. The remote desktop's send dialog shows the plan first and
+  lets single files be left out. (#75)
+- Speed limits for copies in both directions: KB/s or a share of the measured line, per
+  call (`speed`), per Amiga (`"speed"` in amigas.json) or with `AMIGENT_SPEED`. The PC
+  paces the wire after packing; the Amiga does no extra work. On slow lines the agent's
+  big copies are polite: they give way while the screen is in use or the remote
+  desktop's answers get slow, and take the whole line otherwise. The remote desktop
+  shows running copies with their speed, a limit to choose and a pause button. (#80)
 
 ## 1.6.0 (2026-11-29)
 

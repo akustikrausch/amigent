@@ -511,6 +511,9 @@
       case "upload":
         onUpload(m);
         break;
+      case "transfers":
+        onTransfers(m.items || []);
+        break;
       case "toast":
         toast(m.text ? `${t(m.key)}: ${m.text}` : t(m.key), m.key.endsWith("failed"));
         break;
@@ -1427,16 +1430,140 @@ registerProcessor("amigent-pcm", AmigentPcm);
     const folder = $("folder").value.trim() || "RAM:";
     store.set("folder", folder);
     folderPath = folder;
-    for (const file of chosen) await upload(file, folder);
+    let plan = null;
+    try {
+      plan = await previewPlan(chosen, folder);
+    } catch (error) {
+      // an Amiga without a preview (amigactld only): send as before, asking before a file is replaced
+      toast(t("preview_failed", { error: error.message }), true);
+      for (const file of chosen) await upload(file, folder);
+      return;
+    }
+    const files = chosen;
+    const picked = await showPlan(plan, files);
+    canvas.focus();
+    for (const i of picked) await upload(files[i], folder, false, plan.token);
   });
 
-  async function upload(file, folder, overwrite = false) {
+  // ---------------------------------------------------------------- preview (#75)
+
+  // CRC-32 as zlib computes it: a file the Amiga has already is then known as unchanged
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+    return table;
+  })();
+  const CRC_MAX = 32 * 1024 * 1024;
+
+  async function crc32(file) {
+    const data = new Uint8Array(await file.arrayBuffer());
+    let c = 0xffffffff;
+    for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  async function previewPlan(list, folder) {
+    toast(t("preview_checking"));
+    const files = [];
+    for (const f of list) {
+      const entry = { name: f.name, size: f.size, mtime: f.lastModified };
+      if (f.size <= CRC_MAX) entry.crc = await crc32(f);
+      files.push(entry);
+    }
+    const reply = await fetch(api("/api/preview"), { method: "POST", body: JSON.stringify({ folder, files }) });
+    const data = await reply.json();
+    if (!reply.ok) throw new Error(data.error);
+    return data;
+  }
+
+  function timeText(seconds) {
+    if (seconds < 60) return `${seconds} s`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+    return `${Math.floor(seconds / 3600)} h ${Math.floor(seconds % 3600 / 60)} min`;
+  }
+
+  // The plan in a dialog; resolves to the indexes of the files to send ([] for cancel).
+  function showPlan(plan, files) {
+    const c = plan.counts;
+    const lines = [t("preview_counts", { new: c.new, changed: c.changed, same: c.same, newer: c.newer })];
+    if (plan.bytes) {
+      lines.push(t("preview_time", { size: sizeText(plan.bytes), time: timeText(plan.seconds) }));
+    } else {
+      lines.push(t("preview_nothing"));
+    }
+    if (plan.free !== null && plan.free !== undefined) {
+      const room = { volume: plan.volume, needed: sizeText(Math.max(plan.needed, 0)), free: sizeText(plan.free) };
+      lines.push(t(plan.needed > plan.free ? "preview_no_room" : "preview_room", room));
+    }
+    $("preview-summary").textContent = lines.join(" · ");
+    const problems = $("preview-problems");
+    problems.replaceChildren();
+    for (const text of plan.problems.filter((p) => !p.startsWith("not enough room"))) {
+      const li = document.createElement("li");
+      li.textContent = t("preview_problem", { text });
+      problems.append(li);
+    }
+    problems.hidden = !problems.children.length;
+    const list = $("preview-files");
+    list.replaceChildren();
+    const boxes = [];
+    plan.items.forEach((item, i) => {
+      const li = document.createElement("li");
+      li.className = `state-${item.state}` + (item.problem ? " problem" : "");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = item.state !== "same" && !item.problem;
+      box.disabled = item.state === "same" || !!item.problem;
+      box.setAttribute("aria-label", t("preview_include", { name: item.rel }));
+      boxes.push(box);
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = item.rel;
+      const state = document.createElement("span");
+      state.className = "state";
+      state.textContent = `${t(`state_${item.state}`)} · ${sizeText(item.size)}`;
+      li.append(box, name, state);
+      const notes = [...new Set(item.codes)].map((code) => t(`note_${code}`));
+      if (item.guarded) notes.push(t("note_guarded"));
+      if (item.problem_code) notes.unshift(t(`problem_${item.problem_code}`));
+      if (notes.length) {
+        const more = document.createElement("small");
+        more.textContent = notes.join(" · ");
+        li.append(more);
+      }
+      list.append(li);
+    });
+    const go = $("preview-go");
+    const update = () => { go.disabled = !boxes.some((b) => b.checked); };
+    for (const b of boxes) b.addEventListener("change", update);
+    update();
+    $("preview-dialog").returnValue = "";
+    $("preview-dialog").showModal();
+    return new Promise((resolve) => {
+      $("preview-dialog").addEventListener("close", () => {
+        if ($("preview-dialog").returnValue !== "send") return resolve([]);
+        resolve(boxes.map((b, i) => (b.checked ? i : -1)).filter((i) => i >= 0 && i < files.length));
+      }, { once: true });
+    });
+  }
+
+  async function upload(file, folder, overwrite = false, plan = "") {
     try {
-      const reply = await fetch(api("/api/upload", { folder, name: file.name, overwrite: overwrite ? "1" : "0" }), {
+      const params = { folder, name: file.name, overwrite: overwrite ? "1" : "0" };
+      if (plan) params.plan = plan;
+      const reply = await fetch(api("/api/upload", params), {
         method: "POST",
         body: file,
       });
       const data = await reply.json();
+      if (reply.status === 409 && data.changed) {
+        toast(t("preview_changed", { path: data.path }), true);
+        return;
+      }
       if (reply.status === 409) {
         const yes = await UI.ask({ title: t("exists_title"), text: t("exists", { path: data.path }), ok: t("replace") });
         canvas.focus();
@@ -1450,6 +1577,8 @@ registerProcessor("amigent-pcm", AmigentPcm);
   }
 
   const rows = new Map();
+  const pacedRows = new Map(); // a copy's id -> the row that shows it
+  const transferRows = new Map(); // copies of the agent, shown here with their speed
 
   function onUpload(m) {
     let row = rows.get(m.id);
@@ -1461,6 +1590,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       $("uploads").prepend(row);
       rows.set(m.id, row);
     }
+    if (m.pacer) pacedRows.set(m.pacer, row);
     const percent = m.size ? Math.round(100 * (m.done || 0) / m.size) : 100;
     row.querySelector(".bar i").style.width = `${m.state === "queued" ? 0 : percent}%`;
     const status = row.querySelector("span");
@@ -1475,6 +1605,75 @@ registerProcessor("amigent-pcm", AmigentPcm);
       row.classList.add("failed");
       status.textContent = t("upload_failed");
       toast(t("failed", { path: m.path, error: m.error }), true);
+    }
+  }
+
+  // ---------------------------------------------------------------- copies and their speed (#80)
+
+  const SPEEDS = ["full", "polite", "50%", "25%", "10%"];
+
+  function speedName(limit) {
+    if (limit === "full") return t("speed_full");
+    if (limit === "polite") return t("speed_polite");
+    return limit;
+  }
+
+  function controlsFor(row, item) {
+    let box = row.querySelector(".speed");
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "speed";
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", t("transfer_speed"));
+      select.addEventListener("change", () => send({ t: "transfer", id: box.dataset.id, limit: select.value }));
+      const pause = document.createElement("button");
+      pause.type = "button";
+      pause.addEventListener("click", () => send({ t: "transfer", id: box.dataset.id, paused: box.dataset.paused !== "1" }));
+      const rate = document.createElement("span");
+      box.append(select, pause, rate);
+      row.append(box);
+    }
+    box.dataset.id = item.id;
+    box.dataset.paused = item.paused ? "1" : "0";
+    const select = box.querySelector("select");
+    const options = SPEEDS.includes(item.limit) ? SPEEDS : [...SPEEDS, item.limit];
+    if (select.dataset.options !== options.join("|")) {
+      select.replaceChildren(...options.map((v) => new Option(speedName(v), v)));
+      select.dataset.options = options.join("|");
+    }
+    if (document.activeElement !== select) select.value = item.limit;
+    box.querySelector("button").textContent = t(item.paused ? "transfer_resume" : "transfer_pause");
+    const allowed = item.allowed_kbs ? ` / ${item.allowed_kbs} KB/s` : "";
+    box.querySelector("span").textContent = item.paused ? t("transfer_paused") : `${item.kbs} KB/s${allowed}`;
+  }
+
+  function onTransfers(items) {
+    const seen = new Set();
+    for (const item of items) {
+      seen.add(item.id);
+      let row = pacedRows.get(item.id);
+      if (!row || !row.isConnected) {
+        row = transferRows.get(item.id);
+        if (!row) {
+          row = document.createElement("div");
+          row.className = "upload transfer";
+          row.innerHTML = `<div class="name"><b></b><span></span></div><div class="bar"><i></i></div>`;
+          $("uploads").prepend(row);
+          transferRows.set(item.id, row);
+        }
+        row.querySelector("b").textContent = item.label;
+        const percent = item.total ? Math.min(100, Math.round(100 * item.done / item.total)) : 0;
+        row.querySelector(".bar i").style.width = `${percent}%`;
+        row.querySelector(".name span").textContent = item.total
+          ? `${percent}% · ${sizeText(item.total)}` : sizeText(item.wire);
+      }
+      controlsFor(row, item);
+    }
+    for (const [id, row] of transferRows) {
+      if (!seen.has(id)) { row.remove(); transferRows.delete(id); }
+    }
+    for (const [id, row] of pacedRows) {
+      if (!seen.has(id)) { row.querySelector(".speed")?.remove(); pacedRows.delete(id); }
     }
   }
 

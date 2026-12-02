@@ -643,6 +643,25 @@ textarea:focus, input:focus { outline: 2px solid var(--focus); outline-offset: 0
 #send-files li { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
 #send-files li span { color: var(--muted); flex: none; }
 
+#preview-files { margin: 0; padding: 0; list-style: none; max-height: 280px; overflow: auto; }
+#preview-files li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+#preview-files .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#preview-files .state { color: var(--muted); font-size: 12px; }
+#preview-files small { grid-column: 2 / 4; color: var(--muted); }
+#preview-files li.state-same .name { color: var(--muted); }
+#preview-files li.state-newer .state, #preview-files li.problem small { color: var(--bad-ink); }
+#preview-problems { margin: 0; padding-left: 18px; color: var(--bad-ink); font-size: 12.5px; }
+.upload .speed { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.upload .speed select, .upload .speed button { min-height: 28px; font-size: 12px; }
+.upload .speed span { color: var(--muted); margin-left: auto; }
+
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips button { min-height: 32px; padding: 2px 12px; border-radius: 99px; font-size: 12px; }
 .chips button[aria-current="true"] { border-color: var(--accent-line); background: var(--selected); font-weight: 600; }
