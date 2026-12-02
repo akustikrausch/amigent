@@ -29,6 +29,7 @@ AIM = 1  # SCREEN_FRONT arg, when SCREENS carries DISPLAY_KNOWN: FRAME_RGB reads
 CHIP_SHOWN, IN_VIEW, FOREIGN_VIEW, DISPLAY_KNOWN = 16, 32, 0x4000, 0x8000
 MODES_KNOWN = 0x2000  # SCREENS arg 1 (1.6.0): mode ID and name follow each title
 PAUSE_PROTOCOL = 4  # INFO tells the seconds of screen pause left, PAUSE sets them
+PLANAR_PROTOCOL = 4  # all daemons from here understand FRAME arg bits 2 and 4
 RGB_AREA = 512 * 512  # FRAME_RGB answers regions of up to this many pixels
 FRAME_PLANAR = 2 | 4  # FRAME arg bits: planes or chunky tiles, all methods; PROTOCOL.md "planar"
 FRAME_DEFLATE = {1: 8, 2: 16}  # FRAME arg bits, protocol 5: tiles may come deflated (fast, best)
@@ -179,7 +180,8 @@ class Amigentd:
                 self._send(CMD_CLIENT, 0, self.client_id >> 16, self.client_id & 0xFFFF)
                 if self._exact(1) != b"\0":
                     self.drop_picture()  # frames went to someone else meanwhile
-            size = self._probe_planar() if self.protocol >= 3 else self._info()
+            self.planar = self.protocol >= PLANAR_PROTOCOL
+            size = self._probe_planar() if self.protocol == 3 else self._info()
         except OSError as e:
             self.close()
             raise AmigentdError(f"amigentd at {self.host}:{self.port} not answering: {e}") from e
@@ -245,7 +247,7 @@ class Amigentd:
         return self.pause_left()
 
     def _probe_planar(self) -> tuple[int, int]:
-        """Does amigentd speak planar? Ask for an empty planar frame, then INFO.
+        """Protocol 3 straddled planar support; ask for an empty frame, then INFO.
 
         An amigentd from before planar ignores the bits and answers a classic
         empty frame, u32 0; a newer one puts a format byte first. INFO's tile
