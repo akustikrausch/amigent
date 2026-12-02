@@ -1236,7 +1236,8 @@ int main(void)
     fast = AvailMem(MEMF_FAST);
 
     bl_start(&b);
-    bl_str(&b, "BENCH\t");
+    bl_str(&b, "BENCH");
+    bl_tab(&b);
     bl_ulong(&b, BENCH_FORMAT);
     bl_tab(&b);
 #ifdef __M68020
@@ -1247,7 +1248,8 @@ int main(void)
     bl_end(&b);
     out(&b);
     bl_start(&b);
-    bl_str(&b, "SYSTEM\t");
+    bl_str(&b, "SYSTEM");
+    bl_tab(&b);
     bl_ulong(&b, (ULONG)f.cpu);
     bl_tab(&b);
     bl_str(&b, fpu_of(attn));
@@ -1266,7 +1268,8 @@ int main(void)
     bl_end(&b);
     out(&b);
     bl_start(&b);
-    bl_str(&b, "CACHE\t");
+    bl_str(&b, "CACHE");
+    bl_tab(&b);
     bl_ulong(&b, (ULONG)f.caches_known);
     bl_tab(&b);
     bl_hex(&b, f.cacr);
@@ -1279,7 +1282,8 @@ int main(void)
     bl_end(&b);
     out(&b);
     bl_start(&b);
-    bl_str(&b, "SCREEN\t");
+    bl_str(&b, "SCREEN");
+    bl_tab(&b);
     bl_ulong(&b, (ULONG)f.rtg);
     bl_tab(&b);
     bl_hex(&b, mode);
@@ -1296,7 +1300,8 @@ int main(void)
     bl_end(&b);
     out(&b);
     bl_start(&b);
-    bl_str(&b, "TIMER\t");
+    bl_str(&b, "TIMER");
+    bl_tab(&b);
     bl_ulong(&b, eclock_hz);
     bl_end(&b);
     out(&b);
@@ -1345,7 +1350,8 @@ int main(void)
         PutStr("BREAK\n");
     } else {
         bl_start(&b);
-        bl_str(&b, "DONE\t");
+        bl_str(&b, "DONE");
+        bl_tab(&b);
         bl_ulong(&b, since(t0) / 1000000);
         bl_end(&b);
         out(&b);

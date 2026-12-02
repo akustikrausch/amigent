@@ -1908,9 +1908,10 @@ def _bench_finish(output: str, number: int, pending: dict | None = None) -> str:
     rec = benchmark.record(parsed, date=date, machine=_amiga(), name=machines.name_of(_session().host) or "",
                            config=config, installs=installs, idle=pending.get("idle"),
                            folder=pending.get("folder", ""), raw=bool(pending.get("raw")))
-    text = benchmark.report(rec, previous)
     if parsed["broken"] or parsed["done"] is None:
-        return text + "\nThe run did not reach its end (Ctrl-C or a failure): not kept."
+        return (benchmark.report(rec, previous, kept=False)
+                + "\nThe run did not reach its end (Ctrl-C or a failure): not kept.")
+    text = benchmark.report(rec, previous)
     path = benchmark.save(folder, rec)
     try:
         marker.unlink()

@@ -352,7 +352,7 @@ def _row(part: str, r: dict) -> str:
             f"(runs {fmt(lo)}..{fmt(hi)}, spread {spread(r) * 100:.0f} %)")
 
 
-def report(rec: dict, before: dict | None) -> str:
+def report(rec: dict, before: dict | None, kept: bool = True) -> str:
     lines = [f"{rec.get('name') or rec.get('machine')}, {rec['date']}, amigent-bench {rec.get('build')} build"]
     if rec.get("idle_before") is not None:
         lines[0] += f", idle {rec['idle_before']:.0f} % before it started"
@@ -375,7 +375,7 @@ def report(rec: dict, before: dict | None) -> str:
         lines += [f"  {w}" for w in why]
     if before:
         lines += describe_changes(before, rec)
-    else:
+    elif kept:
         lines.append("First run kept for this machine; the next one is compared with it.")
     return "\n".join(lines)
 

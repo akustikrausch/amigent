@@ -120,3 +120,11 @@ def test_the_integer_loop_is_deterministic(bench):
     assert first == bench("loop")
     a, b = map(int, first.split())
     assert a != 0 and b == (5 ^ 0x9E3779B9 ^ 7)
+
+
+def test_keywords_are_followed_by_a_real_tab():
+    """bl_str turns tabs into spaces (it carries free text), so a keyword's tab
+    must come from bl_tab: with "BENCH\\t" the PC saw neither BENCH nor DONE."""
+    import re
+    code = SOURCE.read_text(encoding="latin-1")
+    assert not re.search(r'bl_str\([^;]*\\t', code)
