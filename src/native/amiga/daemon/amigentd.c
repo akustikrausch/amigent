@@ -4885,25 +4885,82 @@ static void zi_free(struct zin *z);
 static BOOL zi_into(struct link *l, ULONG size, BPTR fh, LONG *err);
 
 /* The content of from into the existing file to, in place: for a file that
- * can't be deleted because someone holds a lock on it. */
-static BOOL copy_over(const char *from, const char *to, UBYTE *buf)
+ * can't be deleted because someone holds a lock on it. Room for the new size
+ * is taken first, so a full disk stops it before anything changed.
+ * 0: done; 1: failed, to is as it was; 2: failed half way, to is damaged
+ * (or may be: a call that hung can still land). */
+static LONG copy_over(const char *from, const char *to, UBYTE *buf)
 {
     BPTR in = d_open(from, MODE_OLDFILE, 0), out = in ? d_open(to, MODE_READWRITE, 0) : 0;
-    LONG n, total = 0;
-    BOOL ok = in && out;
+    LONG n = 0, total = 0, size = -1, old = -1, state = 1;
 
-    while (ok && (n = d_read(in, buf, CHUNK)) > 0) {
-        ok = d_write(out, buf, n) == n;
-        total += n;
+    if (out && d_seek(in, 0, OFFSET_END) >= 0 && (size = d_seek(in, 0, OFFSET_BEGINNING)) >= 0 &&
+        d_seek(out, 0, OFFSET_END) >= 0)
+        old = d_seek(out, 0, OFFSET_BEGINNING);
+    /* A handler that can't make a file longer this way says something else:
+     * then it goes as before, and a full disk shows in the Write. */
+    if (old >= 0 && size > old && d_setsize(out, size, OFFSET_BEGINNING) < 0 &&
+        IoErr() == ERROR_DISK_FULL) {
+        d_setsize(out, old, OFFSET_BEGINNING);
+        old = -1;
     }
-    if (ok && n < 0)
-        ok = FALSE;
-    if (ok)
-        ok = d_setsize(out, total, OFFSET_BEGINNING) >= 0;
-    d_close(out);
+    if (old >= 0) {
+        while ((n = d_read(in, buf, CHUNK)) > 0) {
+            state = 2;
+            if (d_write(out, buf, n) != n)
+                break;
+            total += n;
+        }
+        if (n == 0 && total == size && d_setsize(out, total, OFFSET_BEGINNING) >= 0)
+            state = 0;
+        else if (state == 1 && size > old && d_setsize(out, old, OFFSET_BEGINNING) < 0)
+            state = 2;  /* nothing written, but it stays longer than it was */
+    }
+    if (out && !d_close(out) && !state)
+        state = 2;
     d_close(in);
+    return state;
+}
+
+/* An error, and the temporary file that keeps the whole new content. */
+static BOOL c_fault_kept(struct link *l, LONG code, const char *kept)
+{
+    char *buf = AllocVec(strlen(kept) + 120, MEMF_ANY);
+    BOOL ok;
+
+    if (!buf)
+        return c_fault(l, code);
+    Fault(code, NULL, buf, 72);
+    strcat(buf, "; the new file is kept as ");
+    strcat(buf, kept);
+    strcat(buf, " [");
+    dec(buf + strlen(buf), code);
+    strcat(buf, "]");
+    ok = c_fail(l, 1, buf);
+    FreeVec(buf);
     return ok;
 }
+
+/* A call hung while the old file made way for the new one: the reply says
+ * where the whole new file is. */
+static BOOL c_hung_kept(struct link *l, const char *kept)
+{
+    struct channel *ch = d_chan();
+    char *text = AllocVec(strlen(kept) + 200, MEMF_ANY);
+    BOOL ok;
+
+    if (!text)
+        return c_hung(l);
+    strcpy(text, "timeout: ");
+    strcat(text, ch ? ch->hung_what : "?");
+    strcat(text, " - no answer from the file system in time; the new file is kept as ");
+    strcat(text, kept);
+    ok = c_fail(l, 2, text);
+    FreeVec(text);
+    return ok;
+}
+
+static struct SignalSemaphore replacing;  /* WRITE's last step: the old file out, the new one in */
 
 /* A new file is written under a temporary name next to it and renamed at the
  * end, so a broken transfer never leaves half a file. packed: the data are a
@@ -4914,7 +4971,7 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
     char *tmp = NULL, name[24];
     BPTR fh = 0;
     LONG err = 0, n;
-    BOOL alive;
+    BOOL alive, kept = FALSE;
     char *path = c_name(l, len, &alive);
 
     if (!alive) {
@@ -4930,8 +4987,9 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
     else if (d_hung())
         err = ERROR_HUNG;
     else if (append) {
-        if ((fh = d_open(path, MODE_READWRITE, 0)))
-            d_seek(fh, 0, OFFSET_END);
+        /* Not at the end, the data would land on the start of the file. */
+        if ((fh = d_open(path, MODE_READWRITE, 0)) && d_seek(fh, 0, OFFSET_END) < 0)
+            err = IoErr() ? IoErr() : ERROR_SEEK_ERROR;
     } else {
         n = (char *)PathPart(path) - path;
         CopyMem(path, tmp, n);
@@ -4960,34 +5018,56 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
         err = IoErr();
     if (fh && tmp) {
         if (alive && !err) {
-            LONG gone = d_delete(path) ? 0 : IoErr();  /* Rename doesn't replace */
+            LONG gone;
+
+            /* One channel at a time from here: two copies into the same file
+             * in use would run into each other and leave a mix of both. */
+            ObtainSemaphore(&replacing);
+            gone = d_delete(path) ? 0 : IoErr();  /* Rename doesn't replace */
             if (!d_rename(tmp, path)) {
                 err = IoErr();
-                /* The old file can't go (someone keeps a lock on it), or comes
-                 * right back (a handler or program that watches it): write the
-                 * new content into it instead, and say why if that fails too. */
-                if ((gone && gone != ERROR_OBJECT_NOT_FOUND) || err == ERROR_OBJECT_EXISTS) {
-                    if (copy_over(tmp, path, buf)) {
+                /* The old file can't go (someone keeps a lock on it), comes
+                 * right back (a handler or program that watches it), or went
+                 * and the new one can't take its name: write the new content
+                 * into it instead, and say why if that fails too. */
+                if (gone != ERROR_OBJECT_NOT_FOUND || err == ERROR_OBJECT_EXISTS) {
+                    LONG state = copy_over(tmp, path, buf);
+
+                    if (!state) {
                         err = 0;
                         d_delete(tmp);
-                    } else if (gone && gone != ERROR_OBJECT_NOT_FOUND)
-                        err = gone;
+                    } else if (!gone) {
+                        /* The old file is gone already: the temporary one is
+                         * the only whole copy, so it stays, under its name. */
+                        if (err != ERROR_OBJECT_EXISTS)
+                            d_delete(path);  /* what copy_over began */
+                        kept = TRUE;
+                    } else {
+                        if (gone != ERROR_OBJECT_NOT_FOUND)
+                            err = gone;
+                        kept = state == 2;  /* half of it went in: say where the whole one is */
+                    }
                 }
             }
+            /* A call that hung may land yet: the old file may still go, the
+             * new one may or may not take its name. The whole one stays. */
+            if (err && d_hung())
+                kept = TRUE;
+            ReleaseSemaphore(&replacing);
         }
-        if (!alive || err)
+        if ((!alive || err) && !kept)
             d_delete(tmp);
     }
+    if (alive && d_hung())
+        alive = kept ? c_hung_kept(l, tmp) : c_hung(l);
+    else if (alive && err == -1)
+        alive = c_fail(l, 1, "bad compressed data");
+    else if (alive)
+        alive = err ? (kept ? c_fault_kept(l, err, tmp) : c_fault(l, err)) : c_ok(l);
     FreeVec(tmp);
     FreeVec(path);
     FreeVec(buf);
-    if (!alive)
-        return FALSE;
-    if (d_hung())
-        return c_hung(l);
-    if (err == -1)
-        return c_fail(l, 1, "bad compressed data");
-    return err ? c_fault(l, err) : c_ok(l);
+    return alive;
 }
 
 /* The zlib CRC-32. */
@@ -13221,6 +13301,7 @@ int main(int argc, char **argv)
     for (i = 0; i < PENDING; i++)
         pend[i].fd = -1;
     InitSemaphore(&picture);
+    InitSemaphore(&replacing);
     IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 37);
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 37);
     KeymapBase = OpenLibrary("keymap.library", 37);

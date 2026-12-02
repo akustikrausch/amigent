@@ -566,7 +566,14 @@ separated by tabs.
   touched. When the old file can't be replaced (a program keeps a lock on it,
   or a handler puts it right back), the new content is written into it in
   place, keeping its protection bits; if that fails as well, the error says
-  why the old file could not go.
+  why the old file could not go. The same happens when the old file went but
+  the new one can't take its name. That copy first makes the file as long as
+  the new one, so a full disk stops it before anything changed. If it still
+  fails half way, or the old file is gone and nothing could take its name,
+  the temporary file stays and the error names it:
+  `<text>; the new file is kept as <path> [<code>]`. From 1.7.0 one WRITE at a
+  time does this last step, and an append whose seek to the end fails writes
+  nothing.
 - DIR lists the directory, one line per entry:
   `FILE` or `DIR`, name, size (`0` for directories), protection as 8 hex
   digits, date as `YYYY-MM-DD HH:MM:SS`. Soft links count as files. STAT is
@@ -686,7 +693,11 @@ and when the call returns at last the helper closes what the command left
 open and ends. Until then, calls on the same volume fail at once with that
 status, and with eight hung helpers every file call does. VOLUMES leaves a
 volume that hangs out of its list. An amigentd with hung helpers waits for
-them when it quits, as for an EXEC runner.
+them when it quits, as for an EXEC runner. When a WRITE's call hangs while the
+old file makes way for the new one, the old file may still go and the new one
+may or may not take its name when the call returns; the temporary file with
+the whole new content stays then, and the text ends with
+`; the new file is kept as <path>` instead.
 
 ### stuck
 

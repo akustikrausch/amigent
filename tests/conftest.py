@@ -35,6 +35,7 @@ def machine_session(private_config, monkeypatch):
     from amigent import server
     from amigent.sessions import MachineSession, Sessions, bound
     monkeypatch.setattr(server, "sessions", Sessions())
+    monkeypatch.setattr(server, "_job_watch", set())  # watcher threads of other tests stay out
     with bound(MachineSession("test")) as session:
         ctl, screen = session.ctl, session.screen
         yield session

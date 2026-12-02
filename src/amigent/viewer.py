@@ -202,6 +202,12 @@ def pixels_message(regions) -> bytes:
 _join = join_path
 
 
+def _parent(path: str) -> str:
+    """'Work:a/b' -> 'Work:a', 'RAM:b' -> 'RAM:'."""
+    head, slash, _ = path.rpartition("/")
+    return head if slash else path.split(":", 1)[0] + ":"
+
+
 def _rc_out(result) -> tuple[int, str]:
     return result.rc, result.output
 
@@ -1070,24 +1076,7 @@ class Viewer:
                 return self._ctl(lambda: self._with_pacer(pacer, fn))
 
             try:
-                done = 0
-                while True:
-                    chunk = data[done:done + UPLOAD_CHUNK]
-                    paced(lambda: self.ctl.write_file(job["path"], chunk, append=done > 0))
-                    done += len(chunk)
-                    pacer.advance(len(chunk))
-                    self.event("upload", state="sending", done=done, **job)
-                    if done >= len(data):
-                        break
-                if self._ctl(lambda: self.ctl.checksum(job["path"])) != zlib.crc32(data):
-                    raise AmigaError("checksum differs after the transfer")
-                self.event("upload", state="done", done=done, **job)
-                if time.monotonic() - started >= LONG_COPY:
-                    self._notice("copy", f"{job['path']} copied")
-            except (AmigaError, OSError) as e:
-                self.event("upload", state="failed", error=str(e), **job)
-                if time.monotonic() - started >= LONG_COPY:
-                    self._notice("copy", f"copying {job['path']} failed: {e}")
+                self._upload(job, data, paced, pacer.advance, started)
             finally:
                 pacer.finish()
                 self._show_transfers()
@@ -1131,6 +1120,69 @@ class Viewer:
             self.event("toast", key="not_supported", text=str(e))
             return
         self._show_transfers()
+
+    def _upload(self, job: dict, data: bytes, paced=None, advance=None, started=None) -> None:
+        """In pieces under a name next to the file, compared, then in its place: a
+        broken upload leaves the old file as it was."""
+        path, crc = job["path"], zlib.crc32(data)
+        part = _join(_parent(path), f"amigent-{job['id']}.part")
+        keep = False  # the old file went: the part is the only whole copy now
+        paced = paced or self._ctl
+        try:
+            done = 0
+            while True:
+                chunk = data[done:done + UPLOAD_CHUNK]
+                paced(lambda: self.ctl.write_file(part, chunk, append=done > 0))
+                done += len(chunk)
+                if advance:
+                    advance(len(chunk))
+                self.event("upload", state="sending", done=done, **job)
+                if done >= len(data):
+                    break
+            if self._ctl(lambda: self.ctl.checksum(part, len(data))) != crc:
+                raise AmigaError("checksum differs after the transfer")
+            try:
+                self._ctl(lambda: self.ctl.rename(part, path))  # no old file: done
+            except AmigaError as e:
+                if e.code is None:
+                    raise
+                try:
+                    self._ctl(lambda: self.ctl.delete(path))  # Rename doesn't replace
+                    keep = True
+                    self._ctl(lambda: self.ctl.rename(part, path))
+                except AmigaError as e:
+                    if e.code is None:
+                        raise
+                    # in use, protected, or the name won't come free: one WRITE, which
+                    # amigentd puts into the old file in place if it has to; until that
+                    # is compared, the part is the one whole copy
+                    keep = True
+                    self._ctl(lambda: self.ctl.write_file(path, data))
+                    if self._ctl(lambda: self.ctl.checksum(path, len(data))) != crc:
+                        raise AmigaError("checksum differs after the transfer") from None
+                    keep = False
+                    self._drop(part)
+            self.event("upload", state="done", done=done, **job)
+            if started is not None and time.monotonic() - started >= LONG_COPY:
+                self._notice("copy", f"{path} copied")
+        except (AmigaError, OSError) as e:
+            if keep:
+                said = f"{e}; the whole new file is {part}"
+            else:
+                said = str(e) + self._drop(part)
+            self.event("upload", state="failed", error=said, **job)
+            if started is not None and time.monotonic() - started >= LONG_COPY:
+                self._notice("copy", f"copying {path} failed: {said}")
+
+    def _drop(self, part: str) -> str:
+        """Delete what is left of an upload; '' or where it stays."""
+        try:
+            self._ctl(lambda: self.ctl.delete(part))
+            return ""
+        except (AmigaError, OSError) as e:
+            if isinstance(e, AmigaError) and e.dos_code == 205:  # it was not there
+                return ""
+            return f"; what came of it may still be in {part}"
 
     def _pause(self, seconds: int) -> None:
         """Stop the Amiga reading its screen for a while, or let it go on (0)."""

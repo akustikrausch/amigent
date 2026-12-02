@@ -27,15 +27,32 @@ def remote_size(ctl: Commands, path: str) -> int:
         return 0
 
 
+def head_start(ctl: Commands, path: str, local: Path, total: int) -> int:
+    """How much of the upload is on the Amiga already: the target's size, when its
+    CRC-32 matches the local file's first bytes. Any other file there starts over."""
+    done = remote_size(ctl, path)
+    if not 0 < done <= total:
+        return 0  # a longer leftover isn't a head start, it's a different file
+    crc, left = 0, done
+    with local.open("rb") as f:
+        while left and (block := f.read(min(left, 2**20))):
+            crc = zlib.crc32(block, crc)
+            left -= len(block)
+    try:
+        return done if ctl.checksum(path, done) == crc else 0
+    except AmigaError as e:
+        if e.code is None:
+            raise
+        return 0
+
+
 def upload(host: str, local: Path, target: str) -> None:
     total = local.stat().st_size
     while True:
         ctl = Commands(host, timeout=60)
         try:
             ctl.connect()
-            done = remote_size(ctl, target)
-            if done > total:
-                done = 0  # a longer leftover isn't a head start, it's a different file
+            done = head_start(ctl, target, local, total)
             started, begin = time.monotonic(), done
             with local.open("rb") as f:
                 f.seek(done)
