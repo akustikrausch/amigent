@@ -39,10 +39,10 @@ def main() -> int:
         payload = bytes(512 * 1024)  # half a meg up and back through RAM: is the stopwatch
         start = time.monotonic()
         ctl.write_file("RAM:amigent-speedtest", payload)
-        up = len(payload) / (time.monotonic() - start)
+        up = len(payload) / max(time.monotonic() - start, 1e-3)
         start = time.monotonic()
         ctl.read_file("RAM:amigent-speedtest")
-        down = len(payload) / (time.monotonic() - start)
+        down = len(payload) / max(time.monotonic() - start, 1e-3)
         ctl.delete("RAM:amigent-speedtest")
         print(f"           to Amiga {up / 1024:.0f} KB/s, from Amiga {down / 1024:.0f} KB/s")
     except (AmigaError, OSError) as e:

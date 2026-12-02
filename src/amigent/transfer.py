@@ -59,7 +59,7 @@ def upload(host: str, local: Path, target: str) -> None:
                 while done < total:
                     ctl.write_file(target, f.read(BLOCK), append=done > 0)
                     done = min(done + BLOCK, total)
-                    rate = (done - begin) / (time.monotonic() - started) / 1024
+                    rate = (done - begin) / max(time.monotonic() - started, 1e-3) / 1024  # Windows' clock may not have moved
                     print(f"{done // 2**20}/{total // 2**20} MB, {rate:.0f} KB/s", flush=True)
             crc = 0
             with local.open("rb") as f:

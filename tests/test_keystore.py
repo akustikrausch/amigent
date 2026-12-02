@@ -71,6 +71,7 @@ def test_dpapi_keeps_the_blob_in_the_file(store, private_config, monkeypatch):
 
 def test_a_dpapi_key_seen_from_wsl_says_where_it_is(store, private_config, monkeypatch):
     private_config.mkdir()
+    monkeypatch.setattr(secret, "_windows", lambda: False)  # as WSL or Linux sees it
     (private_config / "key").write_text(secret.PREFIX + "dpapi:AAAA\n")
     with pytest.raises(secret.KeyStoreError, match="Windows Python") as e:
         secret.load_key("10.0.0.3")

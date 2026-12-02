@@ -1018,17 +1018,19 @@ def _start_job(command: str, title: str = "") -> int:
     lines = [x for x in command.strip().splitlines() if x.strip()]
     extra = []
     me = _amigentd_path()
-    if len(lines) > 1:
-        # Several lines go as a script of their own. Execute only hands its lines to
-        # the Shell and returns, so a redirection of Execute itself is over before
-        # they run (their output went to the cli file): each line appends on its own.
+    if len(lines) > 1 and me:  # a redirection only takes one line: several go as a script of their own
+        extra = [Request.write(_job_file(number, "lines"), ("\n".join(lines) + "\n").encode("iso-8859-1", "replace"))]
+        command = f"Execute {_job_file(number, 'lines')}"
+    if len(lines) > 1 and not me:
+        # Without the pipe (OS 3.1, amigentd before 1.4.0) a redirection of Execute
+        # itself ends before its lines run, and their output went to the cli file:
+        # each line appends on its own.
         text = "".join((x if _script_word(x) else _redirect(x, f">>{out}")[0]) + "\n" for x in lines)
         extra = [Request.write(_job_file(number, "lines"), text.encode("iso-8859-1", "replace"))]
-        marker = _job_file(number, "rc" if me else "done")
         script = (
             "FailAt 21\nChangeTaskPri -5\n"
             f"Execute {_job_file(number, 'lines')}\n"
-            f'Echo >{marker} "$RC"\n'
+            f'Echo >{done} "$RC"\n'
         )
     elif me:  # 1.4.0: output through a pipe, readable while the job runs
         pipe = f"PIPE:amigent-job-{number}"

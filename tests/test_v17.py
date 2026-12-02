@@ -245,17 +245,17 @@ def test_sample_runs_one_script_on_the_amiga(monkeypatch, machine_session):
 
 
 def test_job_of_several_lines_redirects_each_line(monkeypatch):
-    """Execute's own redirection ends before its lines run: each line appends itself."""
+    """Without the pipe, Execute's own redirection ends before its lines run: each line appends itself."""
     from amigent import server
     sent = []
     monkeypatch.setattr(server, "_next_job", lambda: 9)
-    monkeypatch.setattr(server, "_amigentd_path", lambda: "C:amigentd")
+    monkeypatch.setattr(server, "_amigentd_path", lambda: "")
     monkeypatch.setattr(server, "_with_ctl", lambda f: f())
     monkeypatch.setattr(server, "perform", lambda ctl, reqs: sent.extend(reqs) or [None] * len(reqs))
     monkeypatch.setattr(server, "_session", lambda: type("S", (), {"ctl": None})())
     server._start_job("rx RAM:a.rexx\nIf WARN\nDelete RAM:a.rexx QUIET\nEndIf")
     body = [r for r in sent if r.path.endswith("lines")][0].payload.decode()
     script = [r for r in sent if r.path.endswith("script")][0].payload.decode()
-    assert "Execute" in script and "lines" in script and "rc" in script
+    assert "Execute" in script and "lines" in script and "done" in script
     assert "rx >>" in body and "Delete >>" in body
     assert "If WARN" in body and "EndIf" in body and "If >>" not in body and "EndIf >>" not in body
