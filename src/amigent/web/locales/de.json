@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Wenig Speicher",
  "nt_ev_offline": "Antwortet nicht",
- "nt_ev_agent": "Vom KI-Agenten"
+ "nt_ev_agent": "Vom KI-Agenten",
+ "dk_mbr_amiga": "{name} enthält eine eigene Amiga-Platte (PiStorm); {device} zeigt sie als weitere Einheit."
 }

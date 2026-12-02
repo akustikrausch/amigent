@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Kevés memória",
  "nt_ev_offline": "Nem válaszol",
- "nt_ev_agent": "Az MI-ügynöktől"
+ "nt_ev_agent": "Az MI-ügynöktől",
+ "dk_mbr_amiga": "{name} saját Amiga-lemezt tartalmaz (PiStorm); a {device} külön egységként mutatja."
 }

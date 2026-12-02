@@ -642,3 +642,28 @@ def test_file_changes_says_why_not(tmp_path):
     b = im.run()
     text = "\n".join(diskimage.file_changes(store, a, b))
     assert "not compared" in text
+
+
+def test_pistorm_card_as_the_a1200_shows_it():
+    """BOOT: and FAT: are MBR entries mounted as they are, two entries are whole Amiga
+    disks the driver shows as units, the extended one holds FAT:. Each entry once."""
+    lines = [
+        "P\tBOOT\tbrcm-emmc.device\t0\t00000000\t1\t00000013 00000080 00000000 00000001 00000001 00000001 "
+        "00000002 00000000 00000000 00008000 00107fff 000001f4 00000001 0001fe00 fffffffe 00000000 46415401 "
+        "000004b0 02016beb 00000000",
+        "P\tFAT\tbrcm-emmc.device\t0\t00000000\t1\t00000013 00000080 00000000 00000001 00000001 00000001 "
+        "00000002 00000000 00000000 06108800 0775ffff 000001f4 00000001 0001fe00 fffffffe 00000000 46415402 "
+        "000004b0 02016bd1 00000000",
+        "D\tbrcm-emmc.device\t0\t0\t00000200\t07700000\t00003b80\t00000080\t00000040\t00000000\t00000000\t0\t"
+        "0001fe00\tfffffffe\t00000001"]
+    block = bytes(446) + bytes.fromhex(
+        "000a09020e4f0c430080000000001000004f0d4376feffff008010000000000200feffff76feffff00801002000000"
+        "0400feffff0ffeffff008010060080650155aa")
+    found = disks.build(lines, lambda d, u, o, n: block if o == 0 else bytes(n))
+    text = disks.text(found)
+    names = [p.name for p in found[0].partitions]
+    assert names.count("MBR2") == 1 and "MBR1" not in names, names  # MBR1 is BOOT
+    assert "overlap" not in text, text
+    assert "MBR2 holds an Amiga disk of its own (PiStorm)" in text
+    assert "MBR1 is in the partition table" not in text and "MBR4 is in the partition table" not in text
+    assert "FAT ends 192 MB past the end of the disk" in text  # true on that card

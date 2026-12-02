@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Λίγη μνήμη",
  "nt_ev_offline": "Δεν απαντά",
- "nt_ev_agent": "Από τον πράκτορα ΤΝ"
+ "nt_ev_agent": "Από τον πράκτορα ΤΝ",
+ "dk_mbr_amiga": "Το {name} περιέχει δικό του δίσκο Amiga (PiStorm)· το {device} τον δείχνει ως άλλη μονάδα."
 }

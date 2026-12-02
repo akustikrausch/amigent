@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Muisti vähissä",
  "nt_ev_offline": "Ei vastaa",
- "nt_ev_agent": "Tekoälyagentilta"
+ "nt_ev_agent": "Tekoälyagentilta",
+ "dk_mbr_amiga": "{name} sisältää oman Amiga-levyn (PiStorm); {device} näyttää sen toisena yksikkönä."
 }

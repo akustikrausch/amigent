@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Мало памяти",
  "nt_ev_offline": "Не отвечает",
- "nt_ev_agent": "От ИИ-агента"
+ "nt_ev_agent": "От ИИ-агента",
+ "dk_mbr_amiga": "{name} содержит собственный диск Amiga (PiStorm); {device} показывает его как отдельное устройство."
 }

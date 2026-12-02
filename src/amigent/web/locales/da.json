@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Lav hukommelse",
  "nt_ev_offline": "Svarer ikke",
- "nt_ev_agent": "Fra AI-agenten"
+ "nt_ev_agent": "Fra AI-agenten",
+ "dk_mbr_amiga": "{name} rummer sin egen Amiga-disk (PiStorm); {device} viser den som en anden enhed."
 }

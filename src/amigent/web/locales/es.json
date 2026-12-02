@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Poca memoria",
  "nt_ev_offline": "No responde",
- "nt_ev_agent": "Del agente de IA"
+ "nt_ev_agent": "Del agente de IA",
+ "dk_mbr_amiga": "{name} contiene un disco Amiga propio (PiStorm); {device} lo muestra como otra unidad."
 }

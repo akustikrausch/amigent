@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Málo pamäte",
  "nt_ev_offline": "Neodpovedá",
- "nt_ev_agent": "Od AI agenta"
+ "nt_ev_agent": "Od AI agenta",
+ "dk_mbr_amiga": "{name} obsahuje vlastný disk Amigy (PiStorm); {device} ho zobrazuje ako ďalšiu jednotku."
 }

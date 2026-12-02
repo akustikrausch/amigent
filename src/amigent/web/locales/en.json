@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Memory low",
  "nt_ev_offline": "Not answering",
- "nt_ev_agent": "From the AI agent"
+ "nt_ev_agent": "From the AI agent",
+ "dk_mbr_amiga": "{name} holds an Amiga disk of its own (PiStorm); {device} shows it as another unit."
 }

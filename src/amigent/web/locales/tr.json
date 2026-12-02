@@ -507,5 +507,6 @@
  "nt_ev_guru": "Guru",
  "nt_ev_memory": "Bellek az",
  "nt_ev_offline": "Yanıt vermiyor",
- "nt_ev_agent": "Yapay zekâ ajanından"
+ "nt_ev_agent": "Yapay zekâ ajanından",
+ "dk_mbr_amiga": "{name} kendi Amiga diskini içerir (PiStorm); {device} onu ayrı bir birim olarak gösterir."
 }

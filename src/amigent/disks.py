@@ -338,6 +338,10 @@ def parse_rdb(read_block, device: str, unit: int, sector: int = 512) -> tuple[di
     return rdb, parts, findings
 
 
+MBR_PISTORM = 0x76  # a whole Amiga disk with its own RDB, which Emu68's driver shows as a unit
+MBR_EXTENDED = (0x05, 0x0F, 0x85)  # containers for logical partitions
+
+
 def parse_mbr(block: bytes, device: str, unit: int) -> list[Partition]:
     """The four primary entries of a PC partition table, as partitions."""
     if len(block) < 512 or block[510:512] != b"\x55\xAA":
@@ -374,6 +378,8 @@ def merge(disk: Disk, dos: list[Partition], stored: list[Partition], rdb_finding
     by_name = {p.name.upper(): p for p in mine}
     out = []
     for s in stored:
+        if s.source == "mbr":
+            continue  # PC partition tables come after, matched by place
         p = by_name.pop(s.name.upper(), None)
         if p is None:
             if s.flags & 2:
@@ -400,7 +406,18 @@ def merge(disk: Disk, dos: list[Partition], stored: list[Partition], rdb_finding
             disk.findings.append(Finding("mountlist", f"{p.name} is mounted but not in the disk's partition "
                                          "table (from a Mountlist?)", name=p.name))
         out.append(p)
-    out.extend(s for s in stored if s.source == "mbr")
+    for s in (s for s in stored if s.source == "mbr"):
+        same = next((p for p in out if p.source != "mbr" and p.offset == s.offset and p.length == s.length), None)
+        if same is not None:
+            continue  # the mounted partition is this entry
+        if s.dostype == MBR_PISTORM:
+            disk.findings.append(Finding("mbr_amiga", f"{s.name} holds an Amiga disk of its own (PiStorm); "
+                                         f"{disk.device} shows it as another unit", name=s.name, device=disk.device))
+        elif s.dostype not in MBR_EXTENDED and not any(p.offset >= s.offset and p.end <= s.end
+                                                        for p in out if p.source != "mbr"):
+            disk.findings.append(Finding("not_mounted", f"{s.name} is in the partition table but not "
+                                         "mounted", name=s.name))
+        out.append(s)
     disk.partitions = sorted(out, key=lambda p: (p.offset, p.name))
     check_layout(disk)
 
@@ -410,6 +427,10 @@ def check_layout(disk: Disk) -> None:
     parts = [p for p in disk.partitions if p.length > 0]
     for i, a in enumerate(parts):
         for b in parts[i + 1:]:
+            inside = [x for x, y in ((a, b), (b, a)) if x.source == "mbr" and x.dostype in MBR_EXTENDED
+                      and y.offset >= x.offset and y.end <= x.end]
+            if inside:
+                continue  # an extended entry holds the logical partitions
             if b.offset < a.end and a.offset < b.end:
                 size = _mb(min(a.end, b.end) - max(a.offset, b.offset))
                 disk.findings.append(Finding("overlap", f"{b.name} starts before {a.name} ends: they overlap "
@@ -491,15 +512,24 @@ def bar(disk: Disk, width: int = 60) -> str:
     if not size:
         return ""
     cells = ["."] * width
+    owner: list = [None] * width
     for p in disk.partitions:
+        if p.source == "mbr" and p.dostype in MBR_EXTENDED:
+            continue  # only a container: its logical partitions are drawn
         a = p.offset * width // size
-        b = max(a + 1, -(-p.end * width // size))
+        b = max(a + 1, p.end * width // size)  # neighbours do not share their border cell
+        mine = []
         for i in range(a, min(b, width)):
-            cells[i] = "#" if cells[i] != "." else "="
-        label = p.name[:max(0, b - a - 1)]
-        for k, ch in enumerate(label):
-            if a + k < width and cells[a + k] == "=":
-                cells[a + k] = ch
+            o = owner[i]
+            if o is None:
+                cells[i], owner[i] = "=", p
+                mine.append(i)
+            elif o.offset < p.end and p.offset < o.end:  # a real overlap
+                cells[i] = "#"
+            # else a small neighbour holds the cell already
+        label = p.name[:max(0, len(mine) - 1)]
+        for k, ch in zip(mine, label):
+            cells[k] = ch
     return "[" + "".join(cells) + "]"
 
 
