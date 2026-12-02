@@ -33,6 +33,8 @@ LOADED, PEEK, TASKS, TASKCTL, POKE, TRACE = 38, 39, 40, 41, 42, 43  # protocol 6
 LOCKS, CPU, DRAG, QUIET = 44, 45, 46, 47  # protocol 6, "probe" in SYSINFO
 EMU68 = 48  # protocol 6, "emu68" in SYSINFO (amigentd 1.5.0)
 AUDIO = 49  # protocol 6, "audio=49" in SYSINFO (Apollo ARNE mix, amigentd 1.6.0)
+FLIGHT, STUCK = 55, 56  # protocol 6, "flight=1" and "stuck=1" in SYSINFO (amigentd 1.7.0)
+
 # 50 and 51 belong to another change.
 DEVICES, RAWREAD, BLOCKSUM = 52, 53, 54  # protocol 6, "disks" in SYSINFO (amigentd 1.7.0, ALLOWDISKS)
 RAW_MAX = 1 << 20  # RAWREAD: most bytes at once
@@ -63,7 +65,7 @@ def pc_outdated(protocol: int) -> str:
 # channel itself, its packing level, and the requests that only look. LOADED and
 # TASKS exist from protocol 6 on; below it their numbers mean nothing.
 READ_ONLY_COMMANDS = frozenset({CMD_AUTH, CMD_CHANNEL, COMPRESS, SYSINFO, DIR, TEXT})
-READ_ONLY_COMMANDS_6 = frozenset({LOADED, TASKS})
+READ_ONLY_COMMANDS_6 = frozenset({LOADED, TASKS, FLIGHT, STUCK})
 READ_ONLY_CODE = -1  # not the Amiga's answer: the request never left this PC
 
 
@@ -110,6 +112,10 @@ def feature_opcode(protocol: int, feature: str, info: dict | None = None) -> int
         return None if info.get("trace") == "0" else TRACE
     if feature == "POKE":
         return POKE
+    if feature == "FLIGHT" and info.get("flight") == "1":
+        return FLIGHT
+    if feature == "STUCK" and info.get("stuck") == "1":
+        return STUCK
     if feature in ("LOCKS", "CPU", "DRAG", "QUIET") and info.get("probe") == "1":
         return {"LOCKS": LOCKS, "CPU": CPU, "DRAG": DRAG, "QUIET": QUIET}[feature]
     return None
@@ -421,7 +427,7 @@ class AmigaChannel(VolumeFlush):
                 raise AmigaError("amigentd refused a command channel")
             self.banner = f"amigentd protocol {self.protocol}"
             self.zlevel = 0
-            self._notes = self._read_from = None  # a new amigentd may answer now
+            self._notes = self._read_from = self._v17 = None  # a new amigentd may answer now
             self._audio_opcode = 0
             self._disks = None
             if self.protocol >= PACK_PROTOCOL:
@@ -540,6 +546,8 @@ class AmigaChannel(VolumeFlush):
             size = struct.unpack(">H", self._exact(2))[0]
             message = self._exact(size).decode(ENCODING)
             suffix = re.search(r"\[(\d+)\]$", message)
+            if status == 2 and "file system" in message:  # amigentd 1.7.0 let go of a hung DOS call
+                message += "; amiga_stuck shows what hangs"
             raise AmigaError(dos_text(message) or f"error {status}", status,
                              int(suffix[1]) if suffix else None)
 
@@ -929,6 +937,26 @@ class AmigaChannel(VolumeFlush):
         self._sock.settimeout(self.timeout)
         opcode = self._audio_opcode or self._apollo_opcode("ARNE audio", "AUDIO")
         self._header(opcode, arg=2)
+
+    def _need_flight(self, what: str, feature: str) -> int:
+        self._need6(what)
+        if getattr(self, "_v17", None) is None:
+            self._v17 = self.sysinfo()
+        opcode = feature_opcode(self.protocol, feature, self._v17)
+        if opcode is None:
+            raise AmigaError(f"{what} needs amigentd 1.7.0 or newer; run amigent-setup --update")
+        return opcode
+
+    def flight(self, since: int = 0) -> list[str]:
+        """FLIGHT lines (X, B, S, T): the flight recorder's snapshots after number since."""
+        opcode = self._need_flight("the flight recorder", "FLIGHT")
+        since &= 0xFFFFFFFF
+        return self._one(Request(opcode, "", 0, 0, since >> 16, since & 0xFFFF, read=_read_text))
+
+    def stuck(self) -> list[str]:
+        """STUCK lines (N, C, F, H, P): channels, hung file calls, handlers and their requests."""
+        opcode = self._need_flight("looking for what hangs", "STUCK")
+        return self._one(Request(opcode, "", read=_read_text))
 
     # disks (1.7.0): read only, and only when amigentd runs with ALLOWDISKS
 

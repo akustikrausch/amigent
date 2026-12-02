@@ -24,7 +24,7 @@ except ImportError:  # mcp before 1.7: no annotations, the allowlist below works
 from . import aminet, files, install, inventory, locks, machines, notes, others, pack, pictures, screentext
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
-from . import capture, copyplan, display, emu68net, noos, pace, serial_log
+from . import capture, copyplan, display, emu68net, flight, hangs, noos, pace, serial_log
 from . import diskimage, disks
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
@@ -96,13 +96,13 @@ INSTRUCTIONS = """Amigent operates registered Amigas.
 # A tool not named here is not offered and not run: new tools stay out until audited.
 READ_ONLY = safety.read_only()
 READ_ONLY_TOOLS = frozenset({"amiga_pointer", "amiga_list", "amiga_screen_text", "amiga_tasks", "amiga_loaded",
-                             "amiga_notes", "amiga_installs"})
+                             "amiga_notes", "amiga_installs", "amiga_flight", "amiga_stuck"})
 # MCP annotations are hints for the client, never the enforcement. Only the
 # read-only server gives them, where every tool it offers was audited to only look;
 # the default server makes no claim, so it stays as it was.
 READ_ONLY_INSTRUCTIONS = """Amigent looks at registered Amigas, read-only (AMIGENT_READ_ONLY).
 - The server enforces it: only amiga_list, amiga_pointer, amiga_screen_text, amiga_loaded,
-  amiga_tasks, amiga_notes and amiga_installs exist, and the line to the Amiga
+  amiga_tasks, amiga_flight, amiga_stuck, amiga_notes and amiga_installs exist, and the line to the Amiga
   takes only the read commands they use. Nothing is run, changed or written on
   the Amiga; when a request needs that, tell the user it needs the server
   without AMIGENT_READ_ONLY.
@@ -113,6 +113,8 @@ READ_ONLY_INSTRUCTIONS = """Amigent looks at registered Amigas, read-only (AMIGE
 - amiga_screen_text for what is on the screen, window by window.
 - amiga_loaded for what really runs (a driver, a library version); amiga_tasks
   for the tasks, their state and stack.
+- amiga_flight for what happened in the last minutes (load, starved tasks, a
+  hung disk); amiga_stuck for what hangs right now.
 - amiga_notes(topic) for what was learned earlier about a program; amiga_installs
   for the installations recorded on this Amiga."""
 if READ_ONLY:
@@ -525,6 +527,9 @@ def amiga_status() -> str:
         report["notes"] = said
     if uptime.restarted(said) or info.get("last_alert"):
         report["before_it_went_away"] = _postmortem(before, info, tasks)
+    if hang := hangs.status_line(info):
+        report["hang"] = hang
+    _flight_pull(info)
     report["system"] = _system_facts()
     if info.get("emu68") == "1":  # amigentd 1.5.0 found Emu68: the Pi's health in one line
         _emu68_status(report)
@@ -618,6 +623,9 @@ def _postmortem(before: dict, info: dict, tasks: str | None) -> dict:
     serial = _serial_tail(before=started) if started else []
     if serial:
         out["serial_before_restart"] = serial
+    kept = flight.stored(_amiga_name())
+    if kept:  # read before the restart: this status pulls the new run's only afterwards
+        out["flight_recorder"] = flight.describe({"head": {}, "snaps": kept, "before": []}, 5)
     if not out:
         out["note"] = "nothing recorded from before; the journal starts with this version"
     return out
@@ -2026,6 +2034,93 @@ def amiga_screen_modes(action: str = "list", modes: str = "", depth: int = 0, bo
     return (f"did {what}. The settings from before are in {graphics.UNDO} (undo: "
             "amiga_screen_modes(action='undo', confirm=True)). Picasso96 reads them when it starts: "
             "restart the Amiga (amiga_restart) for the change to count.")
+
+
+FLIGHT_PULL_EVERY = 60.0  # seconds between amiga_status's looks at the flight recorder
+_flight_pulled: dict[str, tuple[float, int, int]] = {}  # host: (when, amigentd start, last number)
+
+
+def _flight_pull(info: dict) -> None:
+    """Keep on this PC what the flight recorder holds, a little at a time, for an Amiga that
+    does not come back. Never fails amiga_status."""
+    if info.get("flight") != "1":
+        return
+    host = _session().host
+    when, start, seq = _flight_pulled.get(host, (0.0, 0, 0))
+    if time.monotonic() - when < FLIGHT_PULL_EVERY:
+        return
+    try:
+        data = flight.parse(_with_ctl(lambda: _session().ctl.flight(seq)))
+        head = data["head"]
+        now_start = head["clock"] - head["ms"] // 1000 if head else 0
+        if seq and abs(now_start - start) > 5:  # amigentd started again: all from its first
+            data = flight.parse(_with_ctl(lambda: _session().ctl.flight(0)))
+        flight.store(_amiga_name(), data["snaps"])
+        last = max([s["seq"] for s in data["snaps"]] or [0 if abs(now_start - start) > 5 else seq])
+        _flight_pulled[host] = (time.monotonic(), now_start, last)
+    except (AmigaError, AttributeError, OSError, KeyError, ValueError):
+        _flight_pulled[host] = (time.monotonic(), start, seq)
+
+
+@mcp.tool()
+def amiga_flight(minutes: int = 10) -> str:
+    """What happened on the Amiga in the last minutes, in plain words, from the
+    flight recorder in amigentd: the busiest tasks with their priorities, a task
+    that ran without waiting and the ones that got no time because of it, free
+    memory, a file system that hung, the front screen and window, the last
+    requests. For a freeze or a stutter after the fact, and as a monitor over
+    hours without network traffic. After a restart it also shows the copy saved
+    before (in T: by default, which only an amigentd restart survives; amigentd
+    FLIGHTFILE puts it on a disk). When the Amiga does not answer, it shows what
+    this PC read last. Needs amigentd 1.7.0.
+    """
+    minutes = max(1, min(int(minutes), 24 * 60))
+    name = _amiga_name()
+    try:
+        lines = _with_ctl(lambda: _session().ctl.flight(0))
+    except AttributeError:
+        raise AmigaError("the flight recorder needs amigentd 1.7.0; run amigent-setup --update") from None
+    except AmigaError as e:
+        kept = flight.stored(name)
+        if not kept or e.code is not None:
+            raise
+        return (f"The Amiga does not answer ({e}). What this PC read from its flight recorder last:\n"
+                + flight.describe({"head": {}, "snaps": kept, "before": []}, minutes))
+    data = flight.parse(lines)
+    try:
+        flight.store(name, data["snaps"])
+    except OSError:
+        pass
+    return flight.describe(data, minutes)
+
+
+@mcp.tool()
+def amiga_stuck() -> str:
+    """What hangs on the Amiga right now: a file system (disk, network
+    volume) that leaves requests waiting, since when, which programs wait for
+    it and for what (Read, Lock...); file calls amigentd gave up on (they answer
+    "timeout" and are left to a helper); a requester the Amiga put up, with its
+    text, to answer with amiga_click_text; and what can be done. Asks on a
+    connection of its own, so it works while other commands hang; amigentd keeps
+    a spare channel for it. Needs amigentd 1.7.0.
+    """
+    ctl = _session().ctl
+    if not hasattr(ctl, "_channel"):
+        raise AmigaError("amiga_stuck needs amigentd 1.7.0")
+    channel = ctl._channel()
+    channel.timeout = 20.0
+    try:
+        try:
+            lines = channel.stuck()
+        except AttributeError:
+            raise AmigaError("amiga_stuck needs amigentd 1.7.0; run amigent-setup --update") from None
+        try:
+            reqs = hangs.requesters(channel.screen_text())
+        except AmigaError:
+            reqs = None
+    finally:
+        channel.close()
+    return hangs.describe(hangs.parse(lines), reqs)
 
 
 @mcp.tool()

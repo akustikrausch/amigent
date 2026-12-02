@@ -8,6 +8,7 @@ keyboard; up to four more run commands and move files, see
 ## starting
 
     amigentd [PORT <n>] [SETUP] [KEY <file>] [QUIET] [TLSONLY] [NOTEXT] [NODEBUG]
+             [FILEWAIT <s>] [FLIGHT <s>] [FLIGHTFILE <file>] [FLIGHTSAVE <min>]
     amigentd FOLLOW <pipe> TO <file>         (job helper, see below)
     amigentd EMU68JIT <reg:value:mask,...>   (JIT settings, see emu68)
 
@@ -18,11 +19,17 @@ Running, it answers on the ARexx port `AMIGENT`, see [arexx](#arexx).
 `S:amigent.key`, see [key](#key). `QUIET` keeps it from saying anything, errors
 included. `TLSONLY` closes the plain port to other machines whether or not the TLS
 port opened, see [TLS](#tls). `NOTEXT` and `NODEBUG` leave out recording the text
-programs draw and their debug output, see [hooks](#hooks). The service runs at priority 2, waits at boot until
+programs draw and their debug output, see [hooks](#hooks). From 1.7.0 `FILEWAIT`
+sets the seconds a DOS call of a file command may take (default 20, `0` no limit, see
+[file time limit](#file-time-limit)); `FLIGHT` the seconds between flight recorder
+snapshots (default 10, `0` off), `FLIGHTFILE` where its copy goes (default
+`T:amigent-flight`) and `FLIGHTSAVE` every how many minutes (default 5, `0` only after
+something odd), see [flight](#flight). The service runs at priority 2, waits at boot until
 `bsdsocket.library` is there, and quits on Ctrl-C.
 
 Started from Workbench, the same come from the icon's tool types: `PORT=<n>`,
-`SETUP`, `KEY=<file>`, `QUIET`, `TLSONLY`, `NOTEXT`, `NODEBUG`. Tool types in brackets, like `(SETUP)`, are
+`SETUP`, `KEY=<file>`, `QUIET`, `TLSONLY`, `NOTEXT`, `NODEBUG`, `FILEWAIT=<s>`, `FLIGHT=<s>`,
+`FLIGHTFILE=<file>`, `FLIGHTSAVE=<min>`. Tool types in brackets, like `(SETUP)`, are
 off. When it can't start (no OS 2.04, port taken, out of memory) it says so in a
 requester, unless `QUIET` is set. A port that is taken is tried for a minute
 first, as at boot.
@@ -469,6 +476,11 @@ it never takes over or holds up the screen client, a new screen client doesn't
 drop it, and a long command on one channel doesn't stop the others. Up to four
 channels can be open. A fifth pushes out the one that has been idle longest; if
 all four are busy it gets `1` and is closed. Channels have no idle limit.
+From 1.7.0 there is a spare fifth slot: when all four are busy, a new channel
+gets it, but it only takes commands that look (PING, SYSINFO, TEXT, COMPRESS,
+NOTE, DEBUGLOG, LOADED, PEEK, TASKS, TASKCTL, LOCKS, CPU, QUIET, PAUSE, FLIGHT,
+STUCK, EMU68 without arg 1, EXEC with a timeout); others get status `1` after
+their payload was taken. Only when the spare one is busy too is a newcomer refused.
 
 Requests use the same 10 byte header, followed by their payload. Every reply
 starts with `u8 status`: `0` for success, followed by what the command returns;
@@ -514,6 +526,8 @@ else.
 | 52 | DEVICES | bit 0: also try units 0-7 | | | text, see [disks](#disks) (amigentd 1.7.0, `disks` in SYSINFO, only with `ALLOWDISKS`) |
 | 53 | RAWREAD | | x = name length, y = unit | `<offset hex> <length hex> <device>` | `u32 length`, the bytes, `u32 CRC-32`, `u32 Adler-32`; see [disks](#disks) |
 | 54 | BLOCKSUM | | x = name length, y = unit, w/h = group size high/low | as RAWREAD | `u32 length`, 8 bytes per group; see [disks](#disks) |
+| 55 | FLIGHT | | w/h = only snapshots after this number, high/low | | text, see [flight](#flight) (1.7.0, `flight=1` in SYSINFO) |
+| 56 | STUCK | | | | text, see [stuck](#stuck) (1.7.0, `stuck=1` in SYSINFO) |
 
 PING and [PAUSE](#pause) work on a channel too. Other screen commands (1-18) get status `1`
 and the text `not on a command channel`; for PUT, RUN and AUTH the service first
@@ -609,6 +623,12 @@ separated by tabs.
   that tool type), `0` otherwise. A client never sends opcodes 52-54 to an
   amigentd without the key: an older one would not take the name and the
   stream would lose its place.
+- From amigentd 1.7.0 SYSINFO also has `flight` and `stuck`, `1` when FLIGHT and
+  STUCK are understood (and file calls have their time limit and the spare channel
+  is there); `filewait`, the seconds of that limit (`0`: none); `flight_secs`, the
+  seconds between snapshots (`0`: the recorder is off); `hung`, how many file calls
+  and file systems hang right now, and when that is not `0`, `hung_secs` and
+  `hung_what` for the oldest.
 - From amigentd 1.6.0 SYSINFO also has `pointer`, the mouse pointer on the front
   screen and that screen's size: `x<TAB>y<TAB>width<TAB>height` in signed
   screen pixels.
@@ -629,17 +649,91 @@ separated by tabs.
 LOADED lists what is in memory, under Forbid, one line per entry:
 
     L|D|R  name  version  revision  open_count  base  neg_size  pos_size  id_string
-    H  task  command  hunk  start  size
+    H  task  command  hunk  start  size  [how  task_address  from  seconds  early]
     M  name  version  start  end
 
 `L` libraries, `D` devices, `R` resources from exec's lists (a resource that
 is a bare node has zeros); base, start and end in 8 hex digits. `H` lines are
 the hunks of every process that runs a program: the Shell's `cli_Module`, or
 the seglist a Workbench start or `CreateNewProc()` gave it; the size is that
-of the code, without the size and link longs. `M` lines are the resident
+of the code, without the size and link longs. From 1.7.0 a Workbench start is
+found through its start message: the C startup code keeps it on the program's
+stack for `main(0, msg)`, so amigentd looks at the top kilobyte of the stack of
+each process without a Shell for a `WBStartup` whose `sm_Process` is that
+process's port, and takes `sm_Segment`; then the command is the tool's name
+(`wa_Name`). The five fields after size are new in 1.7.0: how (`cli`, `wb` or
+`proc` for `pr_SegList`), the task's address in hex, the volume of its
+directory (`Work:`, or empty), the seconds since amigentd first saw it, and
+`1` when it ran already at amigentd's first look. Older clients read the first
+six fields only. `M` lines are the resident
 modules, from ROM and from disk (`rt_MatchTag` to `rt_EndSkip`). With them a
 client names an address: a program's hunk and offset, a library function
 through its jump table (read with PEEK), or a resident module.
+
+### file time limit
+
+From 1.7.0 every DOS call of READ, WRITE, DIR, STAT, TREE, CHECKSUM, DELETE,
+RENAME, MAKEDIR and VOLUMES, and EXEC's directory, goes through a helper
+process of the channel (`amigentd file`, priority 1, `pr_WindowPtr` -1). The
+channel waits at most `FILEWAIT` seconds for each call. When that runs out,
+the helper stays with the call and the command answers status `2` with
+`timeout: <call> <path> - no answer from the file system in time; it is left
+to a helper`; a READ whose size is out already closes the channel instead.
+Buffers and FileInfoBlocks the file system writes into belong to the helper,
+and when the call returns at last the helper closes what the command left
+open and ends. Until then, calls on the same volume fail at once with that
+status, and with eight hung helpers every file call does. VOLUMES leaves a
+volume that hangs out of its list. An amigentd with hung helpers waits for
+them when it quits, as for an EXEC runner.
+
+### stuck
+
+STUCK asks without taking any lock but `AttemptLockDosList`, which it skips
+when busy; the rest is read under Forbid.
+
+    N  now_ms  file_wait  hung  channels_busy  spare_in_use
+    C  slot  busy  busy_ms  command  spare
+    F  slot  busy|hung  ms  helper  what
+    H  device  port  task  task_name  run|ready|wait|?  priority  sig_wait  queued  stuck_ms
+    P  device  packet  type  arg1  arg2  arg3  waiter  waiter_name
+
+`C` lines are the open channels and their command numbers; `F` the file calls
+out now (`hung` once the channel let go). `H` lines are the DOS devices with a
+handler process: `stuck_ms` is how long the first request in its port has
+been first, as far as amigentd looked (the flight recorder looks every
+window), `0` when none waits; amigentd counts a handler as hung from 15
+seconds on. `P` lines are up to 8 of the DOS packets waiting in that port:
+`dp_Type`, the first three arguments in hex, and the task whose reply port
+it names. A packet the handler took already is not in its port.
+
+### flight
+
+A process at priority 30 (`amigentd flight`) wakes every 100 ms (200 ms
+without a 68020) and notes which task heads `TaskReady` (it ran) and which
+others are in it (they wanted to). Every `FLIGHT` seconds that window becomes
+a snapshot in a ring of 40. After a task above priority 0 that ran 95 % of a
+window, a task that was ready 80 % of a window and got nothing, free memory
+that fell by an eighth (and 64 KB), the sampler itself more than a second
+late, or a handler that hangs, and after 90 % load in two windows running,
+the next six windows last 2 seconds with a tick of 20 ms. The ring is copied
+to `FLIGHTFILE` (written as `<file>.new`, then renamed) by a process of its
+own every `FLIGHTSAVE` minutes and after an odd window, at most once a
+minute; at the start amigentd reads the last copy back. FLIGHT answers:
+
+    X  now_ms  clock  seconds  tick  fine  last_number  file  save_minutes
+    B  <a line of the saved copy>          (when w/h is 0)
+    S  number  ms  clock  flags  samples  tick  idle  gap_ms  chip  fast  largest  requests
+       front_screen  active_window  last_request  devices  stuck
+    T  number  task  priority  got  wanted  r|w|g  sig_wait  name
+
+`clock` is seconds since 1978-01-01 by the Amiga's clock, `ms` since amigentd
+started. Flags: 1 fine, 2 load (a task 90 %), 4 a task above 0 that never let
+others run, 8 a task got no time, 16 memory fell, 32 the sampler was late
+(`gap_ms`, 65535 for more), 64 a handler hangs (`stuck` names it and the
+seconds), 128 the first window. `T` lines are up to five tasks: those that
+starved, the highest priority one that ran, then the busiest; `got` and
+`wanted` count samples, the state is at the window's end (`g`: gone). The
+saved copy has an `R  clock  ms` line, then `S` and `T` lines as above.
 
 ### tasks
 

@@ -5,6 +5,25 @@ Versions follow [semver](https://semver.org). The number lives in
 
 ## 1.7.0 (unreleased)
 
+- Flight recorder: amigentd keeps a ring of snapshots (load per task with priorities,
+  tasks that got no time, free memory, front screen and window, the last request, open
+  devices, hung file systems), sampled cheaply and finer after something odd. A copy goes
+  to `T:amigent-flight` every few minutes (`FLIGHTFILE`, `FLIGHTSAVE`, `FLIGHT` change
+  it); amigentd reads it back when it starts. `amiga_flight` tells the last minutes in
+  plain words; `amiga_status` keeps a copy on the PC now and then, shown when the Amiga
+  restarted or does not answer. (#69)
+- File commands (READ, WRITE, DIR, STAT, TREE, CHECKSUM, DELETE, RENAME, MAKEDIR,
+  VOLUMES) get a time limit for each DOS call, 20 seconds (`FILEWAIT`). A file system that
+  does not answer leaves the work to a helper, and the command answers `timeout`; later
+  calls on that volume fail at once until it answers. A fifth channel is kept for
+  commands that only look, so the Amiga can always be asked what is wrong. `amiga_stuck`
+  names the file system, since when, who waits and for what, a requester on the screen,
+  and what can be done; `amiga_status` says in one line when something hangs. (#70)
+- `amiga_loaded('programs')` lists programs started from Workbench too, with their hunks,
+  found through the start message Workbench gives them; each program says how it was
+  started, from which volume, and since when amigentd sees it.
+  `amiga_memory(task=…, hunk=…)` and `amiga_where` work for them, and two programs of
+  one name stay apart. (#82)
 - `amiga_screenshot_color` refuses an empty, negative or impossibly large region with a
   clear message. A width or height of 0 ended in an internal error.
 - `amiga_job` sees a redirection anywhere on the line, as the Shell does, and leaves it
