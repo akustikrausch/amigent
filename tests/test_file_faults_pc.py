@@ -74,7 +74,7 @@ class FaultyAmiga(FakeAmiga):
                     data[len(data) // 2] ^= 0x5A
                 return self.ok(struct.pack(">I", len(data)) + bytes(data))
             raise AssertionError(f"no read-back for command {cmd}")
-        answer = super()._channel(rd, cmd, arg, x, y, w, h)  # line gone after: done, no answer
+        super()._channel(rd, cmd, arg, x, y, w, h)  # line gone after: done, no answer
         raise OSError("the line went after the request")
 
 
@@ -138,7 +138,6 @@ def test_put_one_file_with_a_fault_at_every_request(amiga, tmp_path, new):
             got = amiga.files["Work:d/file"]
             assert got in (OLD, new), (step, action)
             if error is None:
-                assert got == new or "already there" not in said, (step, action)
                 assert got == new, (step, action, said)
             label = f"{NAMES[step[0]]} #{step[1]}"
             record("pc", "put file", action, label, "complete" if got == new else "old kept")
