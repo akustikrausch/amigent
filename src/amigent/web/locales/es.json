@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd funciona con TLSONLY y AmiSSL funciona, pero S:amigent-tls.pem no se carga, así que su puerto cifrado está cerrado y rechaza a todos los demás ordenadores. Repáralo en el propio Amiga: borra S:amigent-tls.pem y ejecuta amigent-repair desde la carpeta de Amigent, o inicia allí amigentd SETUP y vuelve a ejecutar amigent-setup.",
  "reason_tls_mismatch": "El certificado TLS del Amiga no coincide con el guardado; vuelve a ejecutar amigent-setup.",
  "reason_pin_ambiguous": "Dos Amigas guardados comparten esta dirección y sus certificados TLS son distintos; corrige la dirección en Tus Amigas o vuelve a ejecutar amigent-setup.",
- "reason_machine_changed": "El Amiga ha cambiado; vuelve a seleccionarlo en Tus Amigas."
+ "reason_machine_changed": "El Amiga ha cambiado; vuelve a seleccionarlo en Tus Amigas.",
+ "report": "Informe de problema…",
+ "report_title": "Informe de problema",
+ "report_intro": "Un archivo con las versiones, la conexión, las últimas llamadas y errores, y los datos del sistema del Amiga. Revísalo aquí primero. No se envía nada; tú adjuntas el archivo donde quieras.",
+ "report_show": "Mostrar tal cual (si no, marcadores):",
+ "report_names": "Nombres",
+ "report_addresses": "Direcciones",
+ "report_paths": "Carpetas de este PC",
+ "report_picture": "Captura de pantalla",
+ "report_never": "Las claves, tokens, contraseñas y claves privadas nunca se incluyen.",
+ "report_save": "Guardar informe",
+ "report_making": "Recopilando…",
+ "report_failed": "No se pudo crear el informe",
+ "report_saved": "Informe guardado. No se envió nada."
 }

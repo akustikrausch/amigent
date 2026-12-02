@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd TLSONLY ile çalışıyor ve AmiSSL de sorunsuz, ancak S:amigent-tls.pem yüklenmiyor; bu yüzden şifreli portu kapalı ve diğer tüm bilgisayarlar geri çevriliyor. Amiga'nın başında onarın: S:amigent-tls.pem dosyasını silin ve Amigent klasöründen amigent-repair komutunu çalıştırın ya da orada amigentd SETUP komutunu başlatıp amigent-setup komutunu yeniden çalıştırın.",
  "reason_tls_mismatch": "Amiga'nın TLS sertifikası kayıtlı olanla eşleşmiyor; amigent-setup komutunu yeniden çalıştırın.",
  "reason_pin_ambiguous": "Kayıtlı iki Amiga aynı adresi kullanıyor ve TLS sertifikaları farklı; adresi “Amiga'larınız” bölümünde düzeltin veya amigent-setup komutunu yeniden çalıştırın.",
- "reason_machine_changed": "Makine değişti; “Amiga'larınız” bölümünde yeniden seçin."
+ "reason_machine_changed": "Makine değişti; “Amiga'larınız” bölümünde yeniden seçin.",
+ "report": "Sorun raporu…",
+ "report_title": "Sorun raporu",
+ "report_intro": "Sürümler, bağlantı, son çağrılar ve hatalar ile Amiga'nın sistem verilerini içeren tek bir dosya. Önce burada kontrol edin. Hiçbir şey gönderilmez; dosyayı istediğiniz yere siz eklersiniz.",
+ "report_show": "Olduğu gibi göster (yoksa yer tutucular):",
+ "report_names": "Adlar",
+ "report_addresses": "Adresler",
+ "report_paths": "Bu PC'deki klasörler",
+ "report_picture": "Ekran görüntüsü",
+ "report_never": "Anahtarlar, belirteçler, parolalar ve özel anahtarlar asla eklenmez.",
+ "report_save": "Raporu kaydet",
+ "report_making": "Toplanıyor…",
+ "report_failed": "Rapor oluşturulamadı",
+ "report_saved": "Rapor kaydedildi. Hiçbir şey gönderilmedi."
 }

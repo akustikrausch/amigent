@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd gira con TLSONLY e AmiSSL funziona, ma S:amigent-tls.pem non si carica, quindi la sua porta crittografata è chiusa e tutti gli altri computer vengono respinti. Riparalo sull'Amiga stesso: elimina S:amigent-tls.pem ed esegui amigent-repair dalla cartella di Amigent, oppure avvia lì amigentd SETUP ed esegui di nuovo amigent-setup.",
  "reason_tls_mismatch": "Il certificato TLS dell'Amiga non corrisponde a quello salvato; esegui di nuovo amigent-setup.",
  "reason_pin_ambiguous": "Due Amiga salvati condividono questo indirizzo e i loro certificati TLS sono diversi; correggi l'indirizzo in I tuoi Amiga o esegui di nuovo amigent-setup.",
- "reason_machine_changed": "L'Amiga è cambiato; selezionalo di nuovo in I tuoi Amiga."
+ "reason_machine_changed": "L'Amiga è cambiato; selezionalo di nuovo in I tuoi Amiga.",
+ "report": "Segnalazione di problema…",
+ "report_title": "Segnalazione di problema",
+ "report_intro": "Un file con le versioni, la connessione, le ultime chiamate e gli errori, e i dati di sistema dell'Amiga. Controllalo qui prima. Non viene inviato nulla; alleghi tu il file dove vuoi.",
+ "report_show": "Mostra così come sono (altrimenti segnaposto):",
+ "report_names": "Nomi",
+ "report_addresses": "Indirizzi",
+ "report_paths": "Cartelle su questo PC",
+ "report_picture": "Schermata",
+ "report_never": "Chiavi, token, password e chiavi private non sono mai inclusi.",
+ "report_save": "Salva segnalazione",
+ "report_making": "Raccolta…",
+ "report_failed": "Impossibile creare la segnalazione",
+ "report_saved": "Segnalazione salvata. Non è stato inviato nulla."
 }

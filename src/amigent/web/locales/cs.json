@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd běží s TLSONLY a AmiSSL funguje, ale S:amigent-tls.pem se nenačte, a proto je jeho šifrovaný port zavřený a odmítá všechny ostatní počítače. Oprava přímo na Amize: smažte S:amigent-tls.pem a spusťte amigent-repair ze složky Amigent, nebo tam spusťte amigentd SETUP a znovu spusťte amigent-setup.",
  "reason_tls_mismatch": "TLS certifikát Amigy neodpovídá uloženému; znovu spusťte amigent-setup.",
  "reason_pin_ambiguous": "Dvě uložené Amigy sdílejí tuto adresu a mají různé TLS certifikáty; opravte adresu v okně Vaše Amigy, nebo znovu spusťte amigent-setup.",
- "reason_machine_changed": "Amiga se změnila; vyberte ji znovu v okně Vaše Amigy."
+ "reason_machine_changed": "Amiga se změnila; vyberte ji znovu v okně Vaše Amigy.",
+ "report": "Hlášení o problému…",
+ "report_title": "Hlášení o problému",
+ "report_intro": "Jeden soubor s verzemi, připojením, posledními voláními a chybami a systémovými údaji Amigy. Nejprve ho zkontrolujte zde. Nic se neodesílá; soubor přiložíte, kam chcete.",
+ "report_show": "Zobrazit beze změny (jinak zástupné texty):",
+ "report_names": "Názvy",
+ "report_addresses": "Adresy",
+ "report_paths": "Složky na tomto PC",
+ "report_picture": "Snímek obrazovky",
+ "report_never": "Klíče, tokeny, hesla a soukromé klíče nejsou nikdy zahrnuty.",
+ "report_save": "Uložit hlášení",
+ "report_making": "Shromažďuji…",
+ "report_failed": "Hlášení se nepodařilo vytvořit",
+ "report_saved": "Hlášení uloženo. Nic nebylo odesláno."
 }

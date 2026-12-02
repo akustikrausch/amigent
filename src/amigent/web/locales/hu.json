@@ -313,5 +313,18 @@
  "reason_no_certificate": "Az amigentd TLSONLY módban fut, és az AmiSSL működik, de az S:amigent-tls.pem nem töltődik be, ezért a titkosított portja zárva van, és minden más számítógépet elutasít. Javítsd az Amigán: töröld az S:amigent-tls.pem fájlt, és futtasd az amigent-repair parancsot az Amigent mappájából, vagy indítsd el ott az amigentd SETUP parancsot, és futtasd újra az amigent-setup parancsot.",
  "reason_tls_mismatch": "Az Amiga TLS-tanúsítványa nem egyezik a mentettel; futtasd újra az amigent-setup parancsot.",
  "reason_pin_ambiguous": "Két mentett Amigának ugyanez a címe, de eltér a TLS-tanúsítványuk; javítsd a címet Az Amigáid listában, vagy futtasd újra az amigent-setup parancsot.",
- "reason_machine_changed": "Megváltozott a gép; válaszd ki újra Az Amigáid listában."
+ "reason_machine_changed": "Megváltozott a gép; válaszd ki újra Az Amigáid listában.",
+ "report": "Hibajelentés…",
+ "report_title": "Hibajelentés",
+ "report_intro": "Egy fájl a verziókkal, a kapcsolattal, az utolsó hívásokkal és hibákkal, valamint az Amiga rendszeradataival. Előbb itt nézd át. Semmi sem lesz elküldve; a fájlt te csatolod, ahová szeretnéd.",
+ "report_show": "Megjelenítés változatlanul (különben helyettesítők):",
+ "report_names": "Nevek",
+ "report_addresses": "Címek",
+ "report_paths": "Mappák ezen a PC-n",
+ "report_picture": "Képernyőkép",
+ "report_never": "Kulcsok, tokenek, jelszavak és privát kulcsok soha nem kerülnek bele.",
+ "report_save": "Jelentés mentése",
+ "report_making": "Gyűjtés…",
+ "report_failed": "A jelentés nem készült el",
+ "report_saved": "Jelentés elmentve. Semmi sem lett elküldve."
 }

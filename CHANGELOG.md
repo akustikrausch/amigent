@@ -26,6 +26,17 @@ Versions follow [semver](https://semver.org). The number lives in
   Amiga's start arguments, key and TLS. After the restart the PC confirms the new one by
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
+- The keys move into the system's own store: DPAPI on Windows, the login keychain on
+  macOS, the Secret Service on Linux when `secret-tool` is there; WSL and other systems
+  keep the file. Existing keys move once, each read back first. `amigent-setup --keys`
+  shows where they are and moves them back into files; `--export-keys` and
+  `--import-keys` carry them to a second PC, encrypted with a pass phrase. (#76)
+- `amiga_report` and *Problem report…* in the remote desktop make one file for a bug
+  report: versions, the connection, the last calls with their errors and times, the
+  Amiga's system data and, if wanted, a screenshot. A preview comes first; names,
+  addresses and PC folders become placeholders unless chosen, and keys, tokens and
+  passwords are never in it. Nothing is sent anywhere. Failed calls now keep their
+  error text in the journal. (#77)
 
 - Disk images on the PC: `amiga_image_list` and `amiga_image_get` read hard disk
   images with an RDB, single partitions and floppies, OFS and FFS (also international

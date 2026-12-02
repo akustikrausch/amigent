@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd körs med TLSONLY och AmiSSL fungerar, men S:amigent-tls.pem går inte att läsa in, så dess krypterade port är stängd och alla andra datorer avvisas. Reparera vid Amigan: radera S:amigent-tls.pem och kör amigent-repair från Amigent-mappen, eller starta amigentd SETUP där och kör amigent-setup igen.",
  "reason_tls_mismatch": "Amigans TLS-certifikat stämmer inte med det sparade; kör amigent-setup igen.",
  "reason_pin_ambiguous": "Två sparade Amigor delar den här adressen och har olika TLS-certifikat; rätta adressen under Dina Amigor eller kör amigent-setup igen.",
- "reason_machine_changed": "Maskinen har ändrats; välj den igen under Dina Amigor."
+ "reason_machine_changed": "Maskinen har ändrats; välj den igen under Dina Amigor.",
+ "report": "Felrapport…",
+ "report_title": "Felrapport",
+ "report_intro": "En fil med versioner, anslutningen, de senaste anropen och felen samt Amigans systemdata. Kontrollera den här först. Inget skickas; du bifogar filen där du vill.",
+ "report_show": "Visa som de är (annars platshållare):",
+ "report_names": "Namn",
+ "report_addresses": "Adresser",
+ "report_paths": "Mappar på den här datorn",
+ "report_picture": "Skärmbild",
+ "report_never": "Nycklar, token, lösenord och privata nycklar tas aldrig med.",
+ "report_save": "Spara rapport",
+ "report_making": "Samlar in…",
+ "report_failed": "Rapporten kunde inte skapas",
+ "report_saved": "Rapport sparad. Inget skickades."
 }

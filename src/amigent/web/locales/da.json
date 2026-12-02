@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd kører med TLSONLY, og AmiSSL virker, men S:amigent-tls.pem kan ikke indlæses, så dens krypterede port er lukket, og alle andre computere afvises. Reparer det ved Amigaen: slet S:amigent-tls.pem, og kør amigent-repair fra Amigent-mappen, eller start amigentd SETUP der, og kør amigent-setup igen.",
  "reason_tls_mismatch": "Amigaens TLS-certifikat passer ikke til det gemte; kør amigent-setup igen.",
  "reason_pin_ambiguous": "To gemte Amigaer deler denne adresse, og deres TLS-certifikater er forskellige; ret adressen under Dine Amigaer, eller kør amigent-setup igen.",
- "reason_machine_changed": "Maskinen er ændret; vælg den igen under Dine Amigaer."
+ "reason_machine_changed": "Maskinen er ændret; vælg den igen under Dine Amigaer.",
+ "report": "Fejlrapport…",
+ "report_title": "Fejlrapport",
+ "report_intro": "Én fil med versioner, forbindelsen, de seneste kald og fejl samt Amigaens systemdata. Tjek den her først. Intet sendes; du vedhæfter selv filen, hvor du vil.",
+ "report_show": "Vis som de er (ellers pladsholdere):",
+ "report_names": "Navne",
+ "report_addresses": "Adresser",
+ "report_paths": "Mapper på denne pc",
+ "report_picture": "Skærmbillede",
+ "report_never": "Nøgler, tokens, adgangskoder og private nøgler medtages aldrig.",
+ "report_save": "Gem rapport",
+ "report_making": "Indsamler…",
+ "report_failed": "Rapporten kunne ikke laves",
+ "report_saved": "Rapport gemt. Intet blev sendt."
 }

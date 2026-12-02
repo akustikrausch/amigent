@@ -27,6 +27,7 @@ STATIC = {"ui.js": "text/javascript", "machines.js": "text/javascript", "machine
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_UPLOAD = 512 * 2**20
 MAX_MESSAGE = 1 << 20
+MAX_REPORT = 32 << 20  # the choices and, if wanted, the page's picture of the screen
 SEND_TIMEOUT = 5  # a page that stops reading must not hold the screen lock
 
 
@@ -215,7 +216,7 @@ class _Handler(TokenHandler):
         query = parse_qs(url.query)
         if not self._allowed(query) or url.path not in ("/api/upload", "/api/clipboard", "/api/address",
                                                        "/api/machines", "/api/connect", "/api/update",
-                                                       "/api/capture"):
+                                                       "/api/capture", "/api/report"):
             return self._reply(403, b"forbidden", "text/plain")
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -223,7 +224,7 @@ class _Handler(TokenHandler):
             size = -1
         if size < 0:
             return self._json(400, {"error": "length missing"})
-        if size > (MAX_UPLOAD if url.path == "/api/upload" else MAX_MESSAGE):
+        if size > {"/api/upload": MAX_UPLOAD, "/api/report": MAX_REPORT}.get(url.path, MAX_MESSAGE):
             return self._json(413, {"error": "file too large"})
         data = self.rfile.read(size)
         if url.path in ("/api/machines", "/api/connect", "/api/address"):
@@ -248,6 +249,8 @@ class _Handler(TokenHandler):
                     None if device is None else str(device), None if auto is None else bool(auto)))
             except (ValueError, AttributeError, OSError) as e:
                 return self._json(400, {"error": str(e)})
+        if url.path == "/api/report":
+            return self._report(data)
         if url.path == "/api/update":
             try:
                 return self._json(200, self.viewer.update_action(data.decode("utf-8", "replace").strip()))
@@ -266,6 +269,26 @@ class _Handler(TokenHandler):
         except (AmigaError, OSError) as e:
             return self._json(502, {"error": str(e)})
         self._json(409 if job.get("exists") else 200, job)
+
+    def _report(self, data: bytes) -> None:
+        """Preview as JSON, or with save the file itself; it goes to this page and nowhere else."""
+        try:
+            choices = json.loads(data or b"{}")
+            if not isinstance(choices, dict):
+                raise ValueError("Expected an object.")
+            rendered, made = self.viewer.problem_report(choices)
+        except (ValueError, TypeError, OSError, AmigaError) as e:
+            return self._json(400, {"error": str(e)})
+        if not choices.get("save"):
+            return self._json(200, {"text": rendered.text, "found": rendered.found})
+        body = rendered.data()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip" if rendered.picture else "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", f'attachment; filename="{rendered.name(made)}"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _capture_stream(self) -> None:
         """The capture device as multipart JPEG, which an <img> shows as it comes (#3)."""

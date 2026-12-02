@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd tourne en TLSONLY et AmiSSL fonctionne, mais S:amigent-tls.pem ne se charge pas : son port chiffré est donc fermé et tous les autres ordinateurs sont refusés. Réparez-le sur l'Amiga même : supprimez S:amigent-tls.pem et lancez amigent-repair depuis le dossier Amigent, ou démarrez-y amigentd SETUP et relancez amigent-setup.",
  "reason_tls_mismatch": "Le certificat TLS de l'Amiga ne correspond pas à celui enregistré ; relancez amigent-setup.",
  "reason_pin_ambiguous": "Deux Amiga enregistrés partagent cette adresse et leurs certificats TLS diffèrent ; corrigez l'adresse dans Vos Amiga ou relancez amigent-setup.",
- "reason_machine_changed": "L'Amiga a changé ; sélectionnez-le à nouveau dans Vos Amiga."
+ "reason_machine_changed": "L'Amiga a changé ; sélectionnez-le à nouveau dans Vos Amiga.",
+ "report": "Rapport de problème…",
+ "report_title": "Rapport de problème",
+ "report_intro": "Un fichier avec les versions, la connexion, les derniers appels et erreurs, et les données système de l'Amiga. Vérifiez-le d'abord ici. Rien n'est envoyé ; vous joignez le fichier où vous voulez.",
+ "report_show": "Afficher tels quels (sinon des substituts) :",
+ "report_names": "Noms",
+ "report_addresses": "Adresses",
+ "report_paths": "Dossiers de ce PC",
+ "report_picture": "Capture d'écran",
+ "report_never": "Les clés, jetons, mots de passe et clés privées ne sont jamais inclus.",
+ "report_save": "Enregistrer le rapport",
+ "report_making": "Collecte…",
+ "report_failed": "Impossible de créer le rapport",
+ "report_saved": "Rapport enregistré. Rien n'a été envoyé."
 }

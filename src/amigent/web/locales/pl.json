@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd działa z TLSONLY i AmiSSL działa, ale S:amigent-tls.pem się nie wczytuje, więc jego szyfrowany port jest zamknięty i odrzuca każdy inny komputer. Naprawa na samej Amidze: usuń S:amigent-tls.pem i uruchom amigent-repair z katalogu Amigent albo uruchom tam amigentd SETUP i ponownie amigent-setup.",
  "reason_tls_mismatch": "Certyfikat TLS Amigi nie pasuje do zapisanego; uruchom ponownie amigent-setup.",
  "reason_pin_ambiguous": "Dwie zapisane Amigi mają ten sam adres i różne certyfikaty TLS; popraw adres w oknie Twoje Amigi albo uruchom ponownie amigent-setup.",
- "reason_machine_changed": "Amiga się zmieniła; wybierz ją ponownie w oknie Twoje Amigi."
+ "reason_machine_changed": "Amiga się zmieniła; wybierz ją ponownie w oknie Twoje Amigi.",
+ "report": "Raport o problemie…",
+ "report_title": "Raport o problemie",
+ "report_intro": "Jeden plik z wersjami, połączeniem, ostatnimi wywołaniami i błędami oraz danymi systemowymi Amigi. Najpierw sprawdź go tutaj. Nic nie jest wysyłane; sam dołączasz plik, gdzie chcesz.",
+ "report_show": "Pokaż bez zmian (w przeciwnym razie symbole zastępcze):",
+ "report_names": "Nazwy",
+ "report_addresses": "Adresy",
+ "report_paths": "Foldery na tym PC",
+ "report_picture": "Zrzut ekranu",
+ "report_never": "Klucze, tokeny, hasła i klucze prywatne nigdy nie są dołączane.",
+ "report_save": "Zapisz raport",
+ "report_making": "Zbieranie…",
+ "report_failed": "Nie udało się utworzyć raportu",
+ "report_saved": "Raport zapisany. Nic nie zostało wysłane."
 }

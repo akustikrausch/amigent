@@ -812,6 +812,31 @@ class Viewer:
                 "pc_outdated": bool(pc_outdated(getattr(getattr(self.ctl, "backend", None), "protocol", 0))),
                 "link": self.link()}
 
+    REPORT_FRESH = 60.0  # the facts of a preview serve the next choices for a minute
+
+    def problem_report(self, choices: dict):
+        """The report the page previews and saves; the picture comes from the page itself.
+
+        Returns report.Rendered and the time it was made. Facts are collected once
+        a minute at most, so ticking a box does not ask a slow Amiga again."""
+        import base64
+        import dataclasses
+        from . import report
+
+        picture = None
+        shot = choices.get("picture")
+        if choices.get("pictures") and isinstance(shot, str) and shot.startswith("data:image/png;base64,"):
+            picture = base64.b64decode(shot.split(",", 1)[1], validate=True)
+        cached = getattr(self, "_report_facts", None)
+        if not cached or time.monotonic() - cached[0] > self.REPORT_FRESH or choices.get("save"):
+            facts = report.collect(self.host, sysinfo=lambda: self._ctl(lambda: self.ctl.sysinfo()),
+                                   volumes=lambda: self._ctl(lambda: self.ctl.volumes()), link=self.link(),
+                                   secrets=(self.token,))
+            self._report_facts = cached = (time.monotonic(), facts)
+        facts = dataclasses.replace(cached[1], picture=picture)
+        keep = {g for g in report.GROUPS if choices.get(g)} - ({"pictures"} if picture is None else set())
+        return report.render(facts, keep), facts.made
+
     def _forget_daemon(self) -> None:
         """Drop the connected daemon's file: it belongs to this session, not to the next one."""
         self._daemon_path = ""

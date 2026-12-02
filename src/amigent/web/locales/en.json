@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd runs TLSONLY and AmiSSL works, but S:amigent-tls.pem does not load, so its encrypted port is closed and every other computer is turned away. Repair it at the Amiga: delete S:amigent-tls.pem and run amigent-repair from the Amigent folder, or start amigentd SETUP there and run amigent-setup again.",
  "reason_tls_mismatch": "The Amiga's TLS certificate does not match the saved one; run amigent-setup again.",
  "reason_pin_ambiguous": "Two saved Amigas share this address and their TLS certificates differ; fix the address in Your Amigas or run amigent-setup again.",
- "reason_machine_changed": "Machine changed; select it again in Your Amigas."
+ "reason_machine_changed": "Machine changed; select it again in Your Amigas.",
+ "report": "Problem report…",
+ "report_title": "Problem report",
+ "report_intro": "One file with versions, the connection, the last calls and errors, and the Amiga's system data. Check it here first. Nothing is sent; you attach the file where you want.",
+ "report_show": "Show as they are (otherwise placeholders):",
+ "report_names": "Names",
+ "report_addresses": "Addresses",
+ "report_paths": "Folders on this PC",
+ "report_picture": "Screenshot",
+ "report_never": "Keys, tokens, passwords and private keys are never included.",
+ "report_save": "Save report",
+ "report_making": "Collecting…",
+ "report_failed": "Could not make the report",
+ "report_saved": "Report saved. Nothing was sent."
 }

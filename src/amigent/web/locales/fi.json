@@ -313,5 +313,18 @@
  "reason_no_certificate": "amigentd toimii TLSONLY-tilassa ja AmiSSL toimii, mutta S:amigent-tls.pem ei lataudu, joten sen salattu portti on suljettu ja kaikki muut tietokoneet torjutaan. Korjaa Amigalla: poista S:amigent-tls.pem ja suorita amigent-repair Amigent-kansiosta, tai käynnistä siellä amigentd SETUP ja suorita amigent-setup uudelleen.",
  "reason_tls_mismatch": "Amigan TLS-varmenne ei vastaa tallennettua; suorita amigent-setup uudelleen.",
  "reason_pin_ambiguous": "Kahdella tallennetulla Amigalla on sama osoite ja eri TLS-varmenteet; korjaa osoite kohdassa Amigasi tai suorita amigent-setup uudelleen.",
- "reason_machine_changed": "Kone on vaihtunut; valitse se uudelleen kohdassa Amigasi."
+ "reason_machine_changed": "Kone on vaihtunut; valitse se uudelleen kohdassa Amigasi.",
+ "report": "Ongelmaraportti…",
+ "report_title": "Ongelmaraportti",
+ "report_intro": "Yksi tiedosto, jossa on versiot, yhteys, viimeisimmät kutsut ja virheet sekä Amigan järjestelmätiedot. Tarkista se ensin tässä. Mitään ei lähetetä; liität tiedoston itse minne haluat.",
+ "report_show": "Näytä sellaisinaan (muuten paikkamerkit):",
+ "report_names": "Nimet",
+ "report_addresses": "Osoitteet",
+ "report_paths": "Tämän PC:n kansiot",
+ "report_picture": "Kuvakaappaus",
+ "report_never": "Avaimia, tunnisteita, salasanoja ja yksityisiä avaimia ei koskaan sisällytetä.",
+ "report_save": "Tallenna raportti",
+ "report_making": "Kerätään…",
+ "report_failed": "Raporttia ei voitu tehdä",
+ "report_saved": "Raportti tallennettu. Mitään ei lähetetty."
 }
