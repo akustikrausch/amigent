@@ -574,6 +574,102 @@ def update(host: str, home: str | None, spare: str | None = None, force: bool = 
     return 1
 
 
+DISKS_SWITCH = "ALLOWDISKS"
+DISKS_CONSENT = """Reading disks block by block (amiga_disks, amiga_disk_image, disk backups)
+lets the AI agent read every block of every disk on this Amiga, past file
+permissions, and copy whole disks to this PC. Nothing is ever written to a disk.
+It stays off unless you allow it here, and AMIGENT_READ_ONLY keeps it off on the PC."""
+
+
+def _split_comment(line: str) -> tuple[str, str]:
+    """A User-Startup line into its command and a trailing ';' comment (outside quotes)."""
+    quoted = False
+    for i, c in enumerate(line):
+        if c == '"':
+            quoted = not quoted
+        elif c == ";" and not quoted:
+            return line[:i], line[i:]
+    return line, ""
+
+
+def _is_daemon_line(line: str) -> bool:
+    """The line that starts amigentd, as amigent-update.rexx finds it."""
+    bare = line.strip()
+    words = bare.split()
+    return ("C:AMIGENTD" in bare.upper() and not bare.startswith(";")
+            and bool(words) and words[0].upper() != "IF")
+
+
+def startup_switch(text: str, switch: str, on: bool) -> tuple[str, bool]:
+    """S:User-Startup with switch added to or taken off amigentd's line: (text, changed).
+
+    Everything else stays byte for byte, a comment after the line too."""
+    lines = text.split("\n")
+    found = changed = False
+    for n, line in enumerate(lines):
+        if not _is_daemon_line(line):
+            continue
+        found = True
+        code, comment = _split_comment(line)
+        end = code[len(code.rstrip()):]  # spaces or a CR before the comment or line end
+        words = code.rstrip().split(" ")
+        has = any(w.upper() == switch for w in words)
+        if on and not has:
+            code = code.rstrip() + " " + switch
+        elif not on and has:
+            code = " ".join(w for w in words if w.upper() != switch)
+        else:
+            continue
+        lines[n] = code + end + comment
+        changed = True
+    if not found:
+        raise AmigaError("S:User-Startup has no line that starts C:amigentd; run amigent-setup first")
+    return "\n".join(lines), changed
+
+
+def disks_switch(host: str, on: bool, ask=input, interactive: bool | None = None) -> int:
+    """--allow-disks / --no-disks: ALLOWDISKS on amigentd's line in S:User-Startup.
+
+    Turning it on asks the person at the keyboard first and needs a typed 'yes'."""
+    shown = roster.name_of(host) if host else "the Amiga"
+    if on:
+        if interactive is None:
+            interactive = sys.stdin.isatty()
+        if not interactive:
+            print("Allowing disk reads needs a person to agree at the keyboard; run this in a terminal.")
+            return 1
+        print(DISKS_CONSENT)
+        if ask(f"Allow it on {shown}? Type yes: ").strip().lower() != "yes":
+            print("Left off.")
+            return 1
+    channel = AmigaChannel(host, timeout=30)
+    try:
+        channel.connect()
+        text = channel.read_file("S:User-Startup").decode("iso-8859-1")
+        fixed, changed = startup_switch(text, DISKS_SWITCH, on)
+        if changed:
+            channel.write_file("S:User-Startup.pre-allowdisks", text.encode("iso-8859-1"))
+            channel.write_file("S:User-Startup", fixed.encode("iso-8859-1"))
+        running = channel.sysinfo().get("disks")
+    except (AmigaError, OSError) as e:
+        print(f"Could not change the start line on {shown}: {e}")
+        return 1
+    finally:
+        channel.close()
+    state = "on" if on else "off"
+    if not changed:
+        print(f"ALLOWDISKS is already {state} in the start line on {shown}.")
+    else:
+        print(f"ALLOWDISKS is {state} in the start line on {shown} (the old S:User-Startup is in "
+              "S:User-Startup.pre-allowdisks).")
+    if running is None:
+        print("The amigentd running there does not know disk reads yet: amigent-setup --update brings it.")
+    elif (running == "1") != on:
+        print("The amigentd running now still has it " + ("off" if on else "on")
+              + "; it changes when amigentd starts again (restart the Amiga, or amiga_restart).")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("host", nargs="?")
@@ -603,12 +699,22 @@ def main() -> int:
                         help="write all keys, pinned certificates and saved Amigas into FILE, encrypted "
                         "with a pass phrase, for a second PC")
     parser.add_argument("--import-keys", metavar="FILE", help="take keys from an --export-keys file")
+    disk = parser.add_mutually_exclusive_group()
+    disk.add_argument("--allow-disks", action="store_true",
+                      help="let amigentd read disks block by block (disk map, images, backups); asks first")
+    disk.add_argument("--no-disks", action="store_true",
+                      help="take ALLOWDISKS off amigentd's start line again")
     args = parser.parse_args()
     if args.keys or args.export_keys or args.import_keys:
         return keys_command(args.keys, args.export_keys, args.import_keys)
     if args.update:
-        return update(machines.identity(machines.pick(args.host or "")), args.home, args.spare,
-                      args.force)
+        target = machines.identity(machines.pick(args.host or ""))
+        done = update(target, args.home, args.spare, args.force)
+        if done == 0 and (args.allow_disks or args.no_disks):
+            return disks_switch(target, args.allow_disks)
+        return done
+    if args.allow_disks or args.no_disks:
+        return disks_switch(machines.identity(machines.pick(args.host or "")), args.allow_disks)
     args.home = args.home or "SYS:amigent"
     if args.serve:
         from .serve import serve

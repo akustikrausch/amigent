@@ -1181,6 +1181,98 @@ registerProcessor("amigent-pcm", AmigentPcm);
   $("m-about").addEventListener("click", () => openAbout("ab-tab-amigent"));
   $("status-link").addEventListener("click", () => openAbout("ab-tab-link"));
   $("st-version").addEventListener("click", () => openAbout("ab-tab-amigent"));
+  // ---------------------------------------------------------------- disks (#64)
+
+  // A finding in the page's language when it knows the key, else as Amigent wrote it.
+  function diskFinding(f) {
+    return f.key && UI.knows(f.key) ? t(f.key, f.values) : f.text;
+  }
+
+  function diskSize(bytes) {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+    return sizeText(bytes);
+  }
+
+  function diskBar(disk) {
+    const bar = document.createElement("div");
+    bar.className = "disk-bar";
+    bar.setAttribute("role", "img");
+    const names = disk.partitions.map((p) => `${p.name} ${p.fs} ${diskSize(p.length)}`).join(", ");
+    bar.setAttribute("aria-label", t("disks_bar", { disk: disk.label, parts: names || "–" }));
+    const size = disk.size || 1;
+    disk.partitions.forEach((p, i) => {
+      const seg = document.createElement("span");
+      seg.className = `part c${i % 6}` + (p.mounted ? "" : " unmounted");
+      seg.style.left = `${(100 * p.offset) / size}%`;
+      seg.style.width = `${Math.max(0.6, (100 * p.length) / size)}%`;
+      seg.title = `${p.name}: ${p.fs}, ${diskSize(p.length)}` + (p.mounted ? "" : ` (${t("disks_unmounted")})`);
+      seg.textContent = p.name;
+      bar.append(seg);
+    });
+    return bar;
+  }
+
+  function showDisks(data) {
+    const box = $("disks-map");
+    box.replaceChildren();
+    if (data.off) {
+      const p = document.createElement("p");
+      p.className = "note";
+      p.textContent = t(data.off === "switch" ? "disks_off" : data.off === "read_only" ? "disks_read_only" : "disks_old");
+      return box.append(p);
+    }
+    if (!data.disks.length) {
+      const p = document.createElement("p");
+      p.className = "note";
+      p.textContent = t("disks_none");
+      return box.append(p);
+    }
+    for (const disk of data.disks) {
+      const card = document.createElement("div");
+      card.className = "disk";
+      const head = document.createElement("div");
+      head.className = "disk-title";
+      head.textContent = disk.error
+        ? t("disks_no_open", { disk: disk.label, error: disk.error })
+        : `${disk.label} · ${diskSize(disk.disk_size || disk.size)}` + (disk.table ? ` · ${disk.table}` : "");
+      card.append(head);
+      if (!disk.error) card.append(diskBar(disk));
+      const list = document.createElement("ul");
+      list.className = "disk-findings";
+      for (const f of disk.findings) {
+        if (disk.error && f.key === "dk_no_open") continue;
+        const li = document.createElement("li");
+        li.textContent = diskFinding(f);
+        list.append(li);
+      }
+      if (!disk.findings.length && !disk.error) {
+        const li = document.createElement("li");
+        li.className = "ok";
+        li.textContent = t("disks_sound");
+        list.append(li);
+      }
+      card.append(list);
+      box.append(card);
+    }
+  }
+
+  $("disks-show").addEventListener("click", async () => {
+    const button = $("disks-show");
+    button.disabled = true;
+    $("disks-map").replaceChildren(note(t("disks_reading")));
+    try {
+      const reply = await fetch(api("/api/disks"));
+      const data = await reply.json();
+      if (!reply.ok) throw new Error(data.error);
+      showDisks(data);
+    } catch (error) {
+      $("disks-map").replaceChildren();
+      toast(t("disks_failed", { error: error.message }), true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   $("about-close").addEventListener("click", () => $("about-dialog").close());
   $("about-dialog").addEventListener("close", () => canvas.focus());
   $("language").addEventListener("change", () => setLanguage($("language").value));

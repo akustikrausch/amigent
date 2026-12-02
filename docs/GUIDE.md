@@ -367,10 +367,21 @@ on: start `amigentd` with `ALLOWDISKS` (on its line in `S:User-Startup`, or as
 a tool type), and never with `AMIGENT_READ_ONLY`. Nothing here writes to a
 disk.
 
+`amigent-setup --allow-disks` puts `ALLOWDISKS` on amigentd's line in
+`S:User-Startup`, after it says what that allows and the person at the
+keyboard types `yes`; it never does so on its own or without a terminal.
+`amigent-setup --no-disks` takes it off again. The rest of the file stays as it
+was, and the old one is kept as `S:User-Startup.pre-allowdisks`. The change
+counts from the next start of amigentd. `--update` keeps the switch; a repair
+after an OS update writes the start line without it, so disk reads are off
+again until allowed once more.
+
 `amiga_disks` shows each disk with a bar of its partitions, from the mounted
 DOS devices and from the disk's own partition table (the Rigid Disk Block, or
 an MBR on a FAT card), so partitions that are not mounted or are damaged show
-up too. It names what is odd: "DH2 starts before DH1 ends", unused space, a
+up too. The remote desktop shows the same map under About, This Amiga, Disks:
+a bar per disk with its partitions and the findings in the page's language. It
+names what is odd: "DH2 starts before DH1 ends", unused space, a
 partition past 4 GB the driver cannot reach, a mounted geometry that differs
 from the table.
 
@@ -400,7 +411,9 @@ backups, partitions and machines. The next backup of the same disk asks the
 Amiga for its checksums first and fetches only the groups that changed, so a
 weekly backup of a mostly unchanged disk carries little over a slow line.
 Without `path` a copy goes only into the store. `amiga_disk_history` lists the
-backups, says what changed between two (`compare="A B"`), reads one back and
+backups, says what changed between two (`compare="A B"`: the groups, the
+partitions and, where the file system can be read on the PC, the files that
+are new, changed or gone, by size, date and protection), reads one back and
 checks it (`verify=`, with `check_amiga=True` also what differs on the Amiga
 now), writes one out as a full image (`rebuild=`, `path=`), and prunes older
 ones by count (`keep=`) or age (`days=`).

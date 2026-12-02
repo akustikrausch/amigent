@@ -927,7 +927,7 @@ class AmigaChannel(VolumeFlush):
             return
         if self._disks == "0":
             raise AmigaError(f"{what}: reading disks is off on the Amiga; start amigentd with "
-                             "ALLOWDISKS (command line or tool type) to allow it")
+                             "ALLOWDISKS (amigent-setup --allow-disks on the PC, or the tool type) to allow it")
         raise AmigaError(f"{what} needs amigentd 1.7.0 or newer; run amigent-setup --update")
 
     def devices(self, probe: bool = False) -> list[str]:

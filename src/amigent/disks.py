@@ -30,6 +30,18 @@ MBR_TYPES = {0x01: "FAT12", 0x04: "FAT16", 0x06: "FAT16", 0x0B: "FAT32", 0x0C: "
              0x05: "extended", 0x0F: "extended"}
 
 
+class Finding(str):
+    """A finding in English, with a key and values the remote desktop shows in its language."""
+
+    def __new__(cls, key: str, text: str, **values):
+        self = super().__new__(cls, text)
+        self.key, self.values = key, {k: str(v) for k, v in values.items()}
+        return self
+
+    def as_dict(self) -> dict:
+        return {"key": "dk_" + self.key, "values": self.values, "text": str(self)}
+
+
 def group_sum(data: bytes) -> str:
     """What amigentd's BLOCKSUM and RAWREAD say about a piece: CRC-32 then Adler-32, 16 hex digits."""
     return f"{zlib.crc32(data):08x}{zlib.adler32(data):08x}"
@@ -104,6 +116,10 @@ class Geometry:
 
     def same(self, other: "Geometry") -> bool:
         return (self.offset, self.length, self.block_size) == (other.offset, other.length, other.block_size)
+
+    def short(self) -> str:
+        """Cylinders, heads, blocks per track and block size: '2-250 x1 x32, 512'."""
+        return f"{self.low}-{self.high} x{self.heads} x{self.track}, {self.block_size}"
 
     def text(self) -> str:
         return (f"cylinders {self.low}-{self.high}, {self.heads} heads, {self.track} blocks per track, "
@@ -185,7 +201,7 @@ class Disk:
     rdb: dict | None = None
     mbr: bool = False
     partitions: list[Partition] = field(default_factory=list)
-    findings: list[str] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
 
     @property
     def size(self) -> int:
@@ -269,7 +285,8 @@ def parse_rdb(read_block, device: str, unit: int, sector: int = 512) -> tuple[di
     at, block = found
     longs = _longs(block)
     if not summed_ok(block, longs[1]):
-        findings.append(f"the Rigid Disk Block of {device} unit {unit} (block {at}) has a bad checksum")
+        findings.append(Finding("rdb_checksum", f"the Rigid Disk Block of {device} unit {unit} (block {at}) "
+                                "has a bad checksum", unit=f"{device} {unit}", block=at))
     rdb = {"block": at, "block_bytes": longs[4], "flags": longs[5], "cylinders": longs[16],
            "sectors": longs[17], "heads": longs[18], "rdb_blocks": (longs[32], longs[33]),
            "lo_cylinder": longs[34], "hi_cylinder": longs[35], "cyl_blocks": longs[36],
@@ -281,17 +298,20 @@ def parse_rdb(read_block, device: str, unit: int, sector: int = 512) -> tuple[di
     nxt = longs[7]
     while nxt != 0xFFFFFFFF and len(parts) < PART_MAX:
         if nxt in seen or nxt > 1 << 24:
-            findings.append(f"the partition list on {device} unit {unit} loops or points nowhere")
+            findings.append(Finding("part_list", f"the partition list on {device} unit {unit} loops or "
+                                    "points nowhere", unit=f"{device} {unit}"))
             break
         seen.add(nxt)
         pb = read_block(nxt)
         pl = _longs(pb)
         if pb[:4] != b"PART":
-            findings.append(f"block {nxt} on {device} unit {unit} should be a partition (PART) and is not")
+            findings.append(Finding("not_part", f"block {nxt} on {device} unit {unit} should be a partition "
+                                    "(PART) and is not", unit=f"{device} {unit}", block=nxt))
             break
         name = _bstr(pb[36:68])
         if not summed_ok(pb, pl[1]):
-            findings.append(f"the partition block of {name or '?'} (block {nxt}) has a bad checksum")
+            findings.append(Finding("part_checksum", f"the partition block of {name or '?'} (block {nxt}) "
+                                    "has a bad checksum", name=name or "?", block=nxt))
         env = pl[32:32 + 20]
         env = env[:min(len(env), env[0] + 1)] if env else env
         g = Geometry.from_env(env)
@@ -356,23 +376,29 @@ def merge(disk: Disk, dos: list[Partition], stored: list[Partition], rdb_finding
     for s in stored:
         p = by_name.pop(s.name.upper(), None)
         if p is None:
-            why = " (marked not to mount)" if s.flags & 2 else ""
-            disk.findings.append(f"{s.name} is in the partition table but not mounted{why}")
+            if s.flags & 2:
+                disk.findings.append(Finding("not_mounted_flag", f"{s.name} is in the partition table but "
+                                             "not mounted (marked not to mount)", name=s.name))
+            else:
+                disk.findings.append(Finding("not_mounted", f"{s.name} is in the partition table but not "
+                                             "mounted", name=s.name))
             out.append(s)
             continue
         p.source, p.flags = "both", s.flags
         if s.geometry and p.geometry and not p.geometry.same(s.geometry):
             p.stored = s.geometry
-            disk.findings.append(f"{p.name} is mounted with {p.geometry.text()}, but the partition "
-                                 f"table says {s.geometry.text()}")
+            disk.findings.append(Finding("geometry", f"{p.name} is mounted with {p.geometry.text()}, but the "
+                                         f"partition table says {s.geometry.text()}", name=p.name,
+                                         mounted=p.geometry.short(), stored=s.geometry.short()))
         if s.dostype != p.dostype and s.source == "rdb":
-            disk.findings.append(f"{p.name} is mounted as {fs_name(p.dostype)}, the partition table "
-                                 f"says {fs_name(s.dostype)}")
+            disk.findings.append(Finding("fs_mismatch", f"{p.name} is mounted as {fs_name(p.dostype)}, the "
+                                         f"partition table says {fs_name(s.dostype)}", name=p.name,
+                                         mounted=fs_name(p.dostype), stored=fs_name(s.dostype)))
         out.append(p)
     for p in by_name.values():
         if disk.rdb is not None:
-            disk.findings.append(f"{p.name} is mounted but not in the disk's partition table "
-                                 "(from a Mountlist?)")
+            disk.findings.append(Finding("mountlist", f"{p.name} is mounted but not in the disk's partition "
+                                         "table (from a Mountlist?)", name=p.name))
         out.append(p)
     out.extend(s for s in stored if s.source == "mbr")
     disk.partitions = sorted(out, key=lambda p: (p.offset, p.name))
@@ -385,32 +411,39 @@ def check_layout(disk: Disk) -> None:
     for i, a in enumerate(parts):
         for b in parts[i + 1:]:
             if b.offset < a.end and a.offset < b.end:
-                disk.findings.append(f"{b.name} starts before {a.name} ends: they overlap by "
-                                     f"{_mb(min(a.end, b.end) - max(a.offset, b.offset))}")
+                size = _mb(min(a.end, b.end) - max(a.offset, b.offset))
+                disk.findings.append(Finding("overlap", f"{b.name} starts before {a.name} ends: they overlap "
+                                             f"by {size}", a=a.name, b=b.name, size=size))
     if disk.rdb and parts:
         first = disk.rdb["lo_cylinder"] * disk.rdb["cyl_blocks"] * disk.sector
         if parts[0].offset < first:
-            disk.findings.append(f"{parts[0].name} starts inside the area the RDB keeps for itself")
+            disk.findings.append(Finding("rdb_area", f"{parts[0].name} starts inside the area the RDB keeps "
+                                         "for itself", name=parts[0].name))
     edge = (disk.rdb["lo_cylinder"] * disk.rdb["cyl_blocks"] * disk.sector) if disk.rdb else 0
     for p in parts:
         if p.offset - edge >= GAP_MIN:
-            disk.findings.append(f"{_mb(p.offset - edge)} unused before {p.name}")
+            disk.findings.append(Finding("gap", f"{_mb(p.offset - edge)} unused before {p.name}",
+                                         size=_mb(p.offset - edge), name=p.name))
         edge = max(edge, p.end)
     if disk.size and parts:
         if disk.size - edge >= GAP_MIN and not disk.floppy:
-            disk.findings.append(f"{_mb(disk.size - edge)} unused at the end of the disk")
+            disk.findings.append(Finding("gap_end", f"{_mb(disk.size - edge)} unused at the end of the disk",
+                                         size=_mb(disk.size - edge)))
         for p in parts:
             if p.end > disk.size:
-                disk.findings.append(f"{p.name} ends {_mb(p.end - disk.size)} past the end of the disk")
+                disk.findings.append(Finding("past_end", f"{p.name} ends {_mb(p.end - disk.size)} past the "
+                                             "end of the disk", name=p.name, size=_mb(p.end - disk.size)))
     for p in parts:
         if p.end > G4 and not disk.nsd64 and p.source != "mbr":
-            disk.findings.append(f"{p.name} reaches past 4 GB, and {disk.device} does not say it "
-                                 "reads past 4 GB the new-style way (NSD); unless the file system "
-                                 "uses TD64, what lies there cannot be reached")
+            disk.findings.append(Finding("past_4g", f"{p.name} reaches past 4 GB, and {disk.device} does not "
+                                         "say it reads past 4 GB the new-style way (NSD); unless the file "
+                                         "system uses TD64, what lies there cannot be reached",
+                                         name=p.name, device=disk.device))
         if p.mounted and p.geometry and disk.sector and p.geometry.sector != disk.sector \
                 and p.source in ("both", "dos") and disk.sectors:
-            disk.findings.append(f"{p.name} uses {p.geometry.sector}-byte sectors, the disk has "
-                                 f"{disk.sector}-byte sectors")
+            disk.findings.append(Finding("sector", f"{p.name} uses {p.geometry.sector}-byte sectors, the disk "
+                                         f"has {disk.sector}-byte sectors", name=p.name,
+                                         part=p.geometry.sector, disk=disk.sector))
 
 
 def build(lines: list[str], read) -> list[Disk]:
@@ -419,7 +452,8 @@ def build(lines: list[str], read) -> list[Disk]:
     disks = []
     for d in units:
         if d.error:
-            d.findings.append(f"{d.label} does not open (error {d.error})")
+            d.findings.append(Finding("no_open", f"{d.label} does not open (error {d.error})",
+                                      unit=f"{d.device} {d.unit}", error=d.error))
             d.partitions = [p for p in dos if p.device == d.device and p.unit == d.unit]
             disks.append(d)
             continue
@@ -437,7 +471,8 @@ def build(lines: list[str], read) -> list[Disk]:
                     stored = parse_mbr(block(0), d.device, d.unit)
                     d.mbr = bool(stored)
             except Exception as e:  # noqa: BLE001 - a unit that won't read still belongs on the map
-                d.findings.append(f"the partition table of {d.label} could not be read: {e}")
+                d.findings.append(Finding("unreadable", f"the partition table of {d.label} could not be "
+                                          f"read: {e}", unit=f"{d.device} {d.unit}", error=e))
         merge(d, dos, stored, found)
         disks.append(d)
     known = {(d.device, d.unit) for d in disks}
@@ -498,3 +533,18 @@ def text(disks: list[Disk]) -> str:
         for f in d.findings:
             out.append(f"  Note: {f}")
     return "\n".join(out) or "no disks found"
+
+
+def as_json(disks_: list[Disk]) -> list[dict]:
+    """The map for the remote desktop: a bar per disk, its partitions and findings."""
+    out = []
+    for d in disks_:
+        size = max([d.size] + [p.end for p in d.partitions])
+        out.append({"label": d.label, "device": d.device, "unit": d.unit, "size": size,
+                    "disk_size": d.size, "error": d.error,
+                    "table": "RDB" if d.rdb else "MBR" if d.mbr else "",
+                    "partitions": [{"name": p.name, "fs": p.fs, "offset": p.offset, "length": p.length,
+                                    "mounted": p.mounted, "source": p.source} for p in d.partitions],
+                    "findings": [f.as_dict() if isinstance(f, Finding) else {"key": "", "values": {}, "text": f}
+                                 for f in d.findings]})
+    return out

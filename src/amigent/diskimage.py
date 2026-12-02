@@ -690,6 +690,76 @@ def compare_text(a: dict, b: dict) -> str:
     return "\n".join(lines)
 
 
+class StoreSource:
+    """A backup read like an image file, group by group from the store, without writing it out.
+
+    It has what hdimage.Source has: size, read(offset, n) and close()."""
+
+    def __init__(self, store: Store, m: dict, keep: int = 64):
+        self.store, self.m, self.size = store, m, m["length"]
+        self.keep = keep
+        self._cache: dict[int, bytes] = {}
+
+    def _group(self, i: int) -> bytes:
+        if i not in self._cache:
+            g = self.m["groups"][i]
+            data = bytes(group_size(self.m, i)) if g["skipped"] else self.store.get(g["sha256"])
+            if len(self._cache) >= self.keep:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[i] = data
+        return self._cache[i]
+
+    def read(self, offset: int, n: int) -> bytes:
+        from .hdimage import ImageError
+        if offset < 0 or offset + n > self.size:
+            raise ImageError(f"bytes {offset}..{offset + n} are outside the backup ({self.size} bytes)")
+        g, out = self.m["group_size"], bytearray()
+        while n > 0:
+            i, at = divmod(offset, g)
+            piece = self._group(i)[at:at + n]
+            out += piece
+            offset += len(piece)
+            n -= len(piece)
+        return bytes(out)
+
+    def close(self) -> None:
+        self._cache.clear()
+
+
+def file_changes(store: Store, a: dict, b: dict, limit: int = 200) -> list[str]:
+    """Which files differ between two backups, for every partition with a changed group.
+
+    Read through hdimage, so every file system it reads works here; others say why
+    not. Files are compared by type, size, date and protection, not by content."""
+    from . import hdimage
+    changed = changed_groups(a, b)
+    if not changed:
+        return []
+    g = a["group_size"]
+    src_a, src_b = StoreSource(store, a), StoreSource(store, b)
+    stem = a.get("partition") or "" if a.get("scope") == "partition" else ""
+    try:
+        parts_a = {p.name.lower(): p for p in hdimage.find_partitions(src_a, stem, a)}
+        parts_b = {p.name.lower(): p for p in hdimage.find_partitions(src_b, stem, b)}
+    except hdimage.ImageError as e:
+        return [f"files not compared: {e}"]
+    lines = []
+    for key, pa in parts_a.items():
+        pb = parts_b.get(key)
+        if pb is None or not any(pa.offset <= i * g + g - 1 and i * g < pa.offset + pa.length for i in changed):
+            continue
+        try:
+            before = hdimage.snapshot(hdimage.Volume(src_a, pa), crc=False)
+            after = hdimage.snapshot(hdimage.Volume(src_b, pb), crc=False)
+        except hdimage.ImageError as e:
+            lines.append(f"{pa.name}: files not compared: {e}")
+            continue
+        report = hdimage.report(hdimage.compare(before, after), a["id"], b["id"], limit)
+        lines.append(f"{pa.name}: " + report[0])
+        lines += ["  " + line for line in report[1:]]
+    return lines
+
+
 def rebuild(store: Store, m: dict, path: Path) -> str:
     """A backup as a full image file again, with its manifest; the SHA-256 is checked."""
     path.parent.mkdir(parents=True, exist_ok=True)

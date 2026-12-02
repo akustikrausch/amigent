@@ -78,7 +78,12 @@ Versions follow [semver](https://semver.org). The number lives in
   consistency, resumable after a broken link or restart, at low priority. (#65)
 - Disk backups only fetch what changed: amigentd checksums 64 KB groups on the Amiga, and a
   store on the PC keeps each group once. `amiga_disk_history` lists backups, compares two,
-  checks one, writes one out as an image, and prunes by count or age. (#66)
+  checks one, writes one out as an image, and prunes by count or age. Comparing two backups
+  also lists the files that are new, changed or gone. (#66)
+- The remote desktop shows the disk map under About, This Amiga: a bar per disk with its
+  partitions and the findings, in all its languages. (#64)
+- `amigent-setup --allow-disks` turns disk reads on for an Amiga after asking at the
+  keyboard; `--no-disks` turns them off. (#64)
 
 ## 1.6.0 (2026-11-29)
 

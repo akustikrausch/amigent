@@ -6226,11 +6226,13 @@ def amiga_disk_image(target: str = "", path: str = "", store: bool = True, skip_
 
 
 @mcp.tool()
-def amiga_disk_history(compare: str = "", verify: str = "", check_amiga: bool = False,
+def amiga_disk_history(compare: str = "", files: bool = True, verify: str = "", check_amiga: bool = False,
                        rebuild: str = "", path: str = "", keep: int = 0, days: int = 0) -> str:
     """The disk backups of this Amiga in the store on this PC (made by
     amiga_disk_image). Without arguments: the list. compare: two backup IDs
-    ('A B'): which groups and partitions changed between them. verify: a
+    ('A B'): which groups and partitions changed between them, and with files
+    (on by default) which files are new, changed or gone, by size, date and
+    protection, where the file system can be read on the PC. verify: a
     backup ID; reads every group back from the store and checks the backup's
     SHA-256; check_amiga=True also tells how much differs on the Amiga now.
     rebuild: a backup ID, written to path as a full image (.hdf) with its
@@ -6244,7 +6246,12 @@ def amiga_disk_history(compare: str = "", verify: str = "", check_amiga: bool = 
         ids = compare.replace(",", " ").split()
         if len(ids) != 2:
             raise AmigaError("compare wants two backup IDs")
-        return diskimage.compare_text(store.backup(mid, ids[0]), store.backup(mid, ids[1]))
+        a, b = store.backup(mid, ids[0]), store.backup(mid, ids[1])
+        text = diskimage.compare_text(a, b)
+        if files:
+            found = diskimage.file_changes(store, a, b)
+            text += ("\n" + "\n".join(found)) if found else ""
+        return text
     if verify:
         m = store.backup(mid, verify)
         sums = None
