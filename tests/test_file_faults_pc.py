@@ -27,8 +27,6 @@ from amigent.viewer import UPLOAD_CHUNK, Viewer
 from faultlog import fuzz_runs, fuzz_seed, record
 from fakeamiga import FakeAmiga
 
-# Cases that found a real bug; each mark goes with the fix for it.
-RESUME_BUG = pytest.mark.xfail(strict=True, reason="the resumable upload took any shorter file for its own start")
 
 READ, WRITE, STAT, DELETE, RENAME, CHECKSUM, DIR = 22, 23, 25, 26, 27, 29, 24
 NAMES = {READ: "READ", WRITE: "WRITE", STAT: "STAT", DELETE: "DELETE", RENAME: "RENAME",
@@ -467,7 +465,6 @@ def test_a_viewer_upload_with_a_fault_at_every_step(data, in_use):
 
 # ---- amigent.transfer: resumable, so it keeps going ---------------------------------------------
 
-@RESUME_BUG
 def test_the_resumable_upload_gets_there_through_every_fault(tmp_path, monkeypatch):
     data = bytes(random.Random(7).getrandbits(8) for _ in range(5000))
     local = tmp_path / "big"
@@ -498,6 +495,21 @@ def test_the_resumable_upload_gets_there_through_every_fault(tmp_path, monkeypat
             record("pc", "resumable upload", action, f"{step[0]} #{step[1]}", outcome)
             again, stopped = run({}, old=got)
             assert not stopped and again.files["Work:big"] == data
+
+
+def test_the_resumable_upload_goes_on_only_from_its_own_start(tmp_path, monkeypatch):
+    data = bytes(random.Random(8).getrandbits(8) for _ in range(5000))
+    local = tmp_path / "big"
+    local.write_bytes(data)
+    monkeypatch.setattr(transfer, "BLOCK", 1024)
+    monkeypatch.setattr("builtins.print", lambda *a, **k: None)
+    for there, appends in ((data[:2048], 3), (OLD, 4)):  # its own start; another, shorter file
+        amiga = PyAmiga({"Work:big": there})
+        monkeypatch.setattr(transfer, "Commands", lambda host, timeout: amiga)
+        transfer.upload("amiga", local, "Work:big")
+        assert amiga.files["Work:big"] == data
+        assert amiga.calls.count("append") == appends
+        assert amiga.calls.count("write") == (0 if there == data[:2048] else 1)  # from the start
 
 
 # ---- amiga_replace_file: a fault at every step ---------------------------------------------------
