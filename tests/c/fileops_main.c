@@ -8,8 +8,113 @@
  *   writer K HEX                 at DOS call K a second writer puts HEX to the same name
  *   op write|append|packed NAME HEX | op read NAME FROM | op checksum NAME
  *   op delete NAME | op rename OLD NEW | op makedir NAME
+ *   fault hang NTH 0 [MATCH]     that DOS call doesn't come back in time (FILEWAIT)
  *
- * Output: alive, reply HEX, reply2 HEX, hits, then dir and file lines. */
+ * Output: alive, reply HEX, reply2 HEX, hits, then dir and file lines as the
+ * command left them ("state now": a call that hung never comes back), then
+ * once more after the calls that hung came back late and their helpers ended
+ * ("state late"). */
+
+static void hex(const UBYTE *p, ULONG n);
+
+/* ---- FILEWAIT's helper processes, played in this one -------------------- */
+
+#define HELPERS 64
+static struct Process helpers[HELPERS];
+static LONG nhelpers, hangs;
+
+static struct Process *new_helper(void)
+{
+    if (nhelpers == HELPERS) {
+        fprintf(stderr, "too many helpers\n");
+        exit(9);
+    }
+    return &helpers[nhelpers++];
+}
+
+static const char *call_name(struct dproxy *p)
+{
+    switch (p->op) {
+    case D_LOCK: case D_OPEN: case D_DELETE: case D_RENAME: case D_CREATEDIR:
+        return p->name;
+    case D_UNLOCK: case D_EXAMINE: case D_EXNEXT:
+        return p->a >= 1000 && p->a < 1000 + NODES ? nodes[p->a - 1000].name : "";
+    default:
+        return p->a >= 1 && p->a <= HANDLES && handles[p->a - 1].used ?
+               nodes[handles[p->a - 1].node].name : "";
+    }
+}
+
+/* What d_main does when it ends: let go of what the last call gave back. */
+static void helper_ends(struct dproxy *p)
+{
+    if (p->res && (p->op == D_LOCK || p->op == D_CREATEDIR))
+        UnLock((BPTR)p->res);
+    else if (p->res && p->op == D_OPEN)
+        Close((BPTR)p->res);
+    p->res = 0;
+    d_drop(p);
+    children--;
+}
+
+/* The helper's side of a Signal: CTRL_E runs the call at once, unless it
+ * is to hang; CTRL_C ends an idle helper that nobody needs any more. */
+static void Signal(struct Task *t, ULONG sigs)
+{
+    struct dproxy *p;
+
+    for (p = proxies; p && !(p->proc && &p->proc->pr_Task == t); p = p->next)
+        ;
+    if (!p)
+        return;
+    if ((sigs & SIGBREAKF_CTRL_E) && p->busy) {
+        if (fault(F_HANG, call_name(p))) {
+            hangs++;
+            return;  /* stays busy: the channel gives up on it */
+        }
+        d_run(p);
+        p->busy = FALSE;
+    }
+    if ((sigs & SIGBREAKF_CTRL_C) && !p->busy && p->orphan)
+        helper_ends(p);
+}
+
+/* The calls that hung come back at last; their helpers end. */
+static void late_calls(void)
+{
+    struct dproxy *p;
+    BOOL again = TRUE;
+
+    while (again) {
+        again = FALSE;
+        for (p = proxies; p; p = p->next)
+            if (p->busy) {
+                d_run(p);
+                p->busy = FALSE;
+                if (p->orphan) {
+                    helper_ends(p);
+                    again = TRUE;
+                    break;
+                }
+            }
+    }
+}
+
+static void print_state(const char *when)
+{
+    LONG i;
+
+    printf("state %s\n", when);
+    for (i = 0; i < NODES; i++)
+        if (nodes[i].used && nodes[i].dir)
+            printf("dir %s\n", nodes[i].name);
+    for (i = 0; i < NODES; i++)
+        if (nodes[i].used && !nodes[i].dir) {
+            printf("file %s ", nodes[i].name);
+            hex(nodes[i].data, nodes[i].len);
+            putchar('\n');
+        }
+}
 
 static UBYTE *unhex(const char *s, ULONG *n)
 {
@@ -70,7 +175,11 @@ static void second_writer(void)
     memcpy(in + nlen, second.data, second.len);
     second.l.in = in;
     second.l.len = nlen + second.len;
+    me.tc_UserData = &chans[1];  /* another channel, with its own file helper */
+    chans[1].hung = FALSE;
     second.alive = c_write(&second.l, FALSE, FALSE, nlen, second.len);
+    d_end(&chans[1], FALSE);
+    me.tc_UserData = &chans[0];
     free(in);
 }
 
@@ -192,6 +301,26 @@ int main(void)
     }
     if (!ran)
         return 6;
+    d_end(&chans[0], FALSE);  /* as the channel does after each command */
+    printf("alive %d\nreply ", alive ? 1 : 0);
+    hex(l.out, l.olen);
+    printf("\nreply2 ");
+    if (second.done) {
+        printf("%d ", second.alive ? 1 : 0);
+        hex(second.l.out, second.l.olen);
+    } else
+        putchar('-');
+    printf("\nhits %ld\ncalls %ld\nhung %ld\n", (long)faults_hit, (long)calls, (long)hangs);
+    print_state("now");
+    late_calls();
+    d_end(&chans[0], TRUE);  /* the channels end */
+    d_end(&chans[1], TRUE);
+    late_calls();
+    if (proxies) {
+        fprintf(stderr, "a file helper is left\n");
+        return 5;
+    }
+    print_state("late");
     for (i = 0; i < HANDLES; i++)
         if (handles[i].used) {
             fprintf(stderr, "handle left open on %s\n", nodes[handles[i].node].name);
@@ -201,24 +330,6 @@ int main(void)
         if (nodes[i].used && nodes[i].locks) {
             fprintf(stderr, "lock left on %s\n", nodes[i].name);
             return 5;
-        }
-    printf("alive %d\nreply ", alive ? 1 : 0);
-    hex(l.out, l.olen);
-    printf("\nreply2 ");
-    if (second.done) {
-        printf("%d ", second.alive ? 1 : 0);
-        hex(second.l.out, second.l.olen);
-    } else
-        putchar('-');
-    printf("\nhits %ld\ncalls %ld\n", (long)faults_hit, (long)calls);
-    for (i = 0; i < NODES; i++)
-        if (nodes[i].used && nodes[i].dir)
-            printf("dir %s\n", nodes[i].name);
-    for (i = 0; i < NODES; i++)
-        if (nodes[i].used && !nodes[i].dir) {
-            printf("file %s ", nodes[i].name);
-            hex(nodes[i].data, nodes[i].len);
-            putchar('\n');
         }
     for (i = 0; i < NODES; i++)
         if (nodes[i].used)

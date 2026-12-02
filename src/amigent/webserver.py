@@ -27,6 +27,7 @@ STATIC = {"ui.js": "text/javascript", "machines.js": "text/javascript", "machine
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_UPLOAD = 512 * 2**20
 MAX_MESSAGE = 1 << 20
+MAX_REPORT = 32 << 20  # the choices and, if wanted, the page's picture of the screen
 SEND_TIMEOUT = 5  # a page that stops reading must not hold the screen lock
 
 
@@ -177,6 +178,11 @@ class _Handler(TokenHandler):
                 return self._json(200, self.viewer.folders(query.get("path", [""])[0]))
             except (AmigaError, OSError, ValueError) as e:
                 return self._json(502, {"error": str(e)})
+        if url.path == "/api/disks":
+            try:
+                return self._json(200, self.viewer.disks())
+            except (AmigaError, OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
         if url.path == "/api/download":
             path = query.get("path", [""])[0]
             try:
@@ -184,6 +190,32 @@ class _Handler(TokenHandler):
             except (AmigaError, OSError, ValueError) as e:
                 return self._json(502, {"error": str(e)})
             name = re.split(r"[:/]", path)[-1] or "file"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name)}")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if url.path == "/api/images":
+            try:
+                return self._json(200, {"images": self.viewer.image_list()})
+            except (OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
+        if url.path == "/api/image":
+            one = lambda k: query.get(k, [""])[0]  # noqa: E731
+            try:
+                return self._json(200, self.viewer.image_browse(one("image"), one("partition"),
+                                                                one("folder"), one("pattern")))
+            except (OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
+        if url.path == "/api/image/file":
+            one = lambda k: query.get(k, [""])[0]  # noqa: E731
+            try:
+                name, data = self.viewer.image_take(one("image"), one("partition"), one("path"))
+            except (OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(data)))
@@ -215,7 +247,7 @@ class _Handler(TokenHandler):
         query = parse_qs(url.query)
         if not self._allowed(query) or url.path not in ("/api/upload", "/api/clipboard", "/api/address",
                                                        "/api/machines", "/api/connect", "/api/update",
-                                                       "/api/capture"):
+                                                       "/api/capture", "/api/report", "/api/preview", "/api/image/restore"):
             return self._reply(403, b"forbidden", "text/plain")
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -223,7 +255,7 @@ class _Handler(TokenHandler):
             size = -1
         if size < 0:
             return self._json(400, {"error": "length missing"})
-        if size > (MAX_UPLOAD if url.path == "/api/upload" else MAX_MESSAGE):
+        if size > {"/api/upload": MAX_UPLOAD, "/api/report": MAX_REPORT}.get(url.path, MAX_MESSAGE):
             return self._json(413, {"error": "file too large"})
         data = self.rfile.read(size)
         if url.path in ("/api/machines", "/api/connect", "/api/address"):
@@ -248,11 +280,35 @@ class _Handler(TokenHandler):
                     None if device is None else str(device), None if auto is None else bool(auto)))
             except (ValueError, AttributeError, OSError) as e:
                 return self._json(400, {"error": str(e)})
+        if url.path == "/api/report":
+            return self._report(data)
+        if url.path == "/api/image/restore":
+            try:
+                body = json.loads(data or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError("Expected an object.")
+                said = self.viewer.image_restore(*(str(body.get(k) or "") for k in (
+                    "image", "partition", "path", "amiga_path", "backup")))
+                return self._json(200, {"said": said})
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except (AmigaError, OSError) as e:
+                return self._json(502, {"error": str(e)})
         if url.path == "/api/update":
             try:
                 return self._json(200, self.viewer.update_action(data.decode("utf-8", "replace").strip()))
             except (OSError, ValueError) as e:
                 return self._json(400, {"error": str(e)})
+        if url.path == "/api/preview":
+            try:
+                body = json.loads(data or b"{}")
+                if not isinstance(body, dict) or not isinstance(body.get("files"), list):
+                    raise ValueError("Expected an object with files.")
+                return self._json(200, self.viewer.preview_upload(str(body.get("folder", "")), body["files"]))
+            except (ValueError, TypeError) as e:
+                return self._json(400, {"error": str(e)})
+            except (AmigaError, OSError) as e:
+                return self._json(502, {"error": str(e)})
         if url.path == "/api/clipboard":
             try:
                 self.viewer.write_clipboard(data.decode("utf-8", "replace"))
@@ -262,10 +318,31 @@ class _Handler(TokenHandler):
         try:
             job = self.viewer.queue_upload(query.get("folder", ["RAM:"])[0],
                                            query.get("name", ["file"])[0], data,
-                                           query.get("overwrite", ["0"])[0] == "1")
+                                           query.get("overwrite", ["0"])[0] == "1",
+                                           query.get("plan", [""])[0])
         except (AmigaError, OSError) as e:
             return self._json(502, {"error": str(e)})
-        self._json(409 if job.get("exists") else 200, job)
+        self._json(409 if job.get("exists") or job.get("changed") else 200, job)
+
+    def _report(self, data: bytes) -> None:
+        """Preview as JSON, or with save the file itself; it goes to this page and nowhere else."""
+        try:
+            choices = json.loads(data or b"{}")
+            if not isinstance(choices, dict):
+                raise ValueError("Expected an object.")
+            rendered, made = self.viewer.problem_report(choices)
+        except (ValueError, TypeError, OSError, AmigaError) as e:
+            return self._json(400, {"error": str(e)})
+        if not choices.get("save"):
+            return self._json(200, {"text": rendered.text, "found": rendered.found})
+        body = rendered.data()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip" if rendered.picture else "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", f'attachment; filename="{rendered.name(made)}"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _capture_stream(self) -> None:
         """The capture device as multipart JPEG, which an <img> shows as it comes (#3)."""

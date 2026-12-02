@@ -70,7 +70,17 @@ class FakeAmiga:
         # None: one Workbench screen of the picture, without the 1.5.0 display bits.
         self.screen_list: list[dict] | None = None
         self.volume_lines: list[str] | None = None  # VOLUMES: name, used, free, capacity, block size
+        # DEVICES, RAWREAD, BLOCKSUM (52-54), answered when info["disks"] is set ("1" on, "0" off):
+        # units as (device, unit) -> bytearray, DEVICES' P lines, and a hook called with
+        # (cmd, offset, length) before each answer (it may change a disk or raise OSError).
+        self.disks: dict[tuple[str, int], bytearray] = {}
+        self.dos_lines: list[str] = []
+        self.volume_of: dict[str, str] = {}  # STAT of a device's root ("DH0:") names its volume
+        self.disk_hook = None
+        self.disk_asked: list[tuple[int, int, int]] = []
         self.corrupt: set[str] = set()  # paths whose writes land with one byte flipped
+        self.protect: dict[str, str] = {}  # path -> protection bits as 8 hex digits
+        self.busy: set[str] = set()  # paths a program holds: READ and CHECKSUM fail with 202
         self.hello_flags = 0  # 4 (TLSONLY): the hello, then the line is closed, as amigentd does
         self.received: list[bytes] = []  # every byte a client sent, per connection
         self.clock = time.monotonic if clock is None else clock  # pause only; sleeps stay real
@@ -103,8 +113,8 @@ class FakeAmiga:
             parent = self.parent(parent)
         self.files[path] = data
 
-    def _line(self, kind, name, size, stamp="2026-11-02 10:00:00") -> str:
-        return f"{kind}\t{name}\t{size}\t00000000\t{stamp}\n"
+    def _line(self, kind, name, size, stamp="2026-11-02 10:00:00", path="") -> str:
+        return f"{kind}\t{name}\t{size}\t{self.protect.get(path, '00000000')}\t{stamp}\n"
 
     def _exists_dir(self, path: str) -> bool:
         return path.endswith(":") or path.rstrip("/") in self.dirs
@@ -192,7 +202,11 @@ class FakeAmiga:
         if cmd == 22:
             if path not in self.files:
                 return self.fail("Objekt nicht gefunden", 1)
+            if path in self.busy:
+                return self.fail("Objekt ist in Gebrauch [202]")
             data = self.files[path]
+            if arg & 1:
+                data = data[w << 16 | h:]
             return self.ok(struct.pack(">I", len(data)) + data)
         if cmd == 23:
             data = rd.read(w << 16 | h)
@@ -228,21 +242,71 @@ class FakeAmiga:
         if cmd == 29:
             if path not in self.files:
                 return self.fail("Objekt nicht gefunden")
+            if path in self.busy:
+                return self.fail("Objekt ist in Gebrauch [202]")
             if self.crc_rate:
                 time.sleep(len(self.files[path]) / self.crc_rate)
             return self.ok(struct.pack(">I", zlib.crc32(self.files[path])))
         if cmd == 30:
             extra = "".join(f"{k}={v}\n" for k, v in self.info.items())
             return self.text(f"chip_free=100\nkickstart=47.115\nscreen_paused={self.pause_left()}\n{extra}")
+        if cmd in (52, 53, 54) and self.protocol >= 6 and "disks" in self.info:
+            return self._disk(cmd, arg, path, y, w << 16 | h)
         if cmd == 48 and self.protocol >= 6:
             return self._emu68(arg, path.encode("iso-8859-1"))
         if cmd == 38 and self.protocol >= 6:
             return self.text("".join(line + "\n" for line in self.loaded))
         if cmd == 31:
             return self.text("".join(v + "\n" for v in self.volume_lines or ["RAM Disk:\t10\t20\t30\t512"]))
+        if cmd == 35 and self.protocol >= 5:
+            return self._tree(path)
         if cmd == 6:
             return b"\0"
         return self.fail("not on a command channel")
+
+    def _disk(self, cmd: int, arg: int, name: str, unit: int, group: int) -> bytes:
+        if self.info["disks"] != "1":
+            return self.fail("reading disks is off; start amigentd with ALLOWDISKS to allow it")
+        if cmd == 52:
+            lines = list(self.dos_lines)
+            for (device, number), data in sorted(self.disks.items()):
+                lines.append(f"D\t{device}\t{number}\t0\t200\t{len(data) // 512:x}\t{len(data) // 16384:x}"
+                             f"\t1\t20\t0\t0\t0\tfe00\t7ffffffe\t1")
+            return self.text("".join(line + "\n" for line in lines))
+        m = re.fullmatch(r"([0-9a-f]+) ([0-9a-f]+) (.+)", name)
+        if not m:
+            return self.fail("RAWREAD wants offset, length (1 byte to 1 MB) and a device")
+        offset, length, device = int(m[1], 16), int(m[2], 16), m[3]
+        self.disk_asked.append((cmd, offset, length))
+        if self.disk_hook:
+            self.disk_hook(cmd, offset, length)
+        data = self.disks.get((device, unit))
+        if data is None:
+            return self.fail(f"cannot open {device} unit {unit}, error -1")
+        if offset % 512 or length % 512 or offset + length > len(data):
+            return self.fail("device error 45 near byte $0")
+        piece = bytes(data[offset:offset + length])
+        if cmd == 53:
+            return self.ok(struct.pack(">I", len(piece)) + piece
+                           + struct.pack(">II", zlib.crc32(piece), zlib.adler32(piece)))
+        sums = b"".join(struct.pack(">II", zlib.crc32(piece[i:i + group]), zlib.adler32(piece[i:i + group]))
+                        for i in range(0, len(piece), group))
+        return self.ok(struct.pack(">I", len(sums)) + sums)
+
+    def _tree(self, path: str) -> bytes:
+        top = path.rstrip("/") if not path.endswith(":") else path
+        if not self._exists_dir(top):
+            return self.fail("Objekt nicht gefunden")
+        lines = []
+        cut = len(top) if top.endswith(":") else len(top) + 1
+        for d in sorted(self.dirs):
+            if d.lower().startswith(top.lower() if top.endswith(":") else top.lower() + "/"):
+                lines.append(self._line("DIR", d[cut:], 0, path=d))
+        for f, data in sorted(self.files.items()):
+            if f.lower().startswith(top.lower() if top.endswith(":") else top.lower() + "/"):
+                lines.append(self._line("FILE", f[cut:], len(data),
+                                        self.stamps.get(f, "2026-11-02 10:00:00"), path=f))
+        return self.text("".join(lines))
 
     def _emu68(self, arg: int, raw: bytes) -> bytes:
         if self.emu68 is None:
@@ -268,7 +332,10 @@ class FakeAmiga:
         if stat:
             if clean in self.files:
                 return self.text(self._line("FILE", clean.rsplit("/", 1)[-1].split(":")[-1],
-                                            len(self.files[clean]), self.stamps.get(clean, "2026-11-02 10:00:00")))
+                                            len(self.files[clean]), self.stamps.get(clean, "2026-11-02 10:00:00"),
+                                            path=clean))
+            if clean in self.volume_of:
+                return self.text(self._line("DIR", self.volume_of[clean], 0))
             if self._exists_dir(clean):
                 return self.text(self._line("DIR", clean.rsplit("/", 1)[-1], 0))
             return self.fail("Objekt nicht gefunden")
@@ -281,7 +348,7 @@ class FakeAmiga:
         for f, data in sorted(self.files.items()):
             if self.parent(f) == clean:
                 lines.append(self._line("FILE", f.rsplit("/", 1)[-1].split(":")[-1], len(data),
-                                        self.stamps.get(f, "2026-11-02 10:00:00")))
+                                        self.stamps.get(f, "2026-11-02 10:00:00"), path=f))
         return self.text("".join(lines))
 
     # screen client

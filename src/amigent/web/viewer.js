@@ -511,6 +511,9 @@
       case "upload":
         onUpload(m);
         break;
+      case "transfers":
+        onTransfers(m.items || []);
+        break;
       case "toast":
         toast(m.text ? `${t(m.key)}: ${m.text}` : t(m.key), m.key.endsWith("failed"));
         break;
@@ -1181,6 +1184,98 @@ registerProcessor("amigent-pcm", AmigentPcm);
   $("m-about").addEventListener("click", () => openAbout("ab-tab-amigent"));
   $("status-link").addEventListener("click", () => openAbout("ab-tab-link"));
   $("st-version").addEventListener("click", () => openAbout("ab-tab-amigent"));
+  // ---------------------------------------------------------------- disks (#64)
+
+  // A finding in the page's language when it knows the key, else as Amigent wrote it.
+  function diskFinding(f) {
+    return f.key && UI.knows(f.key) ? t(f.key, f.values) : f.text;
+  }
+
+  function diskSize(bytes) {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+    return sizeText(bytes);
+  }
+
+  function diskBar(disk) {
+    const bar = document.createElement("div");
+    bar.className = "disk-bar";
+    bar.setAttribute("role", "img");
+    const names = disk.partitions.map((p) => `${p.name} ${p.fs} ${diskSize(p.length)}`).join(", ");
+    bar.setAttribute("aria-label", t("disks_bar", { disk: disk.label, parts: names || "–" }));
+    const size = disk.size || 1;
+    disk.partitions.forEach((p, i) => {
+      const seg = document.createElement("span");
+      seg.className = `part c${i % 6}` + (p.mounted ? "" : " unmounted");
+      seg.style.left = `${(100 * p.offset) / size}%`;
+      seg.style.width = `${Math.max(0.6, (100 * p.length) / size)}%`;
+      seg.title = `${p.name}: ${p.fs}, ${diskSize(p.length)}` + (p.mounted ? "" : ` (${t("disks_unmounted")})`);
+      seg.textContent = p.name;
+      bar.append(seg);
+    });
+    return bar;
+  }
+
+  function showDisks(data) {
+    const box = $("disks-map");
+    box.replaceChildren();
+    if (data.off) {
+      const p = document.createElement("p");
+      p.className = "note";
+      p.textContent = t(data.off === "switch" ? "disks_off" : data.off === "read_only" ? "disks_read_only" : "disks_old");
+      return box.append(p);
+    }
+    if (!data.disks.length) {
+      const p = document.createElement("p");
+      p.className = "note";
+      p.textContent = t("disks_none");
+      return box.append(p);
+    }
+    for (const disk of data.disks) {
+      const card = document.createElement("div");
+      card.className = "disk";
+      const head = document.createElement("div");
+      head.className = "disk-title";
+      head.textContent = disk.error
+        ? t("disks_no_open", { disk: disk.label, error: disk.error })
+        : `${disk.label} · ${diskSize(disk.disk_size || disk.size)}` + (disk.table ? ` · ${disk.table}` : "");
+      card.append(head);
+      if (!disk.error) card.append(diskBar(disk));
+      const list = document.createElement("ul");
+      list.className = "disk-findings";
+      for (const f of disk.findings) {
+        if (disk.error && f.key === "dk_no_open") continue;
+        const li = document.createElement("li");
+        li.textContent = diskFinding(f);
+        list.append(li);
+      }
+      if (!disk.findings.length && !disk.error) {
+        const li = document.createElement("li");
+        li.className = "ok";
+        li.textContent = t("disks_sound");
+        list.append(li);
+      }
+      card.append(list);
+      box.append(card);
+    }
+  }
+
+  $("disks-show").addEventListener("click", async () => {
+    const button = $("disks-show");
+    button.disabled = true;
+    $("disks-map").replaceChildren(note(t("disks_reading")));
+    try {
+      const reply = await fetch(api("/api/disks"));
+      const data = await reply.json();
+      if (!reply.ok) throw new Error(data.error);
+      showDisks(data);
+    } catch (error) {
+      $("disks-map").replaceChildren();
+      toast(t("disks_failed", { error: error.message }), true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   $("about-close").addEventListener("click", () => $("about-dialog").close());
   $("about-dialog").addEventListener("close", () => canvas.focus());
   $("language").addEventListener("change", () => setLanguage($("language").value));
@@ -1252,6 +1347,64 @@ registerProcessor("amigent-pcm", AmigentPcm);
     if ($("restart-dialog").returnValue === "ok") send({ t: "restart" });
     canvas.focus();
   });
+
+  // ---------------------------------------------------------------- problem report
+  // The PC makes the text; this page only shows it and saves what the user saw.
+
+  let reportAsked = 0;
+  function reportChoices(save) {
+    const body = { save };
+    for (const box of document.querySelectorAll("#report-dialog [data-group]")) body[box.dataset.group] = box.checked;
+    if (body.pictures) body.picture = canvas.toDataURL("image/png");
+    return body;
+  }
+  async function reportPreview() {
+    const asked = ++reportAsked;
+    $("report-save").disabled = true;
+    $("report-preview").textContent = t("report_making");
+    const picture = $("report-picture");
+    picture.hidden = !document.querySelector('#report-dialog [data-group="pictures"]').checked;
+    if (!picture.hidden) picture.src = canvas.toDataURL("image/png");
+    const reply = await fetch(api("/api/report"), { method: "POST", body: JSON.stringify(reportChoices(false)) }).catch(() => null);
+    if (asked !== reportAsked) return;  // a newer choice is on its way
+    const got = reply ? await reply.json().catch(() => ({})) : {};
+    if (!reply || !reply.ok) {
+      $("report-preview").textContent = `${t("report_failed")}${got.error ? ": " + got.error : ""}`;
+      return;
+    }
+    $("report-preview").textContent = got.text;
+    for (const span of document.querySelectorAll("#report-dialog [data-count]")) {
+      const n = (got.found || {})[span.dataset.count] || 0;
+      span.textContent = n ? `(${n})` : "";
+    }
+    $("report-save").disabled = false;
+  }
+  async function reportSave() {
+    $("report-save").disabled = true;
+    try {
+      const reply = await fetch(api("/api/report"), { method: "POST", body: JSON.stringify(reportChoices(true)) });
+      if (!reply.ok) throw new Error((await reply.json().catch(() => ({}))).error || reply.status);
+      const name = (reply.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await reply.blob());
+      link.download = name ? name[1] : "amigent-report.txt";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      $("report-dialog").close();
+      toast(t("report_saved"));
+    } catch (error) {
+      toast(`${t("report_failed")}: ${error.message}`, true);
+      $("report-save").disabled = false;
+    }
+  }
+  $("m-report").addEventListener("click", () => {
+    for (const box of document.querySelectorAll("#report-dialog [data-group]")) box.checked = false;
+    $("report-dialog").showModal();
+    reportPreview();
+  });
+  for (const box of document.querySelectorAll("#report-dialog [data-group]")) box.addEventListener("change", reportPreview);
+  $("report-save").addEventListener("click", reportSave);
+  $("report-dialog").addEventListener("close", () => canvas.focus());
 
   // ---------------------------------------------------------------- files
 
@@ -1427,16 +1580,140 @@ registerProcessor("amigent-pcm", AmigentPcm);
     const folder = $("folder").value.trim() || "RAM:";
     store.set("folder", folder);
     folderPath = folder;
-    for (const file of chosen) await upload(file, folder);
+    let plan = null;
+    try {
+      plan = await previewPlan(chosen, folder);
+    } catch (error) {
+      // an Amiga without a preview (amigactld only): send as before, asking before a file is replaced
+      toast(t("preview_failed", { error: error.message }), true);
+      for (const file of chosen) await upload(file, folder);
+      return;
+    }
+    const files = chosen;
+    const picked = await showPlan(plan, files);
+    canvas.focus();
+    for (const i of picked) await upload(files[i], folder, false, plan.token);
   });
 
-  async function upload(file, folder, overwrite = false) {
+  // ---------------------------------------------------------------- preview (#75)
+
+  // CRC-32 as zlib computes it: a file the Amiga has already is then known as unchanged
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+    return table;
+  })();
+  const CRC_MAX = 32 * 1024 * 1024;
+
+  async function crc32(file) {
+    const data = new Uint8Array(await file.arrayBuffer());
+    let c = 0xffffffff;
+    for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  async function previewPlan(list, folder) {
+    toast(t("preview_checking"));
+    const files = [];
+    for (const f of list) {
+      const entry = { name: f.name, size: f.size, mtime: f.lastModified };
+      if (f.size <= CRC_MAX) entry.crc = await crc32(f);
+      files.push(entry);
+    }
+    const reply = await fetch(api("/api/preview"), { method: "POST", body: JSON.stringify({ folder, files }) });
+    const data = await reply.json();
+    if (!reply.ok) throw new Error(data.error);
+    return data;
+  }
+
+  function timeText(seconds) {
+    if (seconds < 60) return `${seconds} s`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+    return `${Math.floor(seconds / 3600)} h ${Math.floor(seconds % 3600 / 60)} min`;
+  }
+
+  // The plan in a dialog; resolves to the indexes of the files to send ([] for cancel).
+  function showPlan(plan, files) {
+    const c = plan.counts;
+    const lines = [t("preview_counts", { new: c.new, changed: c.changed, same: c.same, newer: c.newer })];
+    if (plan.bytes) {
+      lines.push(t("preview_time", { size: sizeText(plan.bytes), time: timeText(plan.seconds) }));
+    } else {
+      lines.push(t("preview_nothing"));
+    }
+    if (plan.free !== null && plan.free !== undefined) {
+      const room = { volume: plan.volume, needed: sizeText(Math.max(plan.needed, 0)), free: sizeText(plan.free) };
+      lines.push(t(plan.needed > plan.free ? "preview_no_room" : "preview_room", room));
+    }
+    $("preview-summary").textContent = lines.join(" · ");
+    const problems = $("preview-problems");
+    problems.replaceChildren();
+    for (const text of plan.problems.filter((p) => !p.startsWith("not enough room"))) {
+      const li = document.createElement("li");
+      li.textContent = t("preview_problem", { text });
+      problems.append(li);
+    }
+    problems.hidden = !problems.children.length;
+    const list = $("preview-files");
+    list.replaceChildren();
+    const boxes = [];
+    plan.items.forEach((item, i) => {
+      const li = document.createElement("li");
+      li.className = `state-${item.state}` + (item.problem ? " problem" : "");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = item.state !== "same" && !item.problem;
+      box.disabled = item.state === "same" || !!item.problem;
+      box.setAttribute("aria-label", t("preview_include", { name: item.rel }));
+      boxes.push(box);
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = item.rel;
+      const state = document.createElement("span");
+      state.className = "state";
+      state.textContent = `${t(`state_${item.state}`)} · ${sizeText(item.size)}`;
+      li.append(box, name, state);
+      const notes = [...new Set(item.codes)].map((code) => t(`note_${code}`));
+      if (item.guarded) notes.push(t("note_guarded"));
+      if (item.problem_code) notes.unshift(t(`problem_${item.problem_code}`));
+      if (notes.length) {
+        const more = document.createElement("small");
+        more.textContent = notes.join(" · ");
+        li.append(more);
+      }
+      list.append(li);
+    });
+    const go = $("preview-go");
+    const update = () => { go.disabled = !boxes.some((b) => b.checked); };
+    for (const b of boxes) b.addEventListener("change", update);
+    update();
+    $("preview-dialog").returnValue = "";
+    $("preview-dialog").showModal();
+    return new Promise((resolve) => {
+      $("preview-dialog").addEventListener("close", () => {
+        if ($("preview-dialog").returnValue !== "send") return resolve([]);
+        resolve(boxes.map((b, i) => (b.checked ? i : -1)).filter((i) => i >= 0 && i < files.length));
+      }, { once: true });
+    });
+  }
+
+  async function upload(file, folder, overwrite = false, plan = "") {
     try {
-      const reply = await fetch(api("/api/upload", { folder, name: file.name, overwrite: overwrite ? "1" : "0" }), {
+      const params = { folder, name: file.name, overwrite: overwrite ? "1" : "0" };
+      if (plan) params.plan = plan;
+      const reply = await fetch(api("/api/upload", params), {
         method: "POST",
         body: file,
       });
       const data = await reply.json();
+      if (reply.status === 409 && data.changed) {
+        toast(t("preview_changed", { path: data.path }), true);
+        return;
+      }
       if (reply.status === 409) {
         const yes = await UI.ask({ title: t("exists_title"), text: t("exists", { path: data.path }), ok: t("replace") });
         canvas.focus();
@@ -1450,6 +1727,8 @@ registerProcessor("amigent-pcm", AmigentPcm);
   }
 
   const rows = new Map();
+  const pacedRows = new Map(); // a copy's id -> the row that shows it
+  const transferRows = new Map(); // copies of the agent, shown here with their speed
 
   function onUpload(m) {
     let row = rows.get(m.id);
@@ -1461,6 +1740,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       $("uploads").prepend(row);
       rows.set(m.id, row);
     }
+    if (m.pacer) pacedRows.set(m.pacer, row);
     const percent = m.size ? Math.round(100 * (m.done || 0) / m.size) : 100;
     row.querySelector(".bar i").style.width = `${m.state === "queued" ? 0 : percent}%`;
     const status = row.querySelector("span");
@@ -1478,9 +1758,242 @@ registerProcessor("amigent-pcm", AmigentPcm);
     }
   }
 
+  // ---------------------------------------------------------------- copies and their speed (#80)
+
+  const SPEEDS = ["full", "polite", "50%", "25%", "10%"];
+
+  function speedName(limit) {
+    if (limit === "full") return t("speed_full");
+    if (limit === "polite") return t("speed_polite");
+    return limit;
+  }
+
+  function controlsFor(row, item) {
+    let box = row.querySelector(".speed");
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "speed";
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", t("transfer_speed"));
+      select.addEventListener("change", () => send({ t: "transfer", id: box.dataset.id, limit: select.value }));
+      const pause = document.createElement("button");
+      pause.type = "button";
+      pause.addEventListener("click", () => send({ t: "transfer", id: box.dataset.id, paused: box.dataset.paused !== "1" }));
+      const rate = document.createElement("span");
+      box.append(select, pause, rate);
+      row.append(box);
+    }
+    box.dataset.id = item.id;
+    box.dataset.paused = item.paused ? "1" : "0";
+    const select = box.querySelector("select");
+    const options = SPEEDS.includes(item.limit) ? SPEEDS : [...SPEEDS, item.limit];
+    if (select.dataset.options !== options.join("|")) {
+      select.replaceChildren(...options.map((v) => new Option(speedName(v), v)));
+      select.dataset.options = options.join("|");
+    }
+    if (document.activeElement !== select) select.value = item.limit;
+    box.querySelector("button").textContent = t(item.paused ? "transfer_resume" : "transfer_pause");
+    box.querySelector("button").hidden = item.pausable === false;
+    const allowed = item.allowed_kbs ? ` / ${item.allowed_kbs} KB/s` : "";
+    box.querySelector("span").textContent = item.paused ? t("transfer_paused") : `${item.kbs} KB/s${allowed}`;
+  }
+
+  function onTransfers(items) {
+    const seen = new Set();
+    for (const item of items) {
+      seen.add(item.id);
+      let row = pacedRows.get(item.id);
+      if (!row || !row.isConnected) {
+        row = transferRows.get(item.id);
+        if (!row) {
+          row = document.createElement("div");
+          row.className = "upload transfer";
+          row.innerHTML = `<div class="name"><b></b><span></span></div><div class="bar"><i></i></div>`;
+          $("uploads").prepend(row);
+          transferRows.set(item.id, row);
+        }
+        row.querySelector("b").textContent = item.label;
+        const percent = item.total ? Math.min(100, Math.round(100 * item.done / item.total)) : 0;
+        row.querySelector(".bar i").style.width = `${percent}%`;
+        row.querySelector(".name span").textContent = item.total
+          ? `${percent}% · ${sizeText(item.total)}` : sizeText(item.wire);
+      }
+      controlsFor(row, item);
+    }
+    for (const [id, row] of transferRows) {
+      if (!seen.has(id)) { row.remove(); transferRows.delete(id); }
+    }
+    for (const [id, row] of pacedRows) {
+      if (!seen.has(id)) { row.querySelector(".speed")?.remove(); pacedRows.delete(id); }
+    }
+  }
+
   $("upload").addEventListener("click", () => $("file").click());
   $("download").addEventListener("click", openGet);
   $("m-get").addEventListener("click", openGet);
+
+  // ---------------------------------------------------------------- a backup image (#67)
+
+  const imageView = { image: store.get("image", ""), partition: "", folder: "", picked: null };
+
+  function imageRow(text, cls, onClick, aside = "") {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `row ${cls}`;
+    const name = document.createElement("b");
+    name.textContent = text;
+    button.append(name);
+    if (aside) {
+      const span = document.createElement("span");
+      span.textContent = aside;
+      button.append(span);
+    }
+    button.addEventListener("click", () => onClick(button));
+    li.append(button);
+    return li;
+  }
+
+  function imagePick(entry, button) {
+    imageView.picked = entry;
+    for (const el of $("image-files").querySelectorAll("button.row")) {
+      el.setAttribute("aria-pressed", String(entry !== null && el === button));
+    }
+    const ok = entry !== null && entry.kind === "file";
+    $("image-save").disabled = !ok;
+    $("image-back").disabled = !ok;
+    $("image-picked").hidden = !ok;
+    if (!ok) return;
+    $("image-info").textContent = t("images_info", {
+      size: sizeText(entry.size), date: entry.date, protection: entry.protection,
+      comment: entry.comment || "–" });
+    $("image-target").value = `${imageView.label}:${entry.path}`;
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+    $("image-backup").value = `${imageView.label}:amigent-restore/${stamp}`;
+  }
+
+  async function imageBrowse(folder = imageView.folder, partition = imageView.partition) {
+    const image = $("image-path").value.trim();
+    const list = $("image-files");
+    imagePick(null);
+    if (!image) {
+      list.replaceChildren(note(t("images_none")));
+      return;
+    }
+    store.set("image", image);
+    imageView.image = image;
+    const pattern = $("image-search").value.trim();
+    list.replaceChildren(note(t("loading")));
+    try {
+      const reply = await fetch(api("/api/image", { image, partition, folder, pattern }));
+      const data = await reply.json();
+      if (!reply.ok) throw new Error(data.error);
+      Object.assign(imageView, { partition: data.partition, folder: data.folder, label: data.label });
+      const chips = $("image-parts");
+      chips.replaceChildren();
+      for (const p of data.partitions) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.textContent = p.label ? `${p.name} (${p.label})` : `${p.name} · ${p.fs}`;
+        chip.disabled = !p.readable;
+        if (!p.readable) chip.title = t("images_not_read", { name: p.name, fs: p.fs });
+        if (p.name === data.partition) chip.setAttribute("aria-current", "true");
+        chip.addEventListener("click", () => imageBrowse("", p.name));
+        chips.append(chip);
+      }
+      list.replaceChildren();
+      if (!data.partition) {
+        list.append(note(t("images_pick_partition")));
+        return;
+      }
+      if (data.folder && !pattern) {
+        const up = data.folder.includes("/") ? data.folder.slice(0, data.folder.lastIndexOf("/")) : "";
+        list.append(imageRow("..", "up", () => imageBrowse(up)));
+      }
+      for (const entry of data.entries) {
+        if (entry.kind === "dir") {
+          list.append(imageRow(entry.name, "dir", () => { $("image-search").value = ""; imageBrowse(entry.path); }));
+        } else if (entry.kind === "file") {
+          list.append(imageRow(entry.name, "file", (button) => imagePick(entry, button),
+            `${sizeText(entry.size)} · ${entry.date.slice(0, 10)}`));
+        } else {
+          list.append(imageRow(`${entry.name} → ${entry.target}`, "link", (button) => imagePick(entry, button)));
+        }
+      }
+      if (!data.entries.length) list.append(note(t("images_empty")));
+      if (data.more) list.append(note(t("images_more", { count: data.more })));
+    } catch (error) {
+      list.replaceChildren(note(t("images_failed", { error: error.message })));
+    }
+  }
+
+  async function openImages() {
+    $("image-path").value = imageView.image;
+    $("images-dialog").showModal();
+    try {
+      const reply = await fetch(api("/api/images"));
+      const data = await reply.json();
+      const choices = $("image-choices");
+      choices.replaceChildren();
+      for (const image of data.images || []) {
+        const option = document.createElement("option");
+        option.value = image.path;
+        option.label = [image.machine, image.created, sizeText(image.size)].filter(Boolean).join(" · ");
+        choices.append(option);
+      }
+      if (!$("image-path").value && data.images && data.images.length) $("image-path").value = data.images[0].path;
+    } catch {
+      // the list only helps; a typed path works without it
+    }
+    imageBrowse("", "");
+  }
+
+  async function imageSave() {
+    const entry = imageView.picked;
+    if (!entry) return;
+    try {
+      const reply = await fetch(api("/api/image/file", {
+        image: imageView.image, partition: imageView.partition, path: entry.path }));
+      if (!reply.ok) throw new Error((await reply.json()).error);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await reply.blob());
+      link.download = entry.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (error) {
+      toast(t("failed", { path: entry.path, error: error.message }), true);
+    }
+  }
+
+  async function imageBack() {
+    const entry = imageView.picked;
+    if (!entry) return;
+    const target = $("image-target").value.trim();
+    $("image-back").disabled = true;
+    toast(t("images_back_going", { path: target }));
+    try {
+      const body = JSON.stringify({ image: imageView.image, partition: imageView.partition, path: entry.path,
+                                    amiga_path: target, backup: $("image-backup").value.trim() });
+      const reply = await fetch(api("/api/image/restore"), { method: "POST", body });
+      const data = await reply.json();
+      if (!reply.ok) throw new Error(data.error);
+      toast(t("images_back_done", { path: target }));
+    } catch (error) {
+      toast(t("failed", { path: target, error: error.message }), true);
+    } finally {
+      $("image-back").disabled = false;
+    }
+  }
+
+  $("m-images").addEventListener("click", openImages);
+  $("image-path").addEventListener("change", () => imageBrowse("", ""));
+  $("image-search").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); imageBrowse(imageView.folder); }
+  });
+  $("image-search").addEventListener("search", () => imageBrowse(imageView.folder));
+  $("image-save").addEventListener("click", imageSave);
+  $("image-back").addEventListener("click", imageBack);
+  $("images-dialog").addEventListener("close", () => canvas.focus());
 
   // ---------------------------------------------------------------- clipboard
 

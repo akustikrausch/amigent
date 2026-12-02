@@ -32,6 +32,7 @@ static LONG Write(BPTR fh, const void *p, LONG n) {
     if (sink_len + n > sink_size) { sink_size = (sink_len + n) * 2; sink = realloc(sink, sink_size); }
     memcpy(sink + sink_len, p, n); sink_len += n; return n;
 }
+#define d_write Write  /* amigentd's file calls with a time limit; plain here */
 /* the "link" reads from a buffer */
 struct link { const UBYTE *data; ULONG len, pos; };
 static BOOL l_recv(struct link *l, void *d, ULONG n, LONG s) {

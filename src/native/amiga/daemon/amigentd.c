@@ -27,6 +27,8 @@
 #include <devices/input.h>
 #include <devices/inputevent.h>
 #include <devices/timer.h>
+#include <devices/trackdisk.h>
+#include <dos/filehandler.h>
 #include <graphics/gfx.h>
 #include <graphics/gfxbase.h>
 #include <graphics/view.h>
@@ -127,6 +129,7 @@ static struct Task *volatile audio_task;
 #define CHUNK 32768
 #define PENDING 4  /* connections that have not said yet what they are */
 #define CHANNELS 4  /* command channels next to the screen client */
+#define CHANNEL_SLOTS (CHANNELS + 1)  /* the last one is kept for finding out what hangs */
 #ifndef INADDR_LOOPBACK
 #define INADDR_LOOPBACK 0x7F000001
 #endif
@@ -159,7 +162,11 @@ enum {
     CMD_LOADED, CMD_PEEK, CMD_TASKS, CMD_TASKCTL, CMD_POKE, CMD_TRACE,  /* protocol 6 */
     CMD_LOCKS, CMD_CPU, CMD_DRAG, CMD_QUIET,  /* protocol 6, "probe" in SYSINFO */
     CMD_EMU68,  /* protocol 6, "emu68" in SYSINFO */
-    CMD_AUDIO   /* protocol 6, opcode 49: ARNE mix, "audio=49" in SYSINFO (Apollo builds only) */
+    CMD_AUDIO,  /* protocol 6, opcode 49: ARNE mix, "audio=49" in SYSINFO (Apollo builds only) */
+    /* 50 and 51 are taken by another change */
+    CMD_DEVICES = 52, CMD_RAWREAD, CMD_BLOCKSUM,  /* protocol 6, "disks" in SYSINFO, ALLOWDISKS */
+    CMD_FLIGHT = 55,  /* the flight recorder, "flight" in SYSINFO */
+    CMD_STUCK = 56    /* what hangs: handlers, file work, channels; "stuck" in SYSINFO */
 };
 
 const char version[] = "$VER: amigentd 1.7.0 (30.11.2026)";
@@ -185,6 +192,7 @@ static LONG listener = -1, client = -1;
 static char trial[33];
 #define TRIAL_TAG "amigent-trial/1"
 static BOOL setup_mode, quit, authed, from_wb, quiet, tls_only, allow_poke;
+static BOOL allow_disks;  /* DEVICES, RAWREAD, BLOCKSUM: only with ALLOWDISKS */
 static ULONG client_id, owner;  /* CLIENT ids: this connection's, and whose picture ref is */
 
 /* With a key file, every connection has to send the key first. */
@@ -213,18 +221,43 @@ static struct newcomer {
 } pend[PENDING];
 
 /* Command channels run in processes of their own, see channel_main. */
+struct dproxy;
 static struct channel {
     struct Process *proc;
     LONG id;
     volatile BOOL busy;
     volatile ULONG last;
     ULONG addr, since;  /* for CLIENTS on the ARexx port */
-} chans[CHANNELS];
+    volatile ULONG started;  /* now_ms() when the command in hand began, for STUCK */
+    volatile UBYTE cmd;      /* that command */
+    BOOL reserve;            /* the spare slot: only commands that look */
+    struct dproxy *px;       /* its file helper, see FILEWAIT */
+    BOOL hung;               /* a DOS call of this command ran out of time */
+    char hung_what[64];      /* which, for the reply */
+} chans[CHANNEL_SLOTS];
 static ULONG client_addr, client_since, start_ms;
 static volatile ULONG net_in, net_out;  /* bytes on all links, for the monitor */
 static BYTE chan_gone = -1;  /* a channel or exec runner ended */
 static LONG children;  /* channel and runner processes alive, changed under Forbid */
 static ULONG runs;  /* numbers temporary names, under Forbid */
+
+/* FILEWAIT: seconds a DOS call of a file command may take before the channel
+ * leaves it to its helper and answers "timeout"; 0 makes the calls in the
+ * channel itself, as before 1.7.0. */
+#define FILE_WAIT 20
+#define ERROR_HUNG 0x7F01  /* not AmigaDOS: the file system did not answer in time */
+static ULONG file_wait = FILE_WAIT;
+/* FLIGHT: seconds between snapshots, 0 is off; FLIGHTFILE where a copy goes
+ * every FLIGHTSAVE minutes and after something odd (never more than once a minute). */
+#define FLIGHT_SECS 10
+#define FLIGHT_SAVE 5
+static ULONG flight_secs = FLIGHT_SECS, flight_save = FLIGHT_SAVE;
+static char flight_file[128] = "T:amigent-flight";
+static struct Task *volatile flight_task;  /* the sampler, while it runs */
+static void flight_note(const char *what, const char *arg);
+struct fl_ring;
+static struct fl_ring *fl_ring;  /* the flight recorder's snapshots, NULL when off */
+static LONG hung_now(char *what, LONG size, ULONG *secs);
 
 static LONG watch(fd_set *r, LONG top);
 static volatile BOOL tls_ready;
@@ -3880,6 +3913,8 @@ static BOOL newcomers(fd_set *r)
 
 /* ---- command channels -------------------------------------------------- */
 
+static BOOL c_hung(struct link *l);
+
 /* Every reply starts with a status: 0, or an error with u16 length and text. */
 static BOOL c_ok(struct link *l)
 {
@@ -3908,6 +3943,8 @@ static BOOL c_fault(struct link *l, LONG code)
 
     if (!code)
         return c_fail(l, 1, "failed");
+    if (code == ERROR_HUNG)
+        return c_hung(l);
     /* The text is in the Amiga's language; " [code]" lets the PC tell which it was. */
     Fault(code, NULL, buf, sizeof(words) - 14);
     for (n = code, i = 0; n > 0 && i < 10; n /= 10)
@@ -3967,6 +4004,8 @@ static void mon_say(UBYTE kind, const char *what, const char *arg)
     struct monmsg *m;
     LONG a = strlen(what), b = arg ? strlen(arg) : 0, i;
 
+    if (kind == 'C')
+        flight_note(what, arg);  /* the flight recorder's "last request" */
     if (kind != 'Q' && mon_quiet_until && (LONG)(mon_quiet_until - now_ms()) > 0)
         return;  /* a measurement runs: its window must not draw meanwhile */
 
@@ -4036,7 +4075,7 @@ static void mon_stats(void)
     if (now - last < 1000)
         return;
     last = now;
-    for (c = chans; c < chans + CHANNELS; c++)
+    for (c = chans; c < chans + CHANNEL_SLOTS; c++)
         if (c->proc)
             n++;
     dec(buf, net_in);
@@ -4145,37 +4184,628 @@ static void t_entry(struct text *t, struct FileInfoBlock *fib)
     t_chr(t, '\n');
 }
 
+/* ---- file work with a time limit (FILEWAIT, 1.7.0) ----------------------- */
+
+/* A file system that stops answering would keep a channel in Lock() or Read()
+ * for good, and four such requests would leave no way in. So a channel hands
+ * each DOS call of a file command to a helper process of its own and waits at
+ * most file_wait seconds. When that runs out, the channel answers "timeout"
+ * and goes on; the helper stays with the call. When the call returns at last,
+ * whatever the command left open is closed and the helper ends. Buffers and
+ * FileInfoBlocks a handler writes into belong to the proxy, never to the
+ * command, so nothing the channel frees is written later. The proxy goes when
+ * both sides have let go (refs). A volume whose call hangs gets no new helper:
+ * later calls on it fail at once until the hung one returns. */
+
+#define D_FIBS 24          /* FileInfoBlocks a command may use at once (TREE's depth) */
+#define D_KEEP 32          /* locks and files left open when a call hung */
+#define D_HUNG_MAX 8       /* helpers that may hang at once */
+
+enum { D_LOCK = 1, D_UNLOCK, D_OPEN, D_CLOSE, D_READ, D_WRITE, D_SEEK, D_EXAMINE, D_EXNEXT,
+       D_EXAMINEFH, D_DELETE, D_RENAME, D_CREATEDIR, D_SETSIZE, D_INFO };
+static const char *const d_names[] = {
+    "", "Lock", "UnLock", "Open", "Close", "Read", "Write", "Seek", "Examine", "ExNext",
+    "ExamineFH", "DeleteFile", "Rename", "CreateDir", "SetFileSize", "Info"
+};
+
+struct dproxy {
+    struct dproxy *next;      /* on proxies, under Forbid */
+    struct Process *proc;     /* the helper; NULL: calls run in the channel */
+    struct Task *chan;
+    BYTE sig;                 /* the channel's: the call is back */
+    volatile BOOL busy;       /* a call is out */
+    BOOL orphan;              /* nobody waits for it any more; under Forbid */
+    LONG refs;                /* channel and helper, under Forbid: the last one frees */
+    LONG slot;                /* the channel's number */
+    UBYTE op, cmd;
+    LONG a, b, c, res, err;
+    BPTR dir;                 /* the current directory for the call, 0: as it is */
+    ULONG since;              /* now_ms() when the call went out */
+    char *name, *name2;       /* paths, the proxy's own copies */
+    UBYTE *buf;               /* CHUNK bytes for Read and Write */
+    struct FileInfoBlock *fib[D_FIBS];
+    struct InfoData *info;
+    BPTR keep[D_KEEP];        /* left open by the command when the call hung */
+    UBYTE keep_file[D_KEEP];  /* 1: a file handle, 0: a lock */
+    LONG nkeep;
+    char vol[32];             /* the volume of the path, to keep away from a hung one */
+    char what[64];            /* the call and its path, for STUCK and the reply */
+};
+
+static struct dproxy *proxies;  /* all of them, under Forbid */
+
+static struct channel *d_chan(void)
+{
+    struct channel *c = FindTask(NULL)->tc_UserData;
+
+    return c >= chans && c < chans + CHANNEL_SLOTS ? c : NULL;
+}
+
+static void d_run(struct dproxy *p)
+{
+    BPTR old = 0;
+    LONG r = 0;
+
+    if (p->dir)
+        old = CurrentDir(p->dir);
+    SetIoErr(0);
+    switch (p->op) {
+    case D_LOCK: r = (LONG)Lock((STRPTR)p->name, p->a); break;
+    case D_UNLOCK: UnLock((BPTR)p->a); r = 1; break;
+    case D_OPEN: r = (LONG)Open((STRPTR)p->name, p->a); break;
+    case D_CLOSE: r = Close((BPTR)p->a); break;
+    case D_READ: r = Read((BPTR)p->a, p->buf, p->b); break;
+    case D_WRITE: r = Write((BPTR)p->a, p->buf, p->b); break;
+    case D_SEEK: r = Seek((BPTR)p->a, p->b, p->c); break;
+    case D_EXAMINE: r = Examine((BPTR)p->a, p->fib[p->b]); break;
+    case D_EXNEXT: r = ExNext((BPTR)p->a, p->fib[p->b]); break;
+    case D_EXAMINEFH: r = ExamineFH((BPTR)p->a, p->fib[p->b]); break;
+    case D_DELETE: r = DeleteFile((STRPTR)p->name); break;
+    case D_RENAME: r = Rename((STRPTR)p->name, (STRPTR)p->name2); break;
+    case D_CREATEDIR: r = (LONG)CreateDir((STRPTR)p->name); break;
+    case D_SETSIZE: r = SetFileSize((BPTR)p->a, p->b, p->c); break;
+    case D_INFO: r = Info((BPTR)p->a, p->info); break;
+    }
+    p->err = IoErr();
+    p->res = r;
+    if (p->dir)
+        CurrentDir(old);
+}
+
+/* What the command left open, closed by whoever lets go last. */
+static void d_free(struct dproxy *p)
+{
+    LONG i;
+
+    for (i = 0; i < p->nkeep; i++)
+        if (p->keep_file[i])
+            Close(p->keep[i]);
+        else
+            UnLock(p->keep[i]);
+    for (i = 0; i < D_FIBS; i++)
+        if (p->fib[i])
+            FreeDosObject(DOS_FIB, p->fib[i]);
+    FreeVec(p->info);
+    FreeVec(p->buf);
+    FreeVec(p->name);
+    FreeVec(p->name2);
+    FreeVec(p);
+}
+
+static void d_drop(struct dproxy *p)
+{
+    struct dproxy **at;
+    BOOL last;
+
+    Forbid();
+    last = --p->refs == 0;
+    if (last)
+        for (at = &proxies; *at; at = &(*at)->next)
+            if (*at == p) {
+                *at = p->next;
+                break;
+            }
+    Permit();
+    if (last)
+        d_free(p);
+}
+
+static void AMIGENT_SAVEDS d_main(void)
+{
+    struct dproxy *p;
+    BOOL was, done = FALSE;
+
+    Wait(SIGBREAKF_CTRL_F);
+    p = FindTask(NULL)->tc_UserData;
+    while (!done) {
+        Wait(SIGBREAKF_CTRL_E | SIGBREAKF_CTRL_C);
+        if (p->busy)
+            d_run(p);
+        Forbid();
+        was = p->busy;
+        p->busy = FALSE;
+        done = p->orphan;
+        if (was && !done)
+            Signal(p->chan, 1UL << p->sig);
+        Permit();
+    }
+    /* What the hung call gave back at last is nobody's: let it go. */
+    if (p->res && (p->op == D_LOCK || p->op == D_CREATEDIR))
+        UnLock((BPTR)p->res);
+    else if (p->res && p->op == D_OPEN)
+        Close((BPTR)p->res);
+    p->res = 0;
+    d_drop(p);
+    Forbid();
+    children--;
+    Signal(server, 1UL << chan_gone);
+}
+
+static LONG d_hung_count(void)
+{
+    struct dproxy *p;
+    LONG n = 0;
+
+    Forbid();
+    for (p = proxies; p; p = p->next)
+        if (p->orphan && p->busy)
+            n++;
+    Permit();
+    return n;
+}
+
+/* The volume part of a path, "" for a relative one. */
+static void d_volume(const char *path, char *out, LONG size)
+{
+    LONG n;
+
+    for (n = 0; path && path[n] && path[n] != ':' && n < size - 1; n++)
+        out[n] = path[n];
+    out[path && path[n] == ':' ? n : 0] = 0;
+}
+
+static BOOL same_text(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++)
+        if ((*a | 0x20) != (*b | 0x20))
+            return FALSE;
+    return *a == *b;
+}
+
+static BOOL d_vol_hung(const char *vol)
+{
+    struct dproxy *p;
+    BOOL hung = FALSE;
+
+    if (!vol[0])
+        return FALSE;
+    Forbid();
+    for (p = proxies; p && !hung; p = p->next)
+        hung = p->orphan && p->busy && same_text(p->vol, vol);
+    Permit();
+    return hung;
+}
+
+/* The channel's proxy, made on first use; NULL without memory. */
+static struct dproxy *d_proxy(struct channel *c)
+{
+    struct dproxy *p = c->px;
+
+    if (p)
+        return p;
+    if (!(p = AllocVec(sizeof(*p), MEMF_PUBLIC | MEMF_CLEAR)))
+        return NULL;
+    p->chan = FindTask(NULL);
+    p->slot = c - chans;
+    p->refs = 1;
+    p->sig = -1;
+    if (file_wait && (p->sig = AllocSignal(-1)) >= 0) {
+        Forbid();
+        children++;
+        Permit();
+        p->proc = CreateNewProcTags(NP_Entry, (ULONG)d_main, NP_Name, (ULONG)"amigentd file",
+                                    NP_StackSize, 8192, NP_Priority, 1, NP_WindowPtr, -1, TAG_END);
+        /* one above the channel: a quick call is back before the channel waits */
+        if (p->proc) {
+            p->refs = 2;
+            p->proc->pr_Task.tc_UserData = p;
+            Signal(&p->proc->pr_Task, SIGBREAKF_CTRL_F);
+        } else {
+            Forbid();
+            children--;
+            Permit();
+            FreeSignal(p->sig);
+            p->sig = -1;
+        }
+    }
+    Forbid();
+    p->next = proxies;
+    proxies = p;
+    Permit();
+    c->px = p;
+    return p;
+}
+
+/* The command in hand is over: give the per command memory back, and let go
+ * of a proxy whose call hung (the next command makes a new one). With quit,
+ * the channel ends: the helper goes too. */
+static void d_end(struct channel *c, BOOL quit)
+{
+    struct dproxy *p = c->px;
+    LONG i;
+
+    if (!p)
+        return;
+    if (!p->orphan && !quit) {
+        for (i = 0; i < D_FIBS; i++)
+            if (p->fib[i]) {
+                FreeDosObject(DOS_FIB, p->fib[i]);
+                p->fib[i] = NULL;
+            }
+        FreeVec(p->buf);
+        p->buf = NULL;
+        FreeVec(p->info);
+        p->info = NULL;
+        return;
+    }
+    if (p->sig >= 0)
+        FreeSignal(p->sig);
+    Forbid();
+    p->orphan = TRUE;
+    p->chan = NULL;
+    if (p->proc && !p->busy)
+        Signal(&p->proc->pr_Task, SIGBREAKF_CTRL_C);  /* idle: it ends now */
+    Permit();
+    c->px = NULL;
+    d_drop(p);
+}
+
+static void d_what(struct dproxy *p, UBYTE op, const char *path)
+{
+    LONG n = strlen(d_names[op]), k;
+
+    strcpy(p->what, d_names[op]);
+    if (!path)
+        path = p->name ? p->name : "";
+    p->what[n++] = ' ';
+    for (k = 0; path[k] && n < (LONG)sizeof(p->what) - 1; k++)
+        p->what[n++] = path[k] == '\t' || (UBYTE)path[k] < ' ' ? ' ' : path[k];
+    p->what[n] = 0;
+}
+
+/* One DOS call through the proxy; IoErr() tells as after the call itself.
+ * ERROR_HUNG: it ran out of time, or an earlier one of this command did. */
+static LONG d_call(UBYTE op, LONG a, LONG b, LONG c, BPTR dir, const char *name, const char *name2)
+{
+    struct channel *ch = d_chan();
+    struct dproxy *p;
+    ULONG start;
+    LONG left, fail = op == D_READ || op == D_WRITE || op == D_SEEK ? -1 : 0;
+    char vol[32];
+
+    if (!ch) {  /* not on a channel: as it is */
+        struct dproxy tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        tmp.op = op;
+        tmp.a = a;
+        tmp.b = b;
+        tmp.c = c;
+        tmp.dir = dir;
+        tmp.name = (char *)name;
+        tmp.name2 = (char *)name2;
+        d_run(&tmp);
+        SetIoErr(tmp.err);
+        return tmp.res;
+    }
+    if (ch->hung) {
+        SetIoErr(ERROR_HUNG);
+        return fail;
+    }
+    d_volume(name, vol, sizeof(vol));
+    if (file_wait && name && d_vol_hung(vol)) {
+        strcpy(ch->hung_what, d_names[op]);
+        strcat(ch->hung_what, " on ");
+        strcat(ch->hung_what, vol);
+        strcat(ch->hung_what, ": (hangs already)");
+        ch->hung = TRUE;
+        SetIoErr(ERROR_HUNG);
+        return fail;
+    }
+    if (file_wait && d_hung_count() >= D_HUNG_MAX) {
+        strcpy(ch->hung_what, "file work: too many calls hang already");
+        ch->hung = TRUE;
+        SetIoErr(ERROR_HUNG);
+        return fail;
+    }
+    if (!(p = d_proxy(ch))) {
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return fail;
+    }
+    if (name || name2) {
+        FreeVec(p->name);
+        FreeVec(p->name2);
+        p->name = p->name2 = NULL;
+        if ((name && !(p->name = AllocVec(strlen(name) + 1, MEMF_ANY))) ||
+            (name2 && !(p->name2 = AllocVec(strlen(name2) + 1, MEMF_ANY)))) {
+            SetIoErr(ERROR_NO_FREE_STORE);
+            return fail;
+        }
+        if (name)
+            strcpy(p->name, name);
+        if (name2)
+            strcpy(p->name2, name2);
+        if (name && !dir)  /* a path below a lock stays on the lock's volume */
+            strcpy(p->vol, vol);
+    }
+    p->op = op;
+    p->a = a;
+    p->b = b;
+    p->c = c;
+    p->dir = dir;
+    p->cmd = ch->cmd;
+    p->res = 0;
+    p->err = 0;
+    d_what(p, op, name);
+    p->since = start = now_ms();
+    if (!p->proc) {
+        d_run(p);
+        SetIoErr(p->err);
+        return p->res;
+    }
+    SetSignal(0, 1UL << p->sig);
+    p->busy = TRUE;
+    Signal(&p->proc->pr_Task, SIGBREAKF_CTRL_E);
+    while (p->busy) {
+        if ((left = file_wait * 1000L - (LONG)(now_ms() - start)) <= 0)
+            break;
+        if (wait_ms(left, (1UL << p->sig) | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
+            break;
+    }
+    Forbid();
+    if (p->busy)
+        p->orphan = TRUE;
+    Permit();
+    if (p->orphan) {
+        strcpy(ch->hung_what, p->what);
+        ch->hung = TRUE;
+        SetIoErr(ERROR_HUNG);
+        return fail;
+    }
+    SetIoErr(p->err);
+    return p->res;
+}
+
+/* A lock or file the command is done with: closed through the proxy, or left
+ * to the helper of a call that hangs. */
+static void d_let_go(BPTR h, BOOL file)
+{
+    struct channel *ch = d_chan();
+    struct dproxy *p = ch ? ch->px : NULL;
+
+    if (!h)
+        return;
+    if (ch && ch->hung) {
+        if (p && p->orphan) {
+            Forbid();
+            if (p->nkeep < D_KEEP) {
+                p->keep[p->nkeep] = h;
+                p->keep_file[p->nkeep++] = file;
+            }
+            Permit();
+        }
+        if (!p || p->orphan)
+            return;  /* no proxy left to hold it: it stays open rather than wait */
+        ch->hung = FALSE;  /* its own proxy is well: close it there */
+        d_call(file ? D_CLOSE : D_UNLOCK, (LONG)h, 0, 0, 0, NULL, NULL);
+        ch->hung = TRUE;
+        return;
+    }
+    d_call(file ? D_CLOSE : D_UNLOCK, (LONG)h, 0, 0, 0, NULL, NULL);
+}
+
+static BPTR d_lock(const char *path, LONG mode, BPTR dir)
+{
+    return (BPTR)d_call(D_LOCK, mode, 0, 0, dir, path, NULL);
+}
+
+static BPTR d_open(const char *path, LONG mode, BPTR dir)
+{
+    return (BPTR)d_call(D_OPEN, mode, 0, 0, dir, path, NULL);
+}
+
+static void d_unlock(BPTR lock)
+{
+    d_let_go(lock, FALSE);
+}
+
+static BOOL d_close(BPTR fh)
+{
+    struct channel *ch = d_chan();
+
+    if (!fh)
+        return TRUE;
+    if (ch && ch->hung) {
+        d_let_go(fh, TRUE);
+        return FALSE;
+    }
+    return d_call(D_CLOSE, (LONG)fh, 0, 0, 0, NULL, NULL) != 0;
+}
+
+/* The proxy's buffer: CHUNK bytes, for the command in hand. */
+static UBYTE *d_buf(void)
+{
+    struct channel *ch = d_chan();
+    struct dproxy *p = ch ? d_proxy(ch) : NULL;
+
+    if (p && !p->buf)
+        p->buf = AllocVec(CHUNK, MEMF_ANY);
+    return p ? p->buf : NULL;
+}
+
+/* FileInfoBlock i of the proxy, for Examine and ExNext. */
+static struct FileInfoBlock *d_fib(LONG i)
+{
+    struct channel *ch = d_chan();
+    struct dproxy *p = ch ? d_proxy(ch) : NULL;
+
+    if (p && !p->fib[i])
+        p->fib[i] = AllocDosObject(DOS_FIB, NULL);
+    return p ? p->fib[i] : NULL;
+}
+
+/* Read into buf (the caller's or the proxy's own), at most CHUNK bytes. */
+static LONG d_read(BPTR fh, void *buf, LONG n)
+{
+    UBYTE *mine;
+    LONG got;
+
+    if (!d_chan())
+        return Read(fh, buf, n);
+    if (!(mine = d_buf())) {
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return -1;
+    }
+    got = d_call(D_READ, (LONG)fh, n > CHUNK ? CHUNK : n, 0, 0, NULL, NULL);
+    if (got > 0 && buf != mine) {
+        LONG e = IoErr();
+        CopyMem(mine, buf, got);
+        SetIoErr(e);
+    }
+    return got;
+}
+
+static LONG d_write(BPTR fh, const void *buf, LONG n)
+{
+    UBYTE *mine;
+    LONG done = 0, k, r;
+
+    if (!d_chan())
+        return Write(fh, (APTR)buf, n);
+    if (!(mine = d_buf())) {
+        SetIoErr(ERROR_NO_FREE_STORE);
+        return -1;
+    }
+    while (done < n) {
+        k = n - done > CHUNK ? CHUNK : n - done;
+        if (buf != mine)
+            CopyMem((UBYTE *)buf + done, mine, k);
+        if ((r = d_call(D_WRITE, (LONG)fh, k, 0, 0, NULL, NULL)) != k)
+            return r < 0 ? r : done + r;
+        done += k;
+    }
+    return done;
+}
+
+static LONG d_seek(BPTR fh, LONG pos, LONG mode)
+{
+    return d_call(D_SEEK, (LONG)fh, pos, mode, 0, NULL, NULL);
+}
+
+static BOOL d_examine(BPTR lock, LONG fib)
+{
+    return d_fib(fib) && d_call(D_EXAMINE, (LONG)lock, fib, 0, 0, NULL, NULL);
+}
+
+static BOOL d_exnext(BPTR lock, LONG fib)
+{
+    return d_fib(fib) && d_call(D_EXNEXT, (LONG)lock, fib, 0, 0, NULL, NULL);
+}
+
+static BOOL d_examine_fh(BPTR fh, LONG fib)
+{
+    return d_fib(fib) && d_call(D_EXAMINEFH, (LONG)fh, fib, 0, 0, NULL, NULL);
+}
+
+static BOOL d_delete(const char *path)
+{
+    return d_call(D_DELETE, 0, 0, 0, 0, path, NULL) != 0;
+}
+
+static BOOL d_rename(const char *from, const char *to)
+{
+    return d_call(D_RENAME, 0, 0, 0, 0, from, to) != 0;
+}
+
+static BPTR d_createdir(const char *path)
+{
+    return (BPTR)d_call(D_CREATEDIR, 0, 0, 0, 0, path, NULL);
+}
+
+static LONG d_setsize(BPTR fh, LONG pos, LONG mode)
+{
+    return d_call(D_SETSIZE, (LONG)fh, pos, mode, 0, NULL, NULL);
+}
+
+/* Info about the volume of a lock, into the proxy's InfoData (NULL: failed). */
+static struct InfoData *d_info(BPTR lock)
+{
+    struct channel *ch = d_chan();
+    struct dproxy *p = ch ? d_proxy(ch) : NULL;
+
+    if (!p)
+        return NULL;
+    if (!p->info && !(p->info = AllocVec(sizeof(*p->info), MEMF_ANY)))
+        return NULL;
+    return d_call(D_INFO, (LONG)lock, 0, 0, 0, NULL, NULL) ? p->info : NULL;
+}
+
+/* After a call hung: let the proxy go and carry on with a fresh one. */
+static void d_recover(void)
+{
+    struct channel *ch = d_chan();
+
+    if (ch && ch->hung) {
+        d_end(ch, FALSE);
+        ch->hung = FALSE;
+    }
+}
+
+static BOOL d_hung(void)
+{
+    struct channel *ch = d_chan();
+
+    return ch && ch->hung;
+}
+
+/* The reply for a command whose DOS call hung: status 2. */
+static BOOL c_hung(struct link *l)
+{
+    struct channel *ch = d_chan();
+    char text[160];
+
+    strcpy(text, "timeout: ");
+    strcat(text, ch ? ch->hung_what : "?");
+    strcat(text, " - no answer from the file system in time; it is left to a helper");
+    return c_fail(l, 2, text);
+}
+
 static BOOL c_dir(struct link *l, UWORD len, BOOL itself)
 {
     struct text t = {0};
-    struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+    struct FileInfoBlock *fib = NULL;  /* the proxy's, see FILEWAIT */
     BPTR lock = 0;
     LONG err = 0;
     BOOL alive;
     char *path = c_name(l, len, &alive);
 
-    if (!alive) {
-        FreeDosObject(DOS_FIB, fib);
+    if (!alive)
         return FALSE;
-    }
     mon_say('C', itself ? "stat" : "list", path);
-    if (!path || !fib)
+    if (!path || !(fib = d_fib(0)))
         err = ERROR_NO_FREE_STORE;
-    else if (!(lock = Lock(path, SHARED_LOCK)) || !Examine(lock, fib))
+    else if (!(lock = d_lock(path, SHARED_LOCK, 0)) || !d_examine(lock, 0))
         err = IoErr();
     else if (itself)
         t_entry(&t, fib);
     else if (fib->fib_DirEntryType <= 0)
         err = ERROR_OBJECT_WRONG_TYPE;
     else {
-        while (ExNext(lock, fib))
+        while (d_exnext(lock, 0))
             t_entry(&t, fib);
         if (IoErr() != ERROR_NO_MORE_ENTRIES)
             err = IoErr();
     }
-    if (lock)
-        UnLock(lock);
-    FreeDosObject(DOS_FIB, fib);
+    d_unlock(lock);
     FreeVec(path);
     if (err) {
         FreeVec(t.buf);
@@ -4187,8 +4817,8 @@ static BOOL c_dir(struct link *l, UWORD len, BOOL itself)
 /* from: the first byte to send (arg bit 1, from 1.3.0), for following a log. */
 static BOOL c_read(struct link *l, UWORD len, ULONG from)
 {
-    struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
-    UBYTE *buf = AllocVec(CHUNK, MEMF_ANY), head[5];
+    struct FileInfoBlock *fib = NULL;  /* buf and fib are the proxy's, see FILEWAIT */
+    UBYTE *buf = NULL, head[5];
     BPTR fh = 0;
     LONG err = 0, n;
     ULONG size = 0;
@@ -4198,21 +4828,23 @@ static BOOL c_read(struct link *l, UWORD len, ULONG from)
     if (alive && path)
         mon_say('C', "read", path);
     if (alive) {
-        if (!path || !fib || !buf)
+        if (!path || !(fib = d_fib(0)) || !(buf = d_buf()))
             err = ERROR_NO_FREE_STORE;
-        else if (!(fh = Open(path, MODE_OLDFILE)) || !ExamineFH(fh, fib))
+        else if (!(fh = d_open(path, MODE_OLDFILE, 0)) || !d_examine_fh(fh, 0))
             err = IoErr();
         else {
             size = (ULONG)fib->fib_Size > from ? fib->fib_Size - from : 0;
             if (size)
-                Seek(fh, from, OFFSET_BEGINNING);
+                d_seek(fh, from, OFFSET_BEGINNING);
             /* Some handlers open a read protected file and only refuse the
              * Read: try one before the size goes out, so that is an error
              * reply and not a dropped link. */
-            if (size && Read(fh, buf, size > CHUNK ? CHUNK : size) <= 0)
+            if (size && d_read(fh, buf, size > CHUNK ? CHUNK : size) <= 0)
                 err = IoErr() ? IoErr() : ERROR_READ_PROTECTED;
             else
-                Seek(fh, size ? from : 0, OFFSET_BEGINNING);
+                d_seek(fh, size ? from : 0, OFFSET_BEGINNING);
+            if (d_hung())
+                err = ERROR_HUNG;
         }
         if (err)
             alive = c_fault(l, err);
@@ -4224,31 +4856,26 @@ static BOOL c_read(struct link *l, UWORD len, ULONG from)
                 alive = z_send_file(l, fh, size, buf), size = 0;
             /* The size is out, so a read error can only end the link. */
             while (alive && size > 0) {
-                n = Read(fh, buf, size > CHUNK ? CHUNK : size);
+                n = d_read(fh, buf, size > CHUNK ? CHUNK : size);
                 alive = n > 0 && l_send(l, buf, n, IO_SECONDS);
                 size -= n;
             }
         }
     }
-    if (fh)
-        Close(fh);
-    FreeDosObject(DOS_FIB, fib);
-    FreeVec(buf);
+    d_close(fh);
     FreeVec(path);
     return alive;
 }
 
 static BOOL is_dir(const char *path)
 {
-    struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
-    BPTR lock = Lock(path, SHARED_LOCK);
+    struct FileInfoBlock *fib = d_fib(0);
+    BPTR lock = fib ? d_lock(path, SHARED_LOCK, 0) : 0;
     BOOL dir = FALSE;
 
-    if (lock && fib && Examine(lock, fib))
+    if (lock && d_examine(lock, 0))
         dir = fib->fib_DirEntryType > 0;
-    if (lock)
-        UnLock(lock);
-    FreeDosObject(DOS_FIB, fib);
+    d_unlock(lock);
     return dir;
 }
 
@@ -4259,38 +4886,38 @@ static BOOL zi_into(struct link *l, ULONG size, BPTR fh, LONG *err);
 /* The content of from into the existing file to, in place: for a file that
  * can't be deleted because someone holds a lock on it. Room for the new size
  * is taken first, so a full disk stops it before anything changed.
- * 0: done; 1: failed, to is as it was; 2: failed half way, to is damaged. */
+ * 0: done; 1: failed, to is as it was; 2: failed half way, to is damaged
+ * (or may be: a call that hung can still land). */
 static LONG copy_over(const char *from, const char *to, UBYTE *buf)
 {
-    BPTR in = Open((STRPTR)from, MODE_OLDFILE), out = in ? Open((STRPTR)to, MODE_READWRITE) : 0;
+    BPTR in = d_open(from, MODE_OLDFILE, 0), out = in ? d_open(to, MODE_READWRITE, 0) : 0;
     LONG n = 0, total = 0, size = -1, old = -1, state = 1;
 
-    if (out && Seek(in, 0, OFFSET_END) >= 0 && (size = Seek(in, 0, OFFSET_BEGINNING)) >= 0 &&
-        Seek(out, 0, OFFSET_END) >= 0)
-        old = Seek(out, 0, OFFSET_BEGINNING);
+    if (out && d_seek(in, 0, OFFSET_END) >= 0 && (size = d_seek(in, 0, OFFSET_BEGINNING)) >= 0 &&
+        d_seek(out, 0, OFFSET_END) >= 0)
+        old = d_seek(out, 0, OFFSET_BEGINNING);
     /* A handler that can't make a file longer this way says something else:
      * then it goes as before, and a full disk shows in the Write. */
-    if (old >= 0 && size > old && SetFileSize(out, size, OFFSET_BEGINNING) < 0 &&
+    if (old >= 0 && size > old && d_setsize(out, size, OFFSET_BEGINNING) < 0 &&
         IoErr() == ERROR_DISK_FULL) {
-        SetFileSize(out, old, OFFSET_BEGINNING);
+        d_setsize(out, old, OFFSET_BEGINNING);
         old = -1;
     }
     if (old >= 0) {
-        while ((n = Read(in, buf, CHUNK)) > 0) {
+        while ((n = d_read(in, buf, CHUNK)) > 0) {
             state = 2;
-            if (Write(out, buf, n) != n)
+            if (d_write(out, buf, n) != n)
                 break;
             total += n;
         }
-        if (n == 0 && total == size && SetFileSize(out, total, OFFSET_BEGINNING) >= 0)
+        if (n == 0 && total == size && d_setsize(out, total, OFFSET_BEGINNING) >= 0)
             state = 0;
-        else if (state == 1 && size > old && SetFileSize(out, old, OFFSET_BEGINNING) < 0)
+        else if (state == 1 && size > old && d_setsize(out, old, OFFSET_BEGINNING) < 0)
             state = 2;  /* nothing written, but it stays longer than it was */
     }
-    if (out && !Close(out) && !state)
+    if (out && !d_close(out) && !state)
         state = 2;
-    if (in)
-        Close(in);
+    d_close(in);
     return state;
 }
 
@@ -4310,6 +4937,25 @@ static BOOL c_fault_kept(struct link *l, LONG code, const char *kept)
     strcat(buf, "]");
     ok = c_fail(l, 1, buf);
     FreeVec(buf);
+    return ok;
+}
+
+/* A call hung while the old file made way for the new one: the reply says
+ * where the whole new file is. */
+static BOOL c_hung_kept(struct link *l, const char *kept)
+{
+    struct channel *ch = d_chan();
+    char *text = AllocVec(strlen(kept) + 200, MEMF_ANY);
+    BOOL ok;
+
+    if (!text)
+        return c_hung(l);
+    strcpy(text, "timeout: ");
+    strcat(text, ch ? ch->hung_what : "?");
+    strcat(text, " - no answer from the file system in time; the new file is kept as ");
+    strcat(text, kept);
+    ok = c_fail(l, 2, text);
+    FreeVec(text);
     return ok;
 }
 
@@ -4337,9 +4983,11 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
         err = ERROR_NO_FREE_STORE;
     else if (is_dir(path))
         err = ERROR_OBJECT_WRONG_TYPE;
+    else if (d_hung())
+        err = ERROR_HUNG;
     else if (append) {
         /* Not at the end, the data would land on the start of the file. */
-        if ((fh = Open(path, MODE_READWRITE)) && Seek(fh, 0, OFFSET_END) < 0)
+        if ((fh = d_open(path, MODE_READWRITE, 0)) && d_seek(fh, 0, OFFSET_END) < 0)
             err = IoErr() ? IoErr() : ERROR_SEEK_ERROR;
     } else {
         n = (char *)PathPart(path) - path;
@@ -4349,7 +4997,7 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
         dec(name + strlen(name), next_run());
         strcat(name, ".tmp");
         AddPart(tmp, name, len + sizeof(name) + 2);
-        fh = Open(tmp, MODE_NEWFILE);
+        fh = d_open(tmp, MODE_NEWFILE, 0);
     }
     if (!err && !fh)
         err = IoErr();
@@ -4361,11 +5009,11 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
         n = size > CHUNK ? CHUNK : size;
         if (!(alive = l_recv(l, buf, n, IO_SECONDS)))
             break;
-        if (fh && !err && Write(fh, buf, n) != n)
+        if (fh && !err && d_write(fh, buf, n) != n)
             err = IoErr() ? IoErr() : ERROR_DISK_FULL;
         size -= n;
     }
-    if (fh && !Close(fh) && !err)
+    if (fh && !d_close(fh) && !err)
         err = IoErr();
     if (fh && tmp) {
         if (alive && !err) {
@@ -4374,8 +5022,8 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
             /* One channel at a time from here: two copies into the same file
              * in use would run into each other and leave a mix of both. */
             ObtainSemaphore(&replacing);
-            gone = DeleteFile(path) ? 0 : IoErr();  /* Rename doesn't replace */
-            if (!Rename(tmp, path)) {
+            gone = d_delete(path) ? 0 : IoErr();  /* Rename doesn't replace */
+            if (!d_rename(tmp, path)) {
                 err = IoErr();
                 /* The old file can't go (someone keeps a lock on it), comes
                  * right back (a handler or program that watches it), or went
@@ -4386,12 +5034,12 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
 
                     if (!state) {
                         err = 0;
-                        DeleteFile(tmp);
+                        d_delete(tmp);
                     } else if (!gone) {
                         /* The old file is gone already: the temporary one is
                          * the only whole copy, so it stays, under its name. */
                         if (err != ERROR_OBJECT_EXISTS)
-                            DeleteFile(path);  /* what copy_over began */
+                            d_delete(path);  /* what copy_over began */
                         kept = TRUE;
                     } else {
                         if (gone != ERROR_OBJECT_NOT_FOUND)
@@ -4400,20 +5048,20 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
                     }
                 }
             }
+            /* A call that hung may land yet: the old file may still go, the
+             * new one may or may not take its name. The whole one stays. */
+            if (err && d_hung())
+                kept = TRUE;
             ReleaseSemaphore(&replacing);
         }
         if ((!alive || err) && !kept)
-            DeleteFile(tmp);
+            d_delete(tmp);
     }
-    if (!alive) {
-        FreeVec(tmp);
-        FreeVec(path);
-        FreeVec(buf);
-        return FALSE;
-    }
-    if (err == -1)
+    if (alive && d_hung())
+        alive = kept ? c_hung_kept(l, tmp) : c_hung(l);
+    else if (alive && err == -1)
         alive = c_fail(l, 1, "bad compressed data");
-    else
+    else if (alive)
         alive = err ? (kept ? c_fault_kept(l, err, tmp) : c_fault(l, err)) : c_ok(l);
     FreeVec(tmp);
     FreeVec(path);
@@ -4436,15 +5084,15 @@ static BOOL c_checksum(struct link *l, const char *path)
     }
     if (!buf)
         err = ERROR_NO_FREE_STORE;
-    else if (!(fh = Open(path, MODE_OLDFILE)))
+    else if (!(fh = d_open(path, MODE_OLDFILE, 0)))
         err = IoErr();
     else {
-        while ((n = Read(fh, buf, CHUNK)) > 0)
+        while ((n = d_read(fh, buf, CHUNK)) > 0)
             for (i = 0; i < n; i++)
                 crc = table[(crc ^ buf[i]) & 0xFF] ^ (crc >> 8);
         if (n < 0)
             err = IoErr();
-        Close(fh);
+        d_close(fh);
     }
     FreeVec(buf);
     if (err)
@@ -4473,10 +5121,10 @@ static BOOL c_path_cmd(struct link *l, UBYTE cmd, UWORD len)
         return ok;
     }
     if (cmd == CMD_DELETE) {
-        if (!DeleteFile(path))
+        if (!d_delete(path))
             err = IoErr();
-    } else if ((lock = CreateDir(path)))
-        UnLock(lock);
+    } else if ((lock = d_createdir(path)))
+        d_unlock(lock);
     else
         err = IoErr();
     FreeVec(path);
@@ -4496,7 +5144,7 @@ static BOOL c_rename(struct link *l, UWORD old_len, UWORD new_len)
         }
         if (!from || !to)
             err = ERROR_NO_FREE_STORE;
-        else if (!Rename(from, to))
+        else if (!d_rename(from, to))
             err = IoErr();
     }
     FreeVec(from);
@@ -4769,8 +5417,26 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "trace", 1);
 #endif
     t_pair(&t, "poke", allow_poke);  /* POKE only with ALLOWPOKE */
+    t_pair(&t, "disks", allow_disks);  /* DEVICES, RAWREAD, BLOCKSUM understood; 1 with ALLOWDISKS */
     t_pair(&t, "probe", 1);  /* LOCKS, CPU, DRAG, QUIET */
     t_pair(&t, "emu68", emu68_present());  /* EMU68 is understood; 1: Emu68 runs here */
+    t_pair(&t, "flight", 1);  /* 1.7.0: FLIGHT and STUCK, a spare channel, file calls with a time limit */
+    t_pair(&t, "stuck", 1);
+    t_pair(&t, "filewait", file_wait);
+    t_pair(&t, "flight_secs", fl_ring ? flight_secs : 0);
+    {
+        char what[64];
+        ULONG secs;
+        LONG n = hung_now(what, sizeof(what), &secs);
+
+        t_pair(&t, "hung", n);  /* file calls and handlers that hang now */
+        if (n) {
+            t_pair(&t, "hung_secs", secs);
+            t_str(&t, (const UBYTE *)"hung_what=", FALSE);
+            t_str(&t, (const UBYTE *)what, FALSE);
+            t_chr(&t, '\n');
+        }
+    }
     t_str(&t, (const UBYTE *)"execbase=", FALSE);
     t_hex(&t, (ULONG)SysBase);
     t_chr(&t, '\n');
@@ -4803,13 +5469,11 @@ static BOOL c_volumes(struct link *l)
 {
     struct text t = {0}, names = {0};
     struct DosList *dl;
-    struct InfoData *info = AllocVec(sizeof(*info), MEMF_ANY);
+    struct InfoData *info;
     const UBYTE *name;
     BPTR lock;
     ULONG at;
 
-    if (!info)
-        return c_fault(l, ERROR_NO_FREE_STORE);
     /* Names first: asking a handler while holding the list could hang. */
     dl = LockDosList(LDF_VOLUMES | LDF_READ);
     while ((dl = NextDosEntry(dl, LDF_VOLUMES)))
@@ -4821,9 +5485,11 @@ static BOOL c_volumes(struct link *l)
     UnLockDosList(LDF_VOLUMES | LDF_READ);
     for (at = 0; !names.broke && at < names.len; at += strlen((char *)names.buf + at) + 1) {
         name = names.buf + at;
-        if (!(lock = Lock((STRPTR)name, SHARED_LOCK)))
+        if (!(lock = d_lock((const char *)name, SHARED_LOCK, 0))) {
+            d_recover();  /* a volume that hangs is left out; the others still count */
             continue;
-        if (Info(lock, info)) {
+        }
+        if ((info = d_info(lock))) {
             t_str(&t, name, FALSE);
             t_tab(&t);
             t_bytes(&t, info->id_NumBlocksUsed, info->id_BytesPerBlock);
@@ -4835,10 +5501,10 @@ static BOOL c_volumes(struct link *l)
             t_num(&t, info->id_BytesPerBlock);
             t_chr(&t, '\n');
         }
-        UnLock(lock);
+        d_unlock(lock);
+        d_recover();
     }
     FreeVec(names.buf);
-    FreeVec(info);
     return c_text(l, &t);
 }
 
@@ -5010,7 +5676,7 @@ static BOOL c_exec(struct link *l, UWORD len, UWORD dir_len, UWORD secs)
     r->line[len] = 0;
     dir[dir_len] = 0;
     mon_say('C', "exec", r->line);
-    if (dir_len && !(r->dir = Lock(dir, SHARED_LOCK))) {
+    if (dir_len && !(r->dir = d_lock(dir, SHARED_LOCK, 0))) {
         left = IoErr();
         FreeVec(r);
         return c_fault(l, left);
@@ -5426,7 +6092,7 @@ static void zi_flush(struct zin *z, ULONG upto)
         ULONG at = z->flushed & 0xFFFF, n = upto - z->flushed;
         if (n > 0x10000 - at)
             n = 0x10000 - at;
-        if (z->fh && !z->err && Write(z->fh, z->win + at, n) != (LONG)n)
+        if (z->fh && !z->err && d_write(z->fh, z->win + at, n) != (LONG)n)
             z->err = IoErr() ? IoErr() : ERROR_DISK_FULL;
         z->flushed += n;
     }
@@ -5766,7 +6432,7 @@ static BOOL z_send_file(struct link *l, BPTR fh, ULONG size, UBYTE *buf)
     z_start(z);
     do {
         n = size > (ULONG)CHUNK ? CHUNK : size;
-        if (n && Read(fh, buf, n) != n)
+        if (n && d_read(fh, buf, n) != n)
             return FALSE;  /* the size is out already: only a broken link tells */
         if (!z_frame(l, z, buf, n, (ULONG)n == size))
             return FALSE;
@@ -6971,7 +7637,7 @@ static BOOL c_wait(struct link *l, LONG how, UWORD len, UWORD known, UWORD secs)
 /* Lines as DIR has them, with the path below the folder as name; arg 1 adds the
  * CRC-32 of each file. w = most entries (0: 50000). Folders that can't be read
  * come as "ERR", path, the error text. */
-#define TREE_DEPTH 24
+#define TREE_DEPTH D_FIBS  /* a FileInfoBlock of the proxy for each level */
 
 static ULONG crc_table[256];
 
@@ -6989,18 +7655,18 @@ static void crc_init(void)
     }
 }
 
-static LONG crc_file(const char *path, ULONG *out, UBYTE *buf)
+static LONG crc_file(BPTR dir, const char *path, ULONG *out, UBYTE *buf)
 {
     ULONG crc = 0xFFFFFFFF;
-    BPTR fh = Open((STRPTR)path, MODE_OLDFILE);
+    BPTR fh = d_open(path, MODE_OLDFILE, dir);
     LONG n, i;
 
     if (!fh)
         return IoErr();
-    while ((n = Read(fh, buf, CHUNK)) > 0)
+    while ((n = d_read(fh, buf, CHUNK)) > 0)
         for (i = 0; i < n; i++)
             crc = crc_table[(crc ^ buf[i]) & 0xFF] ^ (crc >> 8);
-    Close(fh);
+    d_close(fh);
     if (n < 0)
         return IoErr();
     *out = ~crc;
@@ -7012,7 +7678,7 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
     struct FileInfoBlock *fib[TREE_DEPTH];
     BPTR locks[TREE_DEPTH];
     LONG depth = 0, count = 0, err = 0, plen[TREE_DEPTH + 1], i;
-    UBYTE *buf = with_crc ? AllocVec(CHUNK, MEMF_ANY) : NULL;
+    UBYTE *buf = NULL;  /* buf and the FileInfoBlocks are the proxy's, see FILEWAIT */
     char *full = AllocVec(1024, MEMF_ANY);
     struct text t = {0};
     BOOL alive, more = FALSE;
@@ -7023,20 +7689,21 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
     for (i = 0; i < TREE_DEPTH; i++)
         fib[i] = NULL;
     if (!alive) {
-        FreeVec(buf);
         FreeVec(full);
         return FALSE;
     }
     if (!most)
         most = 50000;
     crc_init();
-    if (!path || !full || (with_crc && !buf) || !(fib[0] = AllocDosObject(DOS_FIB, NULL)))
+    if (with_crc)
+        buf = d_buf();
+    if (!path || !full || (with_crc && !buf) || !(fib[0] = d_fib(0)))
         err = ERROR_NO_FREE_STORE;
-    else if (!(locks[0] = Lock((STRPTR)path, SHARED_LOCK)))
+    else if (!(locks[0] = d_lock(path, SHARED_LOCK, 0)))
         err = IoErr();
-    else if (!Examine(locks[0], fib[0]) || fib[0]->fib_DirEntryType <= 0) {
-        err = fib[0]->fib_DirEntryType <= 0 ? ERROR_OBJECT_WRONG_TYPE : IoErr();
-        UnLock(locks[0]);
+    else if (!d_examine(locks[0], 0) || fib[0]->fib_DirEntryType <= 0) {
+        err = d_hung() ? ERROR_HUNG : fib[0]->fib_DirEntryType <= 0 ? ERROR_OBJECT_WRONG_TYPE : IoErr();
+        d_unlock(locks[0]);
     } else {
         full[0] = 0;  /* the path below the top, '/' between the parts */
         plen[0] = 0;
@@ -7048,15 +7715,15 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
         LONG at, k;
         BOOL dir;
 
-        if (!ExNext(here, f)) {
-            if (IoErr() != ERROR_NO_MORE_ENTRIES) {
+        if (d_hung() || !d_exnext(here, depth - 1)) {
+            if (IoErr() != ERROR_NO_MORE_ENTRIES && !d_hung()) {
                 t_str(&t, (const UBYTE *)"ERR\t", FALSE);
                 t_str(&t, (const UBYTE *)full, FALSE);
                 t_tab(&t);
                 t_num(&t, IoErr());
                 t_chr(&t, '\n');
             }
-            UnLock(here);
+            d_unlock(here);
             depth--;
             full[plen[depth]] = 0;
             continue;
@@ -7064,7 +7731,7 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
         if (count++ >= most) {
             more = TRUE;
             while (depth > 0)
-                UnLock(locks[--depth]);
+                d_unlock(locks[--depth]);
             break;
         }
         at = plen[depth - 1];
@@ -7085,9 +7752,8 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
         t_date(&t, &f->fib_Date);
         if (with_crc && !dir) {
             ULONG crc = 0;
-            BPTR old = CurrentDir(here);
-            LONG e = crc_file(f->fib_FileName, &crc, buf);
-            CurrentDir(old);
+            LONG e = crc_file(here, f->fib_FileName, &crc, buf);
+
             t_tab(&t);
             if (e)
                 t_chr(&t, '-');
@@ -7095,18 +7761,17 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
                 t_hex(&t, crc);
         }
         t_chr(&t, '\n');
-        if (dir && depth < TREE_DEPTH) {
-            BPTR old = CurrentDir(here), sub = Lock(f->fib_FileName, SHARED_LOCK);
-            CurrentDir(old);
+        if (dir && depth < TREE_DEPTH && !d_hung()) {
+            BPTR sub = d_lock(f->fib_FileName, SHARED_LOCK, here);
+
             if (sub && !fib[depth])
-                fib[depth] = AllocDosObject(DOS_FIB, NULL);
-            if (sub && fib[depth] && Examine(sub, fib[depth])) {
+                fib[depth] = d_fib(depth);
+            if (sub && fib[depth] && d_examine(sub, depth)) {
                 locks[depth] = sub;
                 plen[depth] = at;
                 depth++;
             } else {
-                if (sub)
-                    UnLock(sub);
+                d_unlock(sub);
                 t_str(&t, (const UBYTE *)"ERR\t", FALSE);
                 t_str(&t, (const UBYTE *)full, FALSE);
                 t_tab(&t);
@@ -7118,12 +7783,10 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
     }
     if (more)
         t_str(&t, (const UBYTE *)"MORE\n", FALSE);
-    for (i = 0; i < TREE_DEPTH; i++)
-        if (fib[i])
-            FreeDosObject(DOS_FIB, fib[i]);
-    FreeVec(buf);
     FreeVec(full);
     FreeVec(path);
+    if (d_hung())
+        err = ERROR_HUNG;
     if (err) {
         FreeVec(t.buf);
         return c_fault(l, err);
@@ -7159,6 +7822,224 @@ static BOOL c_debuglog(struct link *l, ULONG since)
     FreeVec(copy);
     return ok;
 }
+
+/* ---- flight recorder and Workbench programs: pure pieces ----------------- */
+
+/* Nothing in here calls the OS, so tests/test_flight_c.py builds it on the PC. */
+
+#define FL_TASKS 5    /* tasks a snapshot keeps */
+#define FL_NAME 24
+#define FL_SLOTS 64   /* tasks a window tells apart */
+#define FL_RING 40    /* snapshots kept: 6 minutes at 10 s, more when calm */
+
+#define FLF_FINE 1     /* sampled finely: something odd went on */
+#define FLF_LOAD 2     /* one task took nearly all the time */
+#define FLF_HOG 4      /* a task above priority 0 ran without waiting */
+#define FLF_STARVE 8   /* a task that wanted the CPU got none */
+#define FLF_MEMDROP 16 /* free memory fell fast */
+#define FLF_GAP 32     /* the sampler got no time for long: Disable, Forbid, or a task above 30 */
+#define FLF_STUCK 64   /* a file system left a request untouched */
+#define FLF_START 128  /* the first window after amigentd started */
+
+struct fl_slot {       /* one task during a window */
+    ULONG task, sigwait;
+    UWORD got, wanted; /* samples it ran / it was ready to */
+    BYTE pri;
+    UBYTE state;       /* 'r' ready, 'w' waits, 'g' gone, at the window's end */
+    char name[FL_NAME];
+};
+
+struct fl_task {
+    ULONG task, sigwait;
+    UWORD got, wanted;
+    BYTE pri;
+    UBYTE state;
+    char name[FL_NAME];
+};
+
+struct fl_snap {
+    ULONG seq, ms, clock;      /* ms since amigentd started; clock in s since 1978 */
+    ULONG chip, fast, largest; /* free memory */
+    UWORD samples, idle, tick, gap;  /* gap: longest the sampler was late, in ms (65535 is more) */
+    UWORD requests, flags;
+    UWORD ntasks, pad;
+    struct fl_task tasks[FL_TASKS];
+    char front[24], active[24], last[40], devices[64], stuck[40];
+};
+
+struct fl_ring {
+    struct fl_snap snap[FL_RING];
+    LONG head, count;          /* head: where the next one goes */
+    ULONG seq;
+};
+
+/* The place for the next snapshot, cleared and numbered; the oldest goes. */
+static struct fl_snap *fl_push(struct fl_ring *r)
+{
+    struct fl_snap *s = &r->snap[r->head];
+    UBYTE *p = (UBYTE *)s;
+    ULONG i;
+
+    for (i = 0; i < sizeof(*s); i++)
+        p[i] = 0;
+    s->seq = ++r->seq;
+    r->head = (r->head + 1) % FL_RING;
+    if (r->count < FL_RING)
+        r->count++;
+    return s;
+}
+
+/* Snapshot i, 0 the oldest kept. */
+static struct fl_snap *fl_at(struct fl_ring *r, LONG i)
+{
+    if (i < 0 || i >= r->count)
+        return 0;
+    return &r->snap[(r->head - r->count + i + FL_RING) % FL_RING];
+}
+
+/* The slot of task, a new one if there is room; -1 when full. */
+static LONG fl_slot(struct fl_slot *slot, LONG *used, ULONG task)
+{
+    LONG k;
+
+    for (k = 0; k < *used; k++)
+        if (slot[k].task == task)
+            return k;
+    if (*used >= FL_SLOTS)
+        return -1;
+    k = (*used)++;
+    slot[k].task = task;
+    slot[k].got = slot[k].wanted = 0;
+    slot[k].sigwait = 0;
+    slot[k].pri = 0;
+    slot[k].state = 'r';
+    slot[k].name[0] = 0;
+    return k;
+}
+
+/* What a window says: flags, and the tasks worth keeping into out (at most
+ * FL_TASKS): those that got no time though they wanted it, the highest
+ * priority one that ran, then the busiest. free_before 0: no earlier window. */
+static UWORD fl_judge(const struct fl_slot *slot, LONG used, UWORD samples, UWORD idle,
+                      ULONG free_before, ULONG free_now, struct fl_task *out, UWORD *nout)
+{
+    UBYTE pick[FL_SLOTS];
+    UWORD flags = 0;
+    LONG k, j, n = 0, top = -1;
+    ULONG drop;
+
+    for (k = 0; k < used; k++)
+        pick[k] = 0;
+    if (samples >= 10) {
+        for (k = 0; k < used; k++) {
+            if ((ULONG)slot[k].got * 100 >= (ULONG)samples * 90)
+                flags |= FLF_LOAD;
+            if (slot[k].pri > 0 && (ULONG)slot[k].got * 100 >= (ULONG)samples * 95 && !idle)
+                flags |= FLF_HOG;
+            if (!slot[k].got && (ULONG)slot[k].wanted * 100 >= (ULONG)samples * 80) {
+                flags |= FLF_STARVE;
+                if (n < 2) {
+                    pick[k] = 1;
+                    n++;
+                }
+            }
+        }
+    }
+    for (k = 0; k < used; k++)  /* the highest priority that ran */
+        if (slot[k].got && (top < 0 || slot[k].pri > slot[top].pri))
+            top = k;
+    if (top >= 0 && !pick[top]) {
+        pick[top] = 1;
+        n++;
+    }
+    while (n < FL_TASKS) {  /* then the busiest */
+        LONG best = -1;
+        for (k = 0; k < used; k++)
+            if (!pick[k] && slot[k].got && (best < 0 || slot[k].got > slot[best].got))
+                best = k;
+        if (best < 0)
+            break;
+        pick[best] = 1;
+        n++;
+    }
+    *nout = 0;
+    for (;;) {  /* out by time got, most first; starved ones last */
+        LONG best = -1;
+        for (k = 0; k < used; k++)
+            if (pick[k] == 1 && (best < 0 || slot[k].got > slot[best].got))
+                best = k;
+        if (best < 0 || *nout >= FL_TASKS)
+            break;
+        pick[best] = 2;
+        out[*nout].task = slot[best].task;
+        out[*nout].sigwait = slot[best].sigwait;
+        out[*nout].got = slot[best].got;
+        out[*nout].wanted = slot[best].wanted;
+        out[*nout].pri = slot[best].pri;
+        out[*nout].state = slot[best].state;
+        for (j = 0; j < FL_NAME - 1 && slot[best].name[j]; j++)
+            out[*nout].name[j] = slot[best].name[j];
+        out[*nout].name[j] = 0;
+        (*nout)++;
+    }
+    if (free_before && free_now < free_before) {
+        drop = free_before - free_now;
+        if (drop >= 65536 && drop >= free_before / 8)
+            flags |= FLF_MEMDROP;
+    }
+    return flags;
+}
+
+/* Finely after something odd, for the next 6 windows; LOAD counts only when it
+ * lasts two windows in a row. *calm counts windows down, *loaded the LOADs. */
+static BOOL fl_fine(UWORD flags, LONG *calm, LONG *loaded)
+{
+    *loaded = flags & FLF_LOAD ? *loaded + 1 : 0;
+    if ((flags & (FLF_HOG | FLF_STARVE | FLF_MEMDROP | FLF_GAP | FLF_STUCK)) || *loaded >= 2)
+        *calm = 6;
+    else if (*calm > 0)
+        (*calm)--;
+    return *calm > 0;
+}
+
+/* A Workbench program's start message, found on its stack: the C startup keeps
+ * it there for main(0, msg). lo..hi are the bytes to look at (even), port the
+ * process's pr_MsgPort. rd32 and rd16 read memory, ram(at, n) says whether n
+ * bytes at at are RAM. 0 when none fits. */
+#define WB_PROCESS 20  /* offsets in struct WBStartup */
+#define WB_SEGMENT 24
+#define WB_NUMARGS 28
+#define WB_ARGLIST 36
+#define WB_SIZE 40
+
+static ULONG wb_scan(ULONG lo, ULONG hi, ULONG port, ULONG (*rd32)(ULONG), UWORD (*rd16)(ULONG),
+                     BOOL (*ram)(ULONG, ULONG))
+{
+    ULONG at, v, n, args, seg;
+    UBYTE type;
+
+    for (at = lo & ~1UL; at + 4 <= hi; at += 2) {
+        v = rd32(at);
+        if (!v || (v & 1) || !ram(v, WB_SIZE))
+            continue;
+        if (rd32(v + WB_PROCESS) != port)
+            continue;
+        type = (UBYTE)(rd16(v + 8) >> 8);  /* ln_Type */
+        if (type != 5 && type != 7)        /* NT_MESSAGE, NT_REPLYMSG */
+            continue;
+        if (rd16(v + 18) < WB_SIZE)        /* mn_Length */
+            continue;
+        n = rd32(v + WB_NUMARGS);
+        args = rd32(v + WB_ARGLIST);
+        seg = rd32(v + WB_SEGMENT);
+        if (n < 1 || n > 1000 || !args || (args & 1) || !ram(args, 8) || !seg || !ram(seg << 2, 8))
+            continue;
+        return v;
+    }
+    return 0;
+}
+
+/* ---- end of the pure pieces ---------------------------------------------- */
 
 /* ---- protocol 6: what is loaded, and reading memory -------------------- */
 
@@ -7201,58 +8082,201 @@ static void t_libs(struct text *t, char kind, struct List *list)
     }
 }
 
-/* H  process  command  hunk  start  size: the code of programs that run, so the
- * PC can name an address (a guru's, a debugger's) as program, hunk and offset. */
+/* Where a running program's code is (#82): the Shell's cli_Module; for a
+ * Workbench start the segment Workbench keeps (sm_Segment of the start
+ * message, found on the program's stack); else what CreateNewProc() put in
+ * pr_SegList. All of it under Forbid, reading only. */
+struct prog {
+    BPTR seg;
+    const char *how;  /* "cli", "wb" or "proc" */
+    char cmd[64];     /* the command, or the Workbench tool's name */
+    char from[32];    /* the volume its directory is on, with a colon */
+};
+
+static BOOL ram_ok(ULONG at, ULONG n)
+{
+    return at >= 0x400 && TypeOfMem((APTR)at) && TypeOfMem((APTR)(at + n - 1));
+}
+
+static ULONG rd32m(ULONG at)
+{
+    return *(ULONG *)at;
+}
+
+static UWORD rd16m(ULONG at)
+{
+    return *(UWORD *)at;
+}
+
+static void copy_name(char *out, LONG size, const UBYTE *s, LONG n)
+{
+    LONG k;
+
+    for (k = 0; k < n && k < size - 1 && s[k]; k++)
+        out[k] = s[k] == '\t' || s[k] < ' ' ? ' ' : s[k];
+    out[k] = 0;
+}
+
+/* The volume a lock is on, "Work:"; "" when it can't be told. */
+static void lock_volume(BPTR lock, char *out, LONG size)
+{
+    struct FileLock *fl = BADDR(lock);
+    struct DosList *v;
+    UBYTE *n;
+    LONG k;
+
+    out[0] = 0;
+    if (!lock || !ram_ok((ULONG)fl, sizeof(*fl)))
+        return;
+    v = BADDR(fl->fl_Volume);
+    if (!ram_ok((ULONG)v, sizeof(*v)) || v->dol_Type != DLT_VOLUME)
+        return;
+    n = BADDR(v->dol_Name);
+    if (!ram_ok((ULONG)n, 1) || !ram_ok((ULONG)n, n[0] + 1))
+        return;
+    copy_name(out, size - 1, n + 1, n[0]);
+    k = strlen(out);
+    out[k] = ':';
+    out[k + 1] = 0;
+}
+
+static void prog_of(struct Process *pr, struct prog *pg)
+{
+    struct Task *task = &pr->pr_Task;
+
+    pg->seg = 0;
+    pg->how = "proc";
+    pg->cmd[0] = pg->from[0] = 0;
+    if (pr->pr_CLI) {
+        struct CommandLineInterface *cli = BADDR(pr->pr_CLI);
+        const UBYTE *cmd = cli->cli_CommandName ? BADDR(cli->cli_CommandName) : NULL;
+
+        pg->seg = cli->cli_Module;
+        pg->how = "cli";
+        if (cmd && cmd[0])
+            copy_name(pg->cmd, sizeof(pg->cmd), cmd + 1, cmd[0]);
+    } else if (task != SysBase->ThisTask && task->tc_SPReg >= task->tc_SPLower &&
+               task->tc_SPReg < task->tc_SPUpper) {
+        ULONG hi = (ULONG)task->tc_SPUpper, lo = (ULONG)task->tc_SPReg;
+        struct WBStartup *wb;
+
+        if (hi - lo > 1024)  /* main(0, msg) is called right at the start */
+            lo = hi - 1024;
+        wb = (struct WBStartup *)wb_scan(lo, hi, (ULONG)&pr->pr_MsgPort, rd32m, rd16m, ram_ok);
+        if (wb) {
+            struct WBArg *arg = wb->sm_ArgList;
+
+            pg->seg = wb->sm_Segment;
+            pg->how = "wb";
+            if (arg->wa_Name && ram_ok((ULONG)arg->wa_Name, 1))
+                copy_name(pg->cmd, sizeof(pg->cmd), (const UBYTE *)arg->wa_Name, 63);
+            lock_volume(arg->wa_Lock, pg->from, sizeof(pg->from));
+        }
+    }
+    if (!pg->seg && pr->pr_SegList) {  /* CreateNewProc(), also a program that detached */
+        BPTR *array = BADDR(pr->pr_SegList);
+        if (array && TypeOfMem(array) && array[0] >= 3 && array[0] < 16)
+            pg->seg = array[3];
+        pg->how = pr->pr_CLI ? "cli" : "proc";
+    }
+    if (!pg->from[0])
+        lock_volume(pr->pr_HomeDir, pg->from, sizeof(pg->from));
+}
+
+/* When amigentd first saw each program, for "since when": by task and seglist. */
+#define SEEN_MAX 64
+static struct {
+    struct Task *task;
+    BPTR seg;
+    ULONG first;
+    UBYTE pass;
+} prog_seen[SEEN_MAX];
+static ULONG seen_first;  /* now_ms() of the first look, 0 before */
+static UBYTE seen_pass;
+
+static LONG seen_mark(struct Task *task, BPTR seg, ULONG now)
+{
+    LONG k, free = -1, old = 0;
+
+    for (k = 0; k < SEEN_MAX; k++) {
+        if (prog_seen[k].task == task && prog_seen[k].seg == seg) {
+            prog_seen[k].pass = seen_pass;
+            return k;
+        }
+        if (!prog_seen[k].task && free < 0)
+            free = k;
+        if (prog_seen[k].first < prog_seen[old].first)
+            old = k;
+    }
+    k = free >= 0 ? free : old;
+    prog_seen[k].task = task;
+    prog_seen[k].seg = seg;
+    prog_seen[k].first = now;
+    prog_seen[k].pass = seen_pass;
+    return k;
+}
+
+/* H  process  command  hunk  start  size  how  task  from  seconds  early
+ * The code of programs that run, so the PC can name an address (a guru's, a
+ * debugger's) as program, hunk and offset. how: cli, wb or proc; from: the
+ * volume; seconds since amigentd first saw it, early 1 when it ran already at
+ * amigentd's first look. Without t only the "seen" table is brought up to date. */
 static void t_hunks(struct text *t, struct tasks_now *now)
 {
-    LONG i;
+    struct prog pg;
+    ULONG ms = now_ms();
+    LONG i, k;
 
+    if (!seen_first)
+        seen_first = ms ? ms : 1;
+    seen_pass++;
     for (i = 1; i < now->count; i++) {  /* not the caller */
         struct Node *n = (struct Node *)now->at[i];
-        struct Process *pr = (struct Process *)n;
-        const UBYTE *cmd = NULL;
-        BPTR seg = 0;
-        LONG hunk;
+        BPTR seg;
+        LONG hunk, at = -1;
 
         if (n->ln_Type != NT_PROCESS)
             continue;
-        if (pr->pr_CLI) {
-            struct CommandLineInterface *cli = BADDR(pr->pr_CLI);
-            seg = cli->cli_Module;
-            cmd = cli->cli_CommandName ? BADDR(cli->cli_CommandName) : NULL;
-        }
-        if (!seg && pr->pr_SegList) {  /* started from Workbench or by CreateNewProc() */
-            BPTR *array = BADDR(pr->pr_SegList);
-            if (array && TypeOfMem(array) && array[0] >= 3 && array[0] < 16)
-                seg = array[3];
-        }
-        for (hunk = 0; seg && hunk < 64; hunk++) {
+        prog_of((struct Process *)n, &pg);
+        for (seg = pg.seg, hunk = 0; seg && hunk < 64; hunk++) {
             ULONG *p = BADDR(seg);
 
             /* a hunk is a size long, a link and the code; anything else is not a seglist */
             if (((ULONG)p & 3) || !TypeOfMem(p - 1) || p[-1] < 8 || p[-1] > 0x1000000UL ||
                 !TypeOfMem((UBYTE *)p + p[-1] - 5))
                 break;
-
+            if (at < 0)
+                at = seen_mark((struct Task *)n, pg.seg, ms);
+            if (!t)
+                break;
             t_chr(t, 'H');
             t_tab(t);
             t_str(t, (const UBYTE *)(n->ln_Name ? n->ln_Name : "?"), FALSE);
             t_tab(t);
-            if (cmd && cmd[0]) {
-                LONG k;
-                for (k = 1; k <= cmd[0]; k++)
-                    t_chr(t, cmd[k] == '\t' || cmd[k] < ' ' ? ' ' : cmd[k]);
-            }
+            t_str(t, (const UBYTE *)pg.cmd, FALSE);
             t_tab(t);
             t_num(t, hunk);
             t_tab(t);
             t_hex(t, (ULONG)(p + 1));
             t_tab(t);
             t_num(t, p[-1] - 8);  /* the size long counts itself and the link */
+            t_tab(t);
+            t_str(t, (const UBYTE *)pg.how, FALSE);
+            t_tab(t);
+            t_hex(t, (ULONG)n);
+            t_tab(t);
+            t_str(t, (const UBYTE *)pg.from, FALSE);
+            t_tab(t);
+            t_num(t, (ms - prog_seen[at].first) / 1000);
+            t_tab(t);
+            t_num(t, prog_seen[at].first == seen_first);
             t_chr(t, '\n');
             seg = *p;
         }
     }
+    for (k = 0; k < SEEN_MAX; k++)  /* gone */
+        if (prog_seen[k].task && prog_seen[k].pass != seen_pass)
+            prog_seen[k].task = NULL;
 }
 
 /* M  name  version  start  end: resident modules, from ROM and from disk */
@@ -7460,6 +8484,684 @@ static BOOL c_taskctl(struct link *l, UBYTE op, UWORD len, UWORD y)
     if (!task)
         return c_fail(l, 1, "no task at that address");
     return op == 1 || op == 2 ? c_ok(l) : c_fail(l, 1, "unknown task operation");
+}
+
+/* ---- what hangs: file systems, file work, channels (STUCK, 1.7.0) ------ */
+
+/* Every handler (a DOS device with a process) and the first request waiting in
+ * its port: a request that stays first for long means the handler took no new
+ * work meanwhile. Brought up to date by the flight recorder, STUCK and SYSINFO. */
+#define HS_MAX 24
+static struct hstate {
+    struct MsgPort *port;
+    struct Message *head;  /* the first waiting request when last looked */
+    ULONG since;           /* now_ms() since it is first */
+    UBYTE seen;
+    char name[24];
+} hs[HS_MAX];
+
+static void handler_scan(void)
+{
+    struct DosList *dl = AttemptLockDosList(LDF_DEVICES | LDF_READ);
+    ULONG now = now_ms();
+    LONG k;
+
+    if ((ULONG)dl <= 1)  /* busy (V36-39 say 1 for that): next time */
+        return;
+    Forbid();
+    for (k = 0; k < HS_MAX; k++)
+        hs[k].seen = 0;
+    while ((dl = NextDosEntry(dl, LDF_DEVICES))) {
+        struct MsgPort *port = dl->dol_Task;
+        struct Message *head;
+        UBYTE *name = BADDR(dl->dol_Name);
+        LONG free = -1;
+
+        if (!port || !ram_ok((ULONG)port, sizeof(*port)))
+            continue;
+        for (k = 0; k < HS_MAX && hs[k].port != port; k++)
+            if (!hs[k].port && free < 0)
+                free = k;
+        if (k == HS_MAX) {
+            if (free < 0)
+                continue;
+            k = free;
+            hs[k].port = port;
+            hs[k].head = NULL;
+            hs[k].since = now;
+            hs[k].name[0] = 0;
+            if (name && ram_ok((ULONG)name, 1))
+                copy_name(hs[k].name, sizeof(hs[k].name), name + 1, name[0]);
+        }
+        hs[k].seen = 1;
+        head = (struct Message *)port->mp_MsgList.lh_Head;
+        if (!head->mn_Node.ln_Succ)
+            head = NULL;
+        if (head != hs[k].head) {
+            hs[k].head = head;
+            hs[k].since = now;
+        }
+    }
+    for (k = 0; k < HS_MAX; k++)
+        if (!hs[k].seen)
+            hs[k].port = NULL;
+    Permit();
+    UnLockDosList(LDF_DEVICES | LDF_READ);
+}
+
+/* How long handler k has left its first request alone, 0 when none waits. */
+static ULONG hs_stuck_ms(LONG k, ULONG now)
+{
+    return hs[k].port && hs[k].head ? now - hs[k].since : 0;
+}
+
+#define HS_STUCK_MS 15000  /* a request untouched this long: the handler hangs */
+
+/* SYSINFO's hung=: hung file calls and handlers; the oldest one into what. */
+static LONG hung_now(char *what, LONG size, ULONG *secs)
+{
+    struct dproxy *p;
+    ULONG now = now_ms(), age;
+    LONG n = 0, k;
+
+    handler_scan();
+    what[0] = 0;
+    *secs = 0;
+    Forbid();
+    for (p = proxies; p; p = p->next)
+        if (p->orphan && p->busy) {
+            n++;
+            if ((age = now - p->since) / 1000 >= *secs) {
+                *secs = age / 1000;
+                strncpy(what, p->what, size - 1);
+                what[size - 1] = 0;
+            }
+        }
+    for (k = 0; k < HS_MAX; k++)
+        if ((age = hs_stuck_ms(k, now)) >= HS_STUCK_MS) {
+            n++;
+            if (age / 1000 > *secs) {
+                *secs = age / 1000;
+                strcpy(what, "handler ");
+                strncat(what, hs[k].name, size - 10);
+            }
+        }
+    Permit();
+    return n;
+}
+
+static void t_taskname(struct text *t, struct Task *task)
+{
+    if (!task || !ram_ok((ULONG)task, sizeof(*task)))
+        t_chr(t, '-');
+    else
+        t_str(t, (const UBYTE *)(task->tc_Node.ln_Name ? task->tc_Node.ln_Name : "?"), FALSE);
+}
+
+/* N  now_ms  file_wait  hung  channels_busy  spare_in_use
+ * C  slot  busy  busy_ms  command  spare
+ * F  slot  busy|hung  ms  helper  what
+ * H  device  port  task  task_name  run|ready|wait|?  pri  sig_wait  queued  stuck_ms
+ * P  device  packet  type  arg1  arg2  arg3  waiter  waiter_name */
+static BOOL c_stuck(struct link *l)
+{
+    struct text t = {0};
+    struct dproxy *p;
+    char what[64];
+    ULONG now, secs;
+    LONG k, n, busy = 0;
+
+    mon_say('C', "what hangs", NULL);
+    n = hung_now(what, sizeof(what), &secs);
+    now = now_ms();
+    Forbid();
+    for (k = 0; k < CHANNEL_SLOTS; k++)
+        if (chans[k].proc && chans[k].busy)
+            busy++;
+    t_chr(&t, 'N');
+    t_tab(&t);
+    t_num(&t, now);
+    t_tab(&t);
+    t_num(&t, file_wait);
+    t_tab(&t);
+    t_num(&t, n);
+    t_tab(&t);
+    t_num(&t, busy);
+    t_tab(&t);
+    t_num(&t, chans[CHANNELS].proc != NULL);
+    t_chr(&t, '\n');
+    for (k = 0; k < CHANNEL_SLOTS; k++) {
+        struct channel *c = &chans[k];
+        if (!c->proc)
+            continue;
+        t_chr(&t, 'C');
+        t_tab(&t);
+        t_num(&t, k);
+        t_tab(&t);
+        t_num(&t, c->busy);
+        t_tab(&t);
+        t_num(&t, c->busy ? now - c->started : 0);
+        t_tab(&t);
+        t_num(&t, c->cmd);
+        t_tab(&t);
+        t_num(&t, c->reserve);
+        t_chr(&t, '\n');
+    }
+    for (p = proxies; p; p = p->next) {
+        if (!p->busy)
+            continue;
+        t_chr(&t, 'F');
+        t_tab(&t);
+        t_num(&t, p->slot);
+        t_tab(&t);
+        t_str(&t, (const UBYTE *)(p->orphan ? "hung" : "busy"), FALSE);
+        t_tab(&t);
+        t_num(&t, now - p->since);
+        t_tab(&t);
+        t_hex(&t, (ULONG)p->proc);
+        t_tab(&t);
+        t_str(&t, (const UBYTE *)p->what, FALSE);
+        t_chr(&t, '\n');
+    }
+    for (k = 0; k < HS_MAX; k++) {
+        struct MsgPort *port = hs[k].port;
+        struct Task *task;
+        struct Node *m;
+        LONG queued = 0, shown = 0;
+
+        if (!port)
+            continue;
+        task = port->mp_SigTask;
+        for (m = port->mp_MsgList.lh_Head; m->ln_Succ && queued < 1000; m = m->ln_Succ)
+            queued++;
+        t_chr(&t, 'H');
+        t_tab(&t);
+        t_str(&t, (const UBYTE *)hs[k].name, FALSE);
+        t_tab(&t);
+        t_hex(&t, (ULONG)port);
+        t_tab(&t);
+        t_hex(&t, (ULONG)task);
+        t_tab(&t);
+        t_taskname(&t, task);
+        t_tab(&t);
+        if (task && ram_ok((ULONG)task, sizeof(*task))) {
+            t_str(&t, (const UBYTE *)(task->tc_State == TS_RUN ? "run" : task->tc_State == TS_READY ? "ready" :
+                                      task->tc_State == TS_WAIT ? "wait" : "?"), FALSE);
+            t_tab(&t);
+            t_num(&t, task->tc_Node.ln_Pri);
+            t_tab(&t);
+            t_hex(&t, task->tc_SigWait);
+        } else
+            t_str(&t, (const UBYTE *)"?\t0\t00000000", FALSE);
+        t_tab(&t);
+        t_num(&t, queued);
+        t_tab(&t);
+        t_num(&t, hs_stuck_ms(k, now));
+        t_chr(&t, '\n');
+        for (m = port->mp_MsgList.lh_Head; m->ln_Succ && shown < 8; m = m->ln_Succ, shown++) {
+            struct DosPacket *pk = (struct DosPacket *)m->ln_Name;
+            struct Task *who = NULL;
+
+            if (!ram_ok((ULONG)pk, sizeof(*pk)) || pk->dp_Link != (struct Message *)m)
+                continue;  /* not a DOS packet */
+            if (pk->dp_Port && ram_ok((ULONG)pk->dp_Port, sizeof(struct MsgPort)))
+                who = pk->dp_Port->mp_SigTask;
+            t_chr(&t, 'P');
+            t_tab(&t);
+            t_str(&t, (const UBYTE *)hs[k].name, FALSE);
+            t_tab(&t);
+            t_hex(&t, (ULONG)pk);
+            t_tab(&t);
+            t_num(&t, pk->dp_Type);
+            t_tab(&t);
+            t_hex(&t, pk->dp_Arg1);
+            t_tab(&t);
+            t_hex(&t, pk->dp_Arg2);
+            t_tab(&t);
+            t_hex(&t, pk->dp_Arg3);
+            t_tab(&t);
+            t_hex(&t, (ULONG)who);
+            t_tab(&t);
+            t_taskname(&t, who);
+            t_chr(&t, '\n');
+        }
+    }
+    Permit();
+    return c_text(l, &t);
+}
+
+/* ---- flight recorder (FLIGHT, 1.7.0) ------------------------------------ */
+
+/* A process at priority 30 wakes every tick (100 ms, 200 on a 68000/010; 20
+ * after something odd) and notes which task heads TaskReady (it ran) and which
+ * others are in it (they wanted to). Every window (FLIGHT seconds, 2 after
+ * something odd) becomes a snapshot in a ring in memory. A copy of the ring
+ * goes to FLIGHTFILE every FLIGHTSAVE minutes and after something odd (at most
+ * once a minute), written by a process of its own so a hung disk never stops
+ * the sampling; the copy from before amigentd started is read back at the start. */
+static char *fl_before;      /* the saved copy from before, as text */
+static ULONG fl_before_len;
+static volatile ULONG fl_requests;
+static char fl_last[40];
+static volatile UBYTE fl_fine_now;
+static ULONG fl_tick;
+static struct Task *volatile fl_disk_task;  /* a load or save runs */
+
+static void flight_note(const char *what, const char *arg)
+{
+    LONG n;
+
+    if (!fl_ring)
+        return;
+    Forbid();
+    fl_requests++;
+    copy_name(fl_last, sizeof(fl_last), (const UBYTE *)what, 39);
+    n = strlen(fl_last);
+    if (arg && n < (LONG)sizeof(fl_last) - 2) {
+        fl_last[n++] = ' ';
+        copy_name(fl_last + n, sizeof(fl_last) - n, (const UBYTE *)arg, 39);
+    }
+    Permit();
+}
+
+static void fl_lines(struct text *t, const struct fl_snap *s)
+{
+    LONG i;
+
+    t_chr(t, 'S');
+    t_tab(t); t_num(t, s->seq);
+    t_tab(t); t_num(t, s->ms);
+    t_tab(t); t_num(t, s->clock);
+    t_tab(t); t_num(t, s->flags);
+    t_tab(t); t_num(t, s->samples);
+    t_tab(t); t_num(t, s->tick);
+    t_tab(t); t_num(t, s->idle);
+    t_tab(t); t_num(t, s->gap);
+    t_tab(t); t_num(t, s->chip);
+    t_tab(t); t_num(t, s->fast);
+    t_tab(t); t_num(t, s->largest);
+    t_tab(t); t_num(t, s->requests);
+    t_tab(t); t_str(t, (const UBYTE *)s->front, FALSE);
+    t_tab(t); t_str(t, (const UBYTE *)s->active, FALSE);
+    t_tab(t); t_str(t, (const UBYTE *)s->last, FALSE);
+    t_tab(t); t_str(t, (const UBYTE *)s->devices, FALSE);
+    t_tab(t); t_str(t, (const UBYTE *)s->stuck, FALSE);
+    t_chr(t, '\n');
+    for (i = 0; i < s->ntasks; i++) {
+        const struct fl_task *k = &s->tasks[i];
+        t_chr(t, 'T');
+        t_tab(t); t_num(t, s->seq);
+        t_tab(t); t_hex(t, k->task);
+        t_tab(t); t_num(t, k->pri);
+        t_tab(t); t_num(t, k->got);
+        t_tab(t); t_num(t, k->wanted);
+        t_tab(t); t_chr(t, k->state);
+        t_tab(t); t_hex(t, k->sigwait);
+        t_tab(t); t_str(t, (const UBYTE *)k->name, FALSE);
+        t_chr(t, '\n');
+    }
+}
+
+/* A copy of the ring, taken under Forbid; NULL without memory. */
+static struct fl_ring *fl_copy(void)
+{
+    struct fl_ring *r = fl_ring ? AllocVec(sizeof(*r), MEMF_ANY) : NULL;
+
+    if (r) {
+        Forbid();
+        CopyMem(fl_ring, r, sizeof(*r));
+        Permit();
+    }
+    return r;
+}
+
+static ULONG clock_now(void)
+{
+    struct DateStamp ds;
+
+    DateStamp(&ds);
+    return (ULONG)ds.ds_Days * 86400 + ds.ds_Minute * 60 + ds.ds_Tick / TICKS_PER_SECOND;
+}
+
+struct fl_job {
+    BOOL load;
+    char *text;
+    ULONG len;
+};
+
+static void AMIGENT_SAVEDS fl_disk_main(void)
+{
+    struct fl_job *job;
+    BPTR fh;
+    char tmp[136];
+
+    Wait(SIGBREAKF_CTRL_F);
+    job = FindTask(NULL)->tc_UserData;
+    if (job->load) {
+        UBYTE *buf = AllocVec(16384, MEMF_ANY);
+        LONG n = 0;
+
+        if (buf && (fh = Open(flight_file, MODE_OLDFILE))) {
+            n = Read(fh, buf, 16384);
+            Close(fh);
+        }
+        if (buf && n > 0) {
+            while (n > 0 && buf[n - 1] != '\n')  /* only whole lines */
+                n--;
+            Forbid();
+            fl_before = (char *)buf;
+            fl_before_len = n;
+            Permit();
+        } else
+            FreeVec(buf);
+    } else {
+        strcpy(tmp, flight_file);
+        strcat(tmp, ".new");
+        if ((fh = Open(tmp, MODE_NEWFILE))) {
+            LONG ok = Write(fh, job->text, job->len) == (LONG)job->len;
+            Close(fh);
+            if (ok) {
+                DeleteFile(flight_file);
+                Rename(tmp, flight_file);
+            } else
+                DeleteFile(tmp);
+        }
+    }
+    FreeVec(job->text);
+    FreeVec(job);
+    Forbid();
+    fl_disk_task = NULL;
+    children--;
+    Signal(server, 1UL << chan_gone);
+}
+
+/* Starts a load of the saved copy, or a save of the ring; FALSE when one runs still. */
+static BOOL fl_disk(BOOL load)
+{
+    struct fl_job *job = AllocVec(sizeof(*job), MEMF_CLEAR);
+    struct Process *proc;
+
+    if (!job || fl_disk_task || !flight_file[0]) {
+        FreeVec(job);
+        return FALSE;
+    }
+    job->load = load;
+    if (!load) {
+        struct fl_ring *r = fl_copy();
+        struct text t = {0};
+        LONG i;
+
+        if (r) {
+            t_chr(&t, 'R');
+            t_tab(&t);
+            t_num(&t, clock_now());
+            t_tab(&t);
+            t_num(&t, now_ms() - start_ms);
+            t_chr(&t, '\n');
+            for (i = 0; i < r->count; i++)
+                fl_lines(&t, fl_at(r, i));
+            FreeVec(r);
+        }
+        if (!r || t.broke) {
+            FreeVec(t.buf);
+            FreeVec(job);
+            return FALSE;
+        }
+        job->text = (char *)t.buf;
+        job->len = t.len;
+    }
+    Forbid();
+    children++;
+    Permit();
+    proc = CreateNewProcTags(NP_Entry, (ULONG)fl_disk_main, NP_Name, (ULONG)"amigentd flight file",
+                             NP_StackSize, 8192, NP_Priority, 0, NP_WindowPtr, -1, TAG_END);
+    if (!proc) {
+        Forbid();
+        children--;
+        Permit();
+        FreeVec(job->text);
+        FreeVec(job);
+        return FALSE;
+    }
+    fl_disk_task = &proc->pr_Task;
+    proc->pr_Task.tc_UserData = job;
+    Signal(&proc->pr_Task, SIGBREAKF_CTRL_F);
+    return TRUE;
+}
+
+/* The end of a window: who of them is still there, what the screen shows, memory,
+ * handlers; judged and put into the ring. */
+static UWORD fl_window(struct fl_slot *slot, LONG used, UWORD samples, UWORD idle, ULONG gap,
+                       ULONG *free_before, BOOL first, ULONG requests)
+{
+    struct tasks_now *now;
+    struct fl_snap *s, snap;
+    struct Node *n;
+    ULONG ms = now_ms(), age;
+    UWORD flags;
+    LONG i, k, d = 0;
+
+    memset(&snap, 0, sizeof(snap));
+    Forbid();
+    if ((now = tasks_now())) {
+        for (k = 0; k < used; k++) {
+            slot[k].state = 'g';
+            for (i = 0; i < now->count; i++)
+                if ((ULONG)now->at[i] == slot[k].task) {
+                    struct Task *task = now->at[i];
+                    slot[k].state = i < now->ready ? 'r' : 'w';
+                    slot[k].sigwait = task->tc_SigWait;
+                    slot[k].pri = task->tc_Node.ln_Pri;
+                    break;
+                }
+        }
+        t_hunks(NULL, now);  /* "since when" for LOADED */
+    }
+    if (IntuitionBase->FirstScreen)
+        copy_name(snap.front, sizeof(snap.front), IntuitionBase->FirstScreen->Title, 23);
+    if (IntuitionBase->ActiveWindow)
+        copy_name(snap.active, sizeof(snap.active), IntuitionBase->ActiveWindow->Title, 23);
+    for (n = SysBase->DeviceList.lh_Head; n->ln_Succ; n = n->ln_Succ) {
+        struct Library *lib = (struct Library *)n;
+        char part[40];
+        LONG len, j;
+
+        if (!lib->lib_OpenCnt || !n->ln_Name)
+            continue;
+        copy_name(part, 28, (const UBYTE *)n->ln_Name, 27);
+        for (j = 0; part[j] && part[j] != '.'; j++)
+            ;
+        part[j++] = ' ';
+        dec(part + j, lib->lib_OpenCnt);
+        len = strlen(part);
+        if (d + len + 2 >= (LONG)sizeof(snap.devices))
+            break;
+        if (d)
+            snap.devices[d++] = ',';
+        strcpy(snap.devices + d, part);
+        d += len;
+    }
+    strcpy(snap.last, fl_last);
+    Permit();
+    FreeVec(now);
+    snap.chip = AvailMem(MEMF_CHIP);
+    snap.fast = AvailMem(MEMF_FAST);
+    snap.largest = AvailMem(MEMF_ANY | MEMF_LARGEST);
+    handler_scan();
+    flags = fl_judge(slot, used, samples, idle, *free_before, snap.chip + snap.fast,
+                     snap.tasks, &snap.ntasks);
+    *free_before = snap.chip + snap.fast;
+    Forbid();
+    for (k = 0; k < HS_MAX; k++)
+        if ((age = hs_stuck_ms(k, ms)) >= HS_STUCK_MS && !snap.stuck[0]) {
+            flags |= FLF_STUCK;
+            copy_name(snap.stuck, 28, (const UBYTE *)hs[k].name, 27);
+            strcat(snap.stuck, " ");
+            dec(snap.stuck + strlen(snap.stuck), age / 1000);
+            strcat(snap.stuck, " s");
+        }
+    Permit();
+    if (gap >= 1000)
+        flags |= FLF_GAP;
+    if (first)
+        flags |= FLF_START;
+    if (fl_fine_now)
+        flags |= FLF_FINE;
+    snap.ms = ms - start_ms;
+    snap.clock = clock_now();
+    snap.samples = samples;
+    snap.idle = idle;
+    snap.tick = fl_tick;
+    snap.gap = gap > 65535 ? 65535 : gap;
+    snap.requests = requests > 65535 ? 65535 : requests;
+    snap.flags = flags;
+    Forbid();
+    s = fl_push(fl_ring);
+    snap.seq = s->seq;
+    CopyMem(&snap, s, sizeof(snap));
+    Permit();
+    return flags;
+}
+
+static void AMIGENT_SAVEDS flight_main(void)
+{
+    struct MsgPort *port = CreateMsgPort();
+    struct timerequest *tr = port ? (struct timerequest *)CreateIORequest(port, sizeof(*tr)) : NULL;
+    struct fl_slot *slot = AllocVec(sizeof(*slot) * FL_SLOTS, MEMF_ANY | MEMF_CLEAR);
+    ULONG base = SysBase->AttnFlags & AFF_68020 ? 100 : 200, free_before = 0, saved = now_ms();
+    ULONG req0 = 0;
+    LONG calm = 0, loaded = 0;
+    BOOL quit = FALSE, first = TRUE, opened = FALSE;
+
+    Wait(SIGBREAKF_CTRL_F);
+    if (tr && slot && !OpenDevice((CONST_STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)tr, 0))
+        opened = TRUE;
+    if (opened)
+        fl_disk(TRUE);
+    while (opened && !quit) {
+        ULONG start = now_ms(), last = start, window, gap = 0, late;
+        UWORD samples = 0, idle = 0;
+        LONG used = 0;
+        UWORD flags;
+
+        fl_fine_now = calm > 0;
+        fl_tick = fl_fine_now ? 20 : base;
+        window = fl_fine_now ? 2000 : flight_secs * 1000;
+        for (;;) {
+            struct Node *n;
+            ULONG t;
+            LONG k;
+
+            tr->tr_node.io_Command = TR_ADDREQUEST;
+            tr->tr_time.tv_secs = 0;
+            tr->tr_time.tv_micro = fl_tick * 1000;
+            SendIO((struct IORequest *)tr);
+            if (Wait((1UL << port->mp_SigBit) | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) {
+                quit = TRUE;
+                if (!CheckIO((struct IORequest *)tr))
+                    AbortIO((struct IORequest *)tr);
+                WaitIO((struct IORequest *)tr);
+                break;
+            }
+            WaitIO((struct IORequest *)tr);
+            t = now_ms();
+            late = t - last;
+            late = late > fl_tick ? late - fl_tick : 0;
+            if (late > gap)
+                gap = late;
+            last = t;
+            Forbid();
+            n = SysBase->TaskReady.lh_Head;
+            if (!n->ln_Succ)
+                idle++;
+            for (; n->ln_Succ; n = n->ln_Succ) {
+                k = fl_slot(slot, &used, (ULONG)n);
+                if (k < 0)
+                    continue;
+                if (!slot[k].name[0]) {
+                    copy_name(slot[k].name, FL_NAME, (const UBYTE *)(n->ln_Name ? n->ln_Name : "?"), FL_NAME - 1);
+                    slot[k].pri = n->ln_Pri;
+                }
+                if (n == SysBase->TaskReady.lh_Head)
+                    slot[k].got++;
+                slot[k].wanted++;
+            }
+            Permit();
+            if (samples < 65535)
+                samples++;
+            if (t - start >= window)
+                break;
+        }
+        if (quit)
+            break;
+        {
+            ULONG req = fl_requests;
+            flags = fl_window(slot, used, samples, idle, gap, &free_before, first, req - req0);
+            req0 = req;
+        }
+        first = FALSE;
+        fl_fine(flags, &calm, &loaded);
+        if ((flight_save && now_ms() - saved >= flight_save * 60000UL) ||
+            ((flags & ~(FLF_FINE | FLF_START)) && now_ms() - saved >= 60000UL)) {
+            if (fl_disk(FALSE))
+                saved = now_ms();
+        }
+    }
+    if (opened)
+        CloseDevice((struct IORequest *)tr);
+    if (tr)
+        DeleteIORequest((struct IORequest *)tr);
+    if (port)
+        DeleteMsgPort(port);
+    FreeVec(slot);
+    Forbid();
+    flight_task = NULL;
+    children--;
+    Signal(server, 1UL << chan_gone);
+}
+
+/* X  now_ms  clock  seconds  tick  fine  seq  file  save_minutes
+ * B  line  (the saved copy from before, when since is 0)
+ * S  seq  ms  clock  flags  samples  tick  idle  gap  chip  fast  largest  requests
+ *    front  active  last_request  devices  stuck
+ * T  seq  task  pri  got  wanted  state  sig_wait  name
+ * since: only snapshots after that number. */
+static BOOL c_flight(struct link *l, ULONG since)
+{
+    struct text t = {0};
+    struct fl_ring *r = fl_copy();
+    ULONG at;
+    LONG i;
+
+    mon_say('C', "flight recorder", NULL);
+    t_chr(&t, 'X');
+    t_tab(&t); t_num(&t, now_ms() - start_ms);
+    t_tab(&t); t_num(&t, clock_now());
+    t_tab(&t); t_num(&t, fl_ring ? flight_secs : 0);
+    t_tab(&t); t_num(&t, fl_tick);
+    t_tab(&t); t_num(&t, fl_fine_now);
+    t_tab(&t); t_num(&t, r ? r->seq : 0);
+    t_tab(&t); t_str(&t, (const UBYTE *)flight_file, FALSE);
+    t_tab(&t); t_num(&t, flight_save);
+    t_chr(&t, '\n');
+    if (!since) {
+        Forbid();  /* the copy from before stays as it is once read */
+        for (at = 0; fl_before && at < fl_before_len;) {
+            ULONG end = at;
+            while (end < fl_before_len && fl_before[end] != '\n')
+                end++;
+            t_add(&t, "B\t", 2);
+            t_add(&t, fl_before + at, end - at);
+            t_chr(&t, '\n');
+            at = end + 1;
+        }
+        Permit();
+    }
+    for (i = 0; r && i < r->count; i++)
+        if (fl_at(r, i)->seq > since)
+            fl_lines(&t, fl_at(r, i));
+    FreeVec(r);
+    return c_text(l, &t);
 }
 
 /* ---- poke: only when amigentd was started with ALLOWPOKE --------------- */
@@ -9028,6 +10730,705 @@ static BOOL c_audio(struct link *l, UWORD ms)
 }
 #endif
 
+/* ---- disk helpers (pure C; tests/test_disk_c.py builds them on the PC) --- */
+
+#define DISK_RAW_MAX (1024UL * 1024)  /* RAWREAD: most bytes at once */
+#define DISK_GROUPS_MAX 16384UL  /* BLOCKSUM: most groups at once, 128 KB of sums */
+#define DISK_GROUP_MIN 512UL
+#define DISK_GROUP_MAX (1024UL * 1024)
+#define DISK_4G 0x100000000ULL
+#define DISK_READ32 1  /* CMD_READ: the whole piece lies below 4 GB */
+#define DISK_READ_NSD 2  /* NSCMD_TD_READ64 */
+#define DISK_READ_TD64 3  /* TD_READ64 */
+
+static ULONG disk_crc_table[256];
+static volatile LONG disk_crc_ready;
+
+static void disk_crc_init(void)
+{
+    ULONG c;
+    LONG i, k;
+
+    if (disk_crc_ready)
+        return;
+    for (i = 0; i < 256; i++) {  /* two channels may both get here: same values */
+        for (c = i, k = 0; k < 8; k++)
+            c = c & 1 ? 0xEDB88320UL ^ (c >> 1) : c >> 1;
+        disk_crc_table[i] = c;
+    }
+    disk_crc_ready = 1;
+}
+
+/* The zlib CRC-32, carried on from crc (0 to start). */
+static ULONG disk_crc32(ULONG crc, const UBYTE *p, ULONG n)
+{
+    crc = ~crc;
+    while (n--)
+        crc = disk_crc_table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+/* Adler-32, carried on from adler (1 to start). */
+static ULONG disk_adler32(ULONG adler, const UBYTE *p, ULONG n)
+{
+    ULONG a = adler & 0xFFFF, b = adler >> 16, k;
+
+    while (n > 0) {
+        k = n < 5552 ? n : 5552;  /* the most bytes before b can overflow */
+        n -= k;
+        while (k--) {
+            a += *p++;
+            b += a;
+        }
+        a %= 65521UL;
+        b %= 65521UL;
+    }
+    return b << 16 | a;
+}
+
+/* The 8 bytes a piece carries: CRC-32, then Adler-32, both big-endian. */
+static void disk_sum(const UBYTE *p, ULONG n, UBYTE *out)
+{
+    ULONG c = disk_crc32(0, p, n), a = disk_adler32(1, p, n);
+
+    out[0] = (UBYTE)(c >> 24);
+    out[1] = (UBYTE)(c >> 16);
+    out[2] = (UBYTE)(c >> 8);
+    out[3] = (UBYTE)c;
+    out[4] = (UBYTE)(a >> 24);
+    out[5] = (UBYTE)(a >> 16);
+    out[6] = (UBYTE)(a >> 8);
+    out[7] = (UBYTE)a;
+}
+
+/* "<offset hex> <length hex> <device>", as RAWREAD and BLOCKSUM send it.
+ * FALSE for anything else; the device name stays in s. */
+static BOOL disk_parse(const char *s, unsigned long long *offset, unsigned long long *length,
+                       const char **device)
+{
+    LONG field, digits, d, n;
+    unsigned long long v;
+
+    for (field = 0; field < 2; field++) {
+        v = 0;
+        digits = 0;
+        while (*s && *s != ' ') {
+            if (*s >= '0' && *s <= '9')
+                d = *s - '0';
+            else if ((*s | 0x20) >= 'a' && (*s | 0x20) <= 'f')
+                d = (*s | 0x20) - 'a' + 10;
+            else
+                return FALSE;
+            if (++digits > 16)
+                return FALSE;
+            v = v << 4 | (unsigned long long)d;
+            s++;
+        }
+        if (!digits || *s != ' ')
+            return FALSE;
+        s++;
+        if (field == 0)
+            *offset = v;
+        else
+            *length = v;
+    }
+    for (n = 0; s[n]; n++)
+        if ((UBYTE)s[n] < 32 || n >= 63)
+            return FALSE;
+    if (!n)
+        return FALSE;
+    *device = s;
+    return TRUE;
+}
+
+/* Bytes in the next transfer: no more than MaxTransfer (whole sectors, at
+ * least one), and never across the 4 GB line, so everything below it goes
+ * with plain CMD_READ, which every driver knows. */
+static ULONG disk_piece(unsigned long long at, ULONG left, ULONG max_transfer, ULONG sector)
+{
+    ULONG n = left;
+
+    if (max_transfer < sector)
+        max_transfer = sector;
+    max_transfer -= max_transfer % sector;
+    if (n > max_transfer)
+        n = max_transfer;
+    if (at < DISK_4G && at + n > DISK_4G)
+        n = (ULONG)(DISK_4G - at);
+    return n;
+}
+
+/* Which command reads n bytes at at. */
+static LONG disk_how(unsigned long long at, ULONG n, BOOL nsd64)
+{
+    if (at + n <= DISK_4G)
+        return DISK_READ32;
+    return nsd64 ? DISK_READ_NSD : DISK_READ_TD64;
+}
+
+/* A buffer at addr of n bytes is one the controller can reach: no address bit
+ * outside mask, and the low bits of mask (alignment) clear at the start. */
+static BOOL disk_reachable(ULONG addr, ULONG n, ULONG mask)
+{
+    ULONG high = ~mask & ~0xFUL;
+
+    if (!n)
+        return TRUE;
+    return !(addr & ~mask) && !((addr + n - 1) & high);
+}
+
+/* ---- disk commands: DEVICES, RAWREAD, BLOCKSUM, only with ALLOWDISKS ----- */
+
+/* No DOS file calls here, so no file helper (see FILEWAIT): DEVICES walks the
+ * DosList with LockDosList and reads what is there, RAWREAD and BLOCKSUM talk
+ * to the exec device with DoIO, not with DOS packets to a handler. A device
+ * that never answers a DoIO still holds its channel; that is why none of the
+ * three is taken on the spare channel (looks_only). */
+
+/* Nothing here writes: no device is ever sent CMD_WRITE, TD_FORMAT or the
+ * like, only reads, the geometry and NSD's query. A device has no read-only
+ * open; that no write command exists in this code is the guarantee. */
+
+#ifndef TD_READ64
+#define TD_READ64 24
+#endif
+#ifndef NSCMD_DEVICEQUERY
+#define NSCMD_DEVICEQUERY 0x4000
+#endif
+#ifndef NSCMD_TD_READ64
+#define NSCMD_TD_READ64 0xC000
+#endif
+#ifndef IOERR_NOCMD
+#define IOERR_NOCMD (-3)
+#endif
+#ifndef MEMF_24BITDMA
+#define MEMF_24BITDMA (1L << 9)
+#endif
+#define DISK_SHORT 1000  /* not a device error: the device read less than asked */
+#define DISK_DOSDEVS 48
+#define DISK_UNITS 64
+
+struct disk_query {  /* NSDeviceQueryResult */
+    ULONG format, size;
+    UWORD type, subtype;
+    UWORD *commands;
+};
+
+struct disk {
+    struct MsgPort *port;
+    struct IOExtTD *io;
+    BOOL open, floppy, nsd64;
+    LONG open_error;
+    struct DriveGeometry geo;
+    BOOL geo_ok;
+    LONG geo_error;
+    ULONG sector, open_flags, memtype, mask, max_transfer;
+};
+
+/* The startup message of a DOS device that has one, checked before use:
+ * handlers such as CON: keep a number or a string there. */
+static struct FileSysStartupMsg *disk_fssm(struct DosList *dl)
+{
+    ULONG s = (ULONG)dl->dol_misc.dol_handler.dol_Startup;
+    struct FileSysStartupMsg *m;
+    struct DosEnvec *e;
+    UBYTE *name;
+
+    if (dl->dol_Type != DLT_DEVICE || s <= 64 || (s & 0xC0000000UL))
+        return NULL;
+    m = BADDR(s);
+    if (!TypeOfMem(m) || !m->fssm_Device || !m->fssm_Environ)
+        return NULL;
+    name = BADDR(m->fssm_Device);
+    e = BADDR(m->fssm_Environ);
+    if (((ULONG)m->fssm_Device & 0xC0000000UL) || ((ULONG)m->fssm_Environ & 0xC0000000UL) ||
+        !TypeOfMem(name) || !TypeOfMem(e))
+        return NULL;
+    if (!name[0] || name[0] > 63 || e->de_TableSize < DE_UPPERCYL || e->de_TableSize > 64)
+        return NULL;
+    return m;
+}
+
+static ULONG disk_env(struct DosEnvec *e, LONG i)
+{
+    return (LONG)e->de_TableSize >= i ? ((ULONG *)e)[i] : 0;
+}
+
+static BOOL disk_same(const UBYTE *bname, const char *device)
+{
+    LONG n = bname[0];
+
+    return (LONG)strlen(device) == n && !strncmp((const char *)bname + 1, device, n);
+}
+
+/* Open flags, buffer memory, Mask and MaxTransfer from the first DOS device on
+ * this unit; careful values without one. */
+static void disk_params(struct disk *d, const char *device, ULONG unit)
+{
+    struct DosList *dl;
+    struct FileSysStartupMsg *m;
+    struct DosEnvec *e;
+
+    d->open_flags = 0;
+    d->memtype = MEMF_PUBLIC;
+    d->mask = 0xFFFFFFFEUL;
+    d->max_transfer = 0xFE00;  /* what old drivers manage */
+    dl = LockDosList(LDF_DEVICES | LDF_READ);
+    while ((dl = NextDosEntry(dl, LDF_DEVICES))) {
+        if (!(m = disk_fssm(dl)) || m->fssm_Unit != unit || !disk_same(BADDR(m->fssm_Device), device))
+            continue;
+        e = BADDR(m->fssm_Environ);
+        d->open_flags = m->fssm_Flags;
+        if (e->de_TableSize >= DE_MEMBUFTYPE)
+            d->memtype = (e->de_BufMemType & (MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST | MEMF_24BITDMA))
+                         | MEMF_PUBLIC;
+        if (e->de_TableSize >= DE_MAXTRANSFER && e->de_MaxTransfer >= 512)
+            d->max_transfer = e->de_MaxTransfer;
+        if (e->de_TableSize >= DE_MASK && e->de_Mask)
+            d->mask = e->de_Mask;
+        break;
+    }
+    UnLockDosList(LDF_DEVICES | LDF_READ);
+}
+
+static void disk_close(struct disk *d)
+{
+    if (d->open) {
+        if (d->floppy) {  /* trackdisk leaves the motor running otherwise */
+            d->io->iotd_Req.io_Command = TD_MOTOR;
+            d->io->iotd_Req.io_Length = 0;
+            DoIO((struct IORequest *)d->io);
+        }
+        CloseDevice((struct IORequest *)d->io);
+    }
+    if (d->io)
+        DeleteIORequest((struct IORequest *)d->io);
+    if (d->port)
+        DeleteMsgPort(d->port);
+    d->io = NULL;
+    d->port = NULL;
+    d->open = FALSE;
+}
+
+static BOOL disk_open(struct disk *d, const char *device, ULONG unit)
+{
+    struct disk_query q;
+    struct IOStdReq *io;
+    UWORD *c;
+
+    memset(d, 0, sizeof(*d));
+    disk_params(d, device, unit);
+    d->floppy = !strcmp(device, "trackdisk.device");
+    if (!(d->port = CreateMsgPort()) ||
+        !(d->io = (struct IOExtTD *)CreateIORequest(d->port, sizeof(struct IOExtTD)))) {
+        d->open_error = ERROR_NO_FREE_STORE;
+        disk_close(d);
+        return FALSE;
+    }
+    if ((d->open_error = OpenDevice((STRPTR)device, unit, (struct IORequest *)d->io, d->open_flags))) {
+        disk_close(d);
+        return FALSE;
+    }
+    d->open = TRUE;
+    io = &d->io->iotd_Req;
+    io->io_Command = TD_GETGEOMETRY;
+    io->io_Data = &d->geo;
+    io->io_Length = sizeof(d->geo);
+    io->io_Flags = 0;
+    d->geo_error = DoIO((struct IORequest *)d->io);
+    d->geo_ok = !d->geo_error && d->geo.dg_SectorSize >= 256 &&
+                d->geo.dg_SectorSize <= 32768 && !(d->geo.dg_SectorSize & 255);
+    d->sector = d->geo_ok ? d->geo.dg_SectorSize : 512;
+    memset(&q, 0, sizeof(q));
+    io->io_Command = NSCMD_DEVICEQUERY;
+    io->io_Data = &q;
+    io->io_Length = sizeof(q);
+    io->io_Actual = 0;
+    if (!DoIO((struct IORequest *)d->io) && io->io_Actual >= 16 && q.size >= 16 && q.commands &&
+        TypeOfMem(q.commands))
+        for (c = q.commands; *c && c - q.commands < 256; c++)
+            if (*c == NSCMD_TD_READ64)
+                d->nsd64 = TRUE;
+    return TRUE;
+}
+
+/* Memory the controller reaches: the DOS device's buffer type first, then
+ * 24-bit DMA memory, then Chip RAM. */
+static UBYTE *disk_alloc(struct disk *d, ULONG n)
+{
+    ULONG types[3];
+    UBYTE *p;
+    LONG i;
+
+    types[0] = d->memtype;
+    types[1] = MEMF_PUBLIC | MEMF_24BITDMA;
+    types[2] = MEMF_PUBLIC | MEMF_CHIP;
+    for (i = 0; i < 3; i++) {
+        if (!(p = AllocMem(n, types[i])))
+            continue;
+        if (disk_reachable((ULONG)p, n, d->mask))
+            return p;
+        FreeMem(p, n);
+    }
+    return NULL;
+}
+
+/* n bytes at at into buf: 0, a device error, or DISK_SHORT; *where is the
+ * offset of the transfer that failed. */
+static LONG disk_read(struct disk *d, unsigned long long at, UBYTE *buf, ULONG n,
+                      unsigned long long *where)
+{
+    struct IOStdReq *io = &d->io->iotd_Req;
+    ULONG piece;
+    LONG how;
+
+    while (n > 0) {
+        piece = disk_piece(at, n, d->max_transfer, d->sector);
+        how = disk_how(at, piece, d->nsd64);
+        io->io_Command = how == DISK_READ32 ? CMD_READ : how == DISK_READ_NSD ? NSCMD_TD_READ64 : TD_READ64;
+        io->io_Data = buf;
+        io->io_Length = piece;
+        io->io_Offset = (ULONG)at;
+        io->io_Actual = how == DISK_READ32 ? 0 : (ULONG)(at >> 32);
+        io->io_Flags = 0;
+        *where = at;
+        if (DoIO((struct IORequest *)d->io))
+            return io->io_Error;
+        if (io->io_Actual != piece)
+            return DISK_SHORT;
+        at += piece;
+        buf += piece;
+        n -= piece;
+    }
+    return 0;
+}
+
+static void disk_hex64(char *p, unsigned long long v)
+{
+    LONG i;
+
+    for (i = 60; i >= 0; i -= 4)
+        *p++ = "0123456789abcdef"[(ULONG)(v >> i) & 15];
+    *p = 0;
+}
+
+/* The text for a failed read, at byte offset at. */
+static BOOL disk_fail(struct link *l, const char *device, LONG err, unsigned long long at)
+{
+    char msg[160];
+
+    if (err == IOERR_NOCMD && at >= DISK_4G) {
+        strcpy(msg, "the driver of ");
+        strncat(msg, device, 63);
+        strcat(msg, " cannot read past 4 GB (neither NSD nor TD64)");
+    } else {
+        strcpy(msg, err == DISK_SHORT ? "the device read less than asked" : "device error ");
+        if (err < 0)
+            strcat(msg, "-");
+        if (err != DISK_SHORT)
+            dec(msg + strlen(msg), (ULONG)(err < 0 ? -err : err));
+        strcat(msg, " near byte $");
+        disk_hex64(msg + strlen(msg), at);
+    }
+    return c_fail(l, 1, msg);
+}
+
+static BOOL disk_open_fail(struct link *l, struct disk *d, const char *device, ULONG unit)
+{
+    char msg[160];
+
+    strcpy(msg, "cannot open ");
+    strncat(msg, device, 63);
+    strcat(msg, " unit ");
+    dec(msg + strlen(msg), unit);
+    strcat(msg, d->open_error < 0 ? ", error -" : ", error ");
+    dec(msg + strlen(msg), (ULONG)(d->open_error < 0 ? -d->open_error : d->open_error));
+    return c_fail(l, 1, msg);
+}
+
+static const char disk_off[] = "reading disks is off; start amigentd with ALLOWDISKS to allow it";
+
+/* The data part of an answer: as it is, or packed after COMPRESS. */
+static BOOL disk_send(struct link *l, const UBYTE *data, ULONG n)
+{
+    UBYTE head[5];
+
+    head[0] = 0;
+    be32(head + 1, n);
+    return l_send(l, head, 5, IO_SECONDS) &&
+           (l->zp ? z_send(l, data, n) : l_send(l, data, n, IO_SECONDS));
+}
+
+/* RAWREAD: name "<offset hex> <length hex> <device>", y unit. The answer: the
+ * bytes, then their CRC-32 and Adler-32 as the Amiga saw them. */
+static BOOL c_rawread(struct link *l, UWORD len, UWORD unit)
+{
+    struct disk d;
+    unsigned long long at, n, where = 0;
+    const char *device;
+    UBYTE *buf, sum[8];
+    LONG err, old;
+    BOOL alive;
+    char *name = c_name(l, len, &alive);
+
+    if (!name)
+        return alive ? c_fault(l, ERROR_NO_FREE_STORE) : FALSE;
+    if (!allow_disks) {
+        FreeVec(name);
+        return c_fail(l, 1, disk_off);
+    }
+    if (!disk_parse(name, &at, &n, &device) || n == 0 || n > DISK_RAW_MAX) {
+        FreeVec(name);
+        return c_fail(l, 1, "RAWREAD wants offset, length (1 byte to 1 MB) and a device");
+    }
+    mon_say('C', "read disk blocks", device);
+    if (!disk_open(&d, device, unit)) {
+        alive = disk_open_fail(l, &d, device, unit);
+        FreeVec(name);
+        return alive;
+    }
+    if (at % d.sector || n % d.sector) {
+        disk_close(&d);
+        FreeVec(name);
+        return c_fail(l, 1, "offset and length must be whole blocks of the device");
+    }
+    if (!(buf = disk_alloc(&d, (ULONG)n))) {
+        disk_close(&d);
+        FreeVec(name);
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    }
+    old = SetTaskPri(FindTask(NULL), -1);  /* every program at normal priority goes first */
+    err = disk_read(&d, at, buf, (ULONG)n, &where);
+    disk_close(&d);
+    if (!err) {
+        disk_crc_init();
+        disk_sum(buf, (ULONG)n, sum);
+    }
+    SetTaskPri(FindTask(NULL), old);
+    if (err)
+        alive = disk_fail(l, device, err, where);
+    else
+        alive = disk_send(l, buf, (ULONG)n) && l_send(l, sum, 8, IO_SECONDS);
+    FreeMem(buf, (ULONG)n);
+    FreeVec(name);
+    return alive;
+}
+
+/* BLOCKSUM: name as RAWREAD, y unit, w:h the group size. For each group of
+ * the range (the last one may be short) its CRC-32 and Adler-32: 8 bytes. */
+static BOOL c_blocksum(struct link *l, UWORD len, UWORD unit, ULONG group)
+{
+    struct disk d;
+    unsigned long long at, n, where = 0;
+    ULONG count, i, size;
+    const char *device;
+    UBYTE *buf, *sums;
+    LONG err = 0, old;
+    BOOL alive, stopped = FALSE;
+    char *name = c_name(l, len, &alive);
+
+    if (!name)
+        return alive ? c_fault(l, ERROR_NO_FREE_STORE) : FALSE;
+    if (!allow_disks) {
+        FreeVec(name);
+        return c_fail(l, 1, disk_off);
+    }
+    if (!disk_parse(name, &at, &n, &device) || n == 0 || group < DISK_GROUP_MIN ||
+        group > DISK_GROUP_MAX || n > (unsigned long long)DISK_GROUPS_MAX * group) {
+        FreeVec(name);
+        return c_fail(l, 1, "BLOCKSUM wants offset, length, a device, a group of 512 bytes to 1 MB "
+                            "and 16384 groups at most");
+    }
+    count = (ULONG)((n + group - 1) / group);
+    mon_say('C', "checksum disk blocks", device);
+    if (!disk_open(&d, device, unit)) {
+        alive = disk_open_fail(l, &d, device, unit);
+        FreeVec(name);
+        return alive;
+    }
+    if (at % d.sector || n % d.sector || group % d.sector) {
+        disk_close(&d);
+        FreeVec(name);
+        return c_fail(l, 1, "offset, length and group must be whole blocks of the device");
+    }
+    buf = disk_alloc(&d, group);
+    sums = AllocVec(count * 8, MEMF_ANY);
+    if (!buf || !sums) {
+        if (buf)
+            FreeMem(buf, group);
+        FreeVec(sums);
+        disk_close(&d);
+        FreeVec(name);
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    }
+    disk_crc_init();
+    old = SetTaskPri(FindTask(NULL), -1);
+    for (i = 0; i < count && !err; i++) {
+        size = (ULONG)(n - (unsigned long long)i * group < group ? n - (unsigned long long)i * group : group);
+        if (SetSignal(0, 0) & SIGBREAKF_CTRL_C) {  /* amigentd is quitting */
+            stopped = TRUE;
+            break;
+        }
+        if (!(err = disk_read(&d, at + (unsigned long long)i * group, buf, size, &where)))
+            disk_sum(buf, size, sums + i * 8);
+    }
+    SetTaskPri(FindTask(NULL), old);
+    disk_close(&d);
+    FreeMem(buf, group);
+    if (stopped)
+        alive = FALSE;
+    else if (err)
+        alive = disk_fail(l, device, err, where);
+    else
+        alive = disk_send(l, sums, count * 8);
+    FreeVec(sums);
+    FreeVec(name);
+    return alive;
+}
+
+struct disk_dos {
+    char name[32], device[64];
+    ULONG unit, flags, env[DE_BOOTBLOCKS + 1];
+    BOOL started;
+};
+
+struct disk_unit {
+    const char *device;
+    ULONG unit;
+};
+
+static void disk_unit_add(struct disk_unit *u, LONG *n, const char *device, ULONG unit)
+{
+    LONG i;
+
+    for (i = 0; i < *n; i++)
+        if (u[i].unit == unit && !strcmp(u[i].device, device))
+            return;
+    if (*n < DISK_UNITS) {
+        u[*n].device = device;
+        u[*n].unit = unit;
+        (*n)++;
+    }
+}
+
+/* DEVICES: P lines for the DOS devices with a disk behind them, then a D line
+ * per unit (or an E line when it does not open). arg bit 0: also try units
+ * 0 to 7 of every device seen, for disks nothing is mounted from. */
+static BOOL c_devices(struct link *l, UBYTE arg)
+{
+    struct text t = {0};
+    struct disk_dos *dd;
+    struct disk_unit units[DISK_UNITS];
+    struct DosList *dl;
+    struct FileSysStartupMsg *m;
+    struct DosEnvec *e;
+    struct disk d;
+    UBYTE *s;
+    LONG n = 0, nu = 0, i, k, old;
+
+    if (!allow_disks)
+        return c_fail(l, 1, disk_off);
+    if (!(dd = AllocVec(sizeof(*dd) * DISK_DOSDEVS, MEMF_CLEAR)))
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    mon_say('C', "disks and partitions", NULL);
+    /* Copied under the lock, no handler is asked: that could hang. */
+    dl = LockDosList(LDF_DEVICES | LDF_READ);
+    while ((dl = NextDosEntry(dl, LDF_DEVICES)) && n < DISK_DOSDEVS) {
+        if (!(m = disk_fssm(dl)))
+            continue;
+        memset(&dd[n], 0, sizeof(dd[n]));
+        s = BADDR(dl->dol_Name);
+        if (!s || !TypeOfMem(s) || !s[0])
+            continue;
+        k = s[0] < 31 ? s[0] : 31;
+        memcpy(dd[n].name, s + 1, k);
+        s = BADDR(m->fssm_Device);
+        memcpy(dd[n].device, s + 1, s[0]);
+        dd[n].device[s[0]] = 0;
+        if (strlen(dd[n].device) != s[0])  /* a BSTR with a NUL in it */
+            continue;
+        dd[n].unit = m->fssm_Unit;
+        dd[n].flags = m->fssm_Flags;
+        e = BADDR(m->fssm_Environ);
+        for (i = 0; i <= DE_BOOTBLOCKS; i++)
+            dd[n].env[i] = disk_env(e, i);
+        if (dd[n].env[0] > DE_BOOTBLOCKS)
+            dd[n].env[0] = DE_BOOTBLOCKS;
+        dd[n].started = dl->dol_Task != NULL;
+        n++;
+    }
+    UnLockDosList(LDF_DEVICES | LDF_READ);
+    for (i = 0; i < n; i++) {
+        t_str(&t, (const UBYTE *)"P\t", FALSE);
+        t_str(&t, (const UBYTE *)dd[i].name, FALSE);
+        t_tab(&t);
+        t_str(&t, (const UBYTE *)dd[i].device, FALSE);
+        t_tab(&t);
+        t_num(&t, dd[i].unit);
+        t_tab(&t);
+        t_hex(&t, dd[i].flags);
+        t_tab(&t);
+        t_num(&t, dd[i].started);
+        t_tab(&t);
+        for (k = 0; k <= (LONG)dd[i].env[0]; k++) {
+            if (k)
+                t_chr(&t, ' ');
+            t_hex(&t, dd[i].env[k]);
+        }
+        t_chr(&t, '\n');
+        disk_unit_add(units, &nu, dd[i].device, dd[i].unit);
+    }
+    if (arg & 1)
+        for (i = 0, k = nu; i < k; i++) {
+            LONG u;
+            for (u = 0; u < (strcmp(units[i].device, "trackdisk.device") ? 8 : 4); u++)
+                disk_unit_add(units, &nu, units[i].device, u);
+        }
+    old = SetTaskPri(FindTask(NULL), -1);
+    for (i = 0; i < nu; i++) {
+        BOOL ok = disk_open(&d, units[i].device, units[i].unit);
+
+        t_str(&t, (const UBYTE *)(ok ? "D\t" : "E\t"), FALSE);
+        t_str(&t, (const UBYTE *)units[i].device, FALSE);
+        t_tab(&t);
+        t_num(&t, units[i].unit);
+        t_tab(&t);
+        if (!ok) {
+            t_num(&t, d.open_error);
+            t_chr(&t, '\n');
+            continue;
+        }
+        t_num(&t, d.geo_ok ? 0 : d.geo_error ? d.geo_error : -1);
+        t_tab(&t);
+        t_hex(&t, d.sector);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_TotalSectors : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_Cylinders : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_Heads : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_TrackSectors : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_DeviceType : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_Flags : 0);
+        t_tab(&t);
+        t_num(&t, d.nsd64);
+        t_tab(&t);
+        t_hex(&t, d.max_transfer);
+        t_tab(&t);
+        t_hex(&t, d.mask);
+        t_tab(&t);
+        t_hex(&t, d.memtype);
+        t_chr(&t, '\n');
+        disk_close(&d);
+    }
+    SetTaskPri(FindTask(NULL), old);
+    FreeVec(dd);
+    return c_text(l, &t);
+}
+
 static BOOL chan_command(struct link *l, const UBYTE *c)
 {
     UWORD x = c[2] << 8 | c[3], y = c[4] << 8 | c[5];
@@ -9125,9 +11526,19 @@ static BOOL chan_command(struct link *l, const UBYTE *c)
     case CMD_QUIET:  /* the monitor draws nothing for y seconds; 0 ends it */
         quiet_monitor(y);
         return c_ok(l);
+    case CMD_FLIGHT:  /* w/h: only snapshots after that number */
+        return c_flight(l, (ULONG)w << 16 | h);
+    case CMD_STUCK:
+        return c_stuck(l);
     case CMD_PEEK:  /* address as hex in the name, length in w:h */
         mon_say('C', "read memory", NULL);
         return c_peek(l, x, (ULONG)w << 16 | h);
+    case CMD_DEVICES:  /* c[1] bit 0: try units 0-7 too */
+        return c_devices(l, c[1]);
+    case CMD_RAWREAD:  /* "offset length device" in the name, y unit */
+        return c_rawread(l, x, y);
+    case CMD_BLOCKSUM:  /* as RAWREAD, w:h the group size */
+        return c_blocksum(l, x, y, (ULONG)w << 16 | h);
 #ifdef AMIGENT_APOLLO
     case CMD_AUDIO:
         if (c[1] & 1)
@@ -9146,6 +11557,42 @@ static BOOL chan_command(struct link *l, const UBYTE *c)
             return FALSE;
     }
     return c_fail(l, 1, "not on a command channel");
+}
+
+/* The commands the spare slot takes: they only look (or break a task), so the
+ * way in stays free for finding out what hangs. */
+static BOOL looks_only(const UBYTE *c)
+{
+    switch (c[0]) {
+    case CMD_PING: case CMD_CHANNEL: case CMD_SYSINFO: case CMD_TEXT: case CMD_COMPRESS:
+    case CMD_NOTE: case CMD_DEBUGLOG: case CMD_LOADED: case CMD_PEEK: case CMD_TASKS:
+    case CMD_TASKCTL: case CMD_LOCKS: case CMD_CPU: case CMD_QUIET: case CMD_FLIGHT:
+    case CMD_STUCK: case CMD_PAUSE:
+        return TRUE;
+    case CMD_EXEC:  /* with a time limit, so it can't hold the slot */
+        return (c[6] << 8 | c[7]) != 0;
+    case CMD_EMU68:
+        return c[1] != 1;
+    }
+    return FALSE;
+}
+
+static BOOL reserve_refuse(struct link *l, const UBYTE *c)
+{
+    UWORD x = c[2] << 8 | c[3], y = c[4] << 8 | c[5];
+    ULONG wh = (ULONG)(c[6] << 8 | c[7]) << 16 | (c[8] << 8 | c[9]);
+    ULONG n = x;
+
+    switch (c[0]) {  /* the payload goes, so the next request lines up */
+    case CMD_EXEC: case CMD_RENAME: n += y; break;
+    case CMD_WRITE_FILE: case CMD_POKE: case CMD_PUT: n += wh; break;
+    }
+    if (c[0] == CMD_PAUSE)
+        n = 0;
+    if (n && !l_skip(l, n, IO_SECONDS))
+        return FALSE;
+    return c_fail(l, 1, "all four command channels are busy; this spare one only takes "
+                        "commands that look (STUCK, FLIGHT, TASKS, SYSINFO...)");
 }
 
 static void AMIGENT_SAVEDS channel_main(void)
@@ -9170,8 +11617,12 @@ static void AMIGENT_SAVEDS channel_main(void)
             setsockopt(l.fd, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
             ok = c_ok(&l);
             while (ok && l_recv(&l, cmd, sizeof(cmd), 0)) {
+                c->cmd = cmd[0];
+                c->started = now_ms();
+                c->hung = FALSE;
                 c->busy = TRUE;
-                ok = chan_command(&l, cmd);
+                ok = c->reserve && !looks_only(cmd) ? reserve_refuse(&l, cmd) : chan_command(&l, cmd);
+                d_end(c, FALSE);
                 c->last = now_ms();
                 c->busy = FALSE;
             }
@@ -9180,26 +11631,39 @@ static void AMIGENT_SAVEDS channel_main(void)
         z_free(l.zp);
         CloseLibrary(l.base);
     }
+    d_end(c, TRUE);
     Forbid();
     c->proc = NULL;
     children--;
     Signal(server, 1UL << chan_gone);
 }
 
-/* A free slot, or the one idle longest when all are taken. */
+/* A free slot, or the one idle longest when all are taken; when all four are
+ * busy, the spare one, which only takes commands that look. */
 static struct channel *free_channel(void)
 {
     struct channel *c, *old = NULL;
     LONG k;
 
     for (c = chans; c < chans + CHANNELS; c++) {
-        if (!c->proc)
+        if (!c->proc) {
+            c->reserve = FALSE;
             return c;
+        }
         if (!c->busy && (!old || c->last < old->last))
             old = c;
     }
-    if (!old)
-        return NULL;
+    if (!old) {
+        c = &chans[CHANNELS];
+        if (!c->proc) {
+            c->reserve = TRUE;
+            return c;
+        }
+        if (c->busy)
+            return NULL;
+        old = c;  /* an idle diagnosis channel makes room for the next one */
+    }
+    old->reserve = old == &chans[CHANNELS];
     Signal(&old->proc->pr_Task, SIGBREAKF_CTRL_C);
     for (k = 0; k < 100 && old->proc; k++)
         Delay(1);
@@ -9995,7 +12459,7 @@ static LONG count_channels(void)
 {
     LONG i, n = 0;
 
-    for (i = 0; i < CHANNELS; i++)
+    for (i = 0; i < CHANNEL_SLOTS; i++)
         if (chans[i].proc)
             n++;
     return n;
@@ -10035,7 +12499,7 @@ static void rexx_clients(struct text *t)
 
     if (client >= 0)
         t_client(t, "screen", client_addr, client_since);
-    for (i = 0; i < CHANNELS; i++)
+    for (i = 0; i < CHANNEL_SLOTS; i++)
         if (chans[i].proc)
             t_client(t, "channel", chans[i].addr, chans[i].since);
     for (i = 0; i < PENDING; i++)
@@ -10405,6 +12869,12 @@ static void complain(const char *fmt, LONG arg)
     }
 }
 
+static void set_flight_file(const char *name)
+{
+    strncpy(flight_file, name, sizeof(flight_file) - 6);  /* room for ".new" */
+    flight_file[sizeof(flight_file) - 6] = 0;
+}
+
 static void set_key_file(const char *name)
 {
     strncpy(secret_file, name, sizeof(secret_file) - 1);
@@ -10441,8 +12911,18 @@ static void tool_types(struct WBStartup *wb, UWORD *port)
                 no_debug = TRUE;
             if (FindToolType((CONST_STRPTR *)tt, "ALLOWPOKE"))
                 allow_poke = TRUE;
+            if (FindToolType((CONST_STRPTR *)tt, "ALLOWDISKS"))
+                allow_disks = TRUE;
             if ((v = FindToolType((CONST_STRPTR *)tt, "KEY")))
                 set_key_file((const char *)v);
+            if ((v = FindToolType((CONST_STRPTR *)tt, "FILEWAIT")) && StrToLong(v, &n) >= 0)
+                file_wait = n < 0 ? 0 : n;
+            if ((v = FindToolType((CONST_STRPTR *)tt, "FLIGHT")) && StrToLong(v, &n) >= 0)
+                flight_secs = n < 0 ? 0 : n;
+            if ((v = FindToolType((CONST_STRPTR *)tt, "FLIGHTSAVE")) && StrToLong(v, &n) >= 0)
+                flight_save = n < 0 ? 0 : n;
+            if ((v = FindToolType((CONST_STRPTR *)tt, "FLIGHTFILE")))
+                set_flight_file((const char *)v);
             FreeDiskObject(icon);
         }
         CurrentDir(old);
@@ -10515,7 +12995,7 @@ static int follow(const char *from, const char *to)
 
 int main(int argc, char **argv)
 {
-    LONG args[15] = {0};
+    LONG args[20] = {0};
     struct RDArgs *rda;
     UWORD port = DEFAULT_PORT;
     BOOL twin;
@@ -10527,7 +13007,8 @@ int main(int argc, char **argv)
         tool_types((struct WBStartup *)argv, &port);
     } else {
         rda = ReadArgs("PORT/K/N,SETUP/S,KEY/K,QUIET/S,TLSONLY/S,NOTEXT/S,NODEBUG/S,FOLLOW/K,TO/K,"
-                       "ALLOWPOKE/S,EMU68JIT/K,SELFTEST/K,TRIAL/K,TRIALPORT/K/N,TRIALTLS/S", args, NULL);
+                       "ALLOWPOKE/S,EMU68JIT/K,SELFTEST/K,TRIAL/K,TRIALPORT/K/N,TRIALTLS/S,ALLOWDISKS/S,"
+                       "FILEWAIT/K/N,FLIGHT/K/N,FLIGHTFILE/K,FLIGHTSAVE/K/N", args, NULL);
         if (!rda) {
             PrintFault(IoErr(), "amigentd");
             return RETURN_FAIL;
@@ -10574,6 +13055,15 @@ int main(int argc, char **argv)
         no_text = args[5] != 0;
         no_debug = args[6] != 0;
         allow_poke = args[9] != 0;
+        allow_disks = args[15] != 0;
+        if (args[16])
+            file_wait = *(LONG *)args[16] < 0 ? 0 : *(LONG *)args[16];
+        if (args[17])
+            flight_secs = *(LONG *)args[17] < 0 ? 0 : *(LONG *)args[17];
+        if (args[18])
+            set_flight_file((const char *)args[18]);
+        if (args[19])
+            flight_save = *(LONG *)args[19] < 0 ? 0 : *(LONG *)args[19];
         FreeArgs(rda);
     }
 
@@ -10669,6 +13159,29 @@ int main(int argc, char **argv)
         children--;
         Permit();
     }
+    if (!trial[0] && flight_secs) {  /* the flight recorder, see FLIGHT */
+        struct Process *fp;
+
+        if (flight_secs > 3600)
+            flight_secs = 3600;
+        if ((fl_ring = AllocVec(sizeof(*fl_ring), MEMF_ANY | MEMF_CLEAR))) {
+            Forbid();
+            children++;
+            Permit();
+            fp = CreateNewProcTags(NP_Entry, (ULONG)flight_main, NP_Name, (ULONG)"amigentd flight",
+                                   NP_Priority, 30, NP_StackSize, 8192, NP_WindowPtr, -1, TAG_END);
+            if (fp) {
+                flight_task = &fp->pr_Task;
+                Signal(flight_task, SIGBREAKF_CTRL_F);
+            } else {
+                Forbid();
+                children--;
+                Permit();
+                FreeVec(fl_ring);
+                fl_ring = NULL;
+            }
+        }
+    }
     if (setup_mode && !from_wb && !quiet)
         PutStr("amigentd: SETUP mode, waiting for amigent-setup\n");
     serve();
@@ -10685,9 +13198,11 @@ out:
     /* Channels and runners run our code: wait until the last one is gone. */
     for (;;) {
         Forbid();
-        for (i = 0; i < CHANNELS; i++)
+        for (i = 0; i < CHANNEL_SLOTS; i++)
             if (chans[i].proc)
                 Signal(&chans[i].proc->pr_Task, SIGBREAKF_CTRL_C);
+        if (flight_task)
+            Signal(flight_task, SIGBREAKF_CTRL_C);
         stop_tls();
         n = children;
         Permit();
@@ -10697,6 +13212,12 @@ out:
     }
     if (!trial[0])
         hooks_stop();  /* no channel looks at the text any more */
+    Forbid();
+    FreeVec(fl_ring);  /* the sampler and its file helper are gone */
+    fl_ring = NULL;
+    FreeVec(fl_before);
+    fl_before = NULL;
+    Permit();
     traces_off();
     z_free(frame_z);
     if (LayersBase)

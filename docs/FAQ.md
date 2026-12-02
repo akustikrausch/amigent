@@ -80,7 +80,9 @@ That Amiga was set up for TLS only. Copy its key and certificate from
 `tls-<id>.pem`, the ID is in `amigas.json` there) to the same folder on the
 other one, named `key-<address>` and `tls-<address>.pem`, then run
 `amigent-fleet --add NAME ADDRESS` there. Or run `amigent-setup` there again
-with `amigentd SETUP` running.
+with `amigentd SETUP` running. With the keys in the system's store, run
+`amigent-setup --export-keys FILE` on the first computer and
+`amigent-setup --import-keys FILE` on the other.
 
 **Amigent says AmiSSL does not open on the Amiga.**
 amigentd runs `TLSONLY`, and without AmiSSL it has no encrypted port, so it

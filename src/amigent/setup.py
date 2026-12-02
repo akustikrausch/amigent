@@ -35,6 +35,7 @@ from .legacy import (UNDO_ALLOW, allow_script, fetch_amigactld,  # noqa: F401 (a
                      reach_amigactld, same_network, startup_script)
 from .net import lan_address
 from .paths import AMIGA
+from . import secret
 from .secret import new_key, own_key, save_key
 
 SCRIPTS = ("amigent-repair", "amigent-scan", "menu-add.rexx")
@@ -573,6 +574,102 @@ def update(host: str, home: str | None, spare: str | None = None, force: bool = 
     return 1
 
 
+DISKS_SWITCH = "ALLOWDISKS"
+DISKS_CONSENT = """Reading disks block by block (amiga_disks, amiga_disk_image, disk backups)
+lets the AI agent read every block of every disk on this Amiga, past file
+permissions, and copy whole disks to this PC. Nothing is ever written to a disk.
+It stays off unless you allow it here, and AMIGENT_READ_ONLY keeps it off on the PC."""
+
+
+def _split_comment(line: str) -> tuple[str, str]:
+    """A User-Startup line into its command and a trailing ';' comment (outside quotes)."""
+    quoted = False
+    for i, c in enumerate(line):
+        if c == '"':
+            quoted = not quoted
+        elif c == ";" and not quoted:
+            return line[:i], line[i:]
+    return line, ""
+
+
+def _is_daemon_line(line: str) -> bool:
+    """The line that starts amigentd, as amigent-update.rexx finds it."""
+    bare = line.strip()
+    words = bare.split()
+    return ("C:AMIGENTD" in bare.upper() and not bare.startswith(";")
+            and bool(words) and words[0].upper() != "IF")
+
+
+def startup_switch(text: str, switch: str, on: bool) -> tuple[str, bool]:
+    """S:User-Startup with switch added to or taken off amigentd's line: (text, changed).
+
+    Everything else stays byte for byte, a comment after the line too."""
+    lines = text.split("\n")
+    found = changed = False
+    for n, line in enumerate(lines):
+        if not _is_daemon_line(line):
+            continue
+        found = True
+        code, comment = _split_comment(line)
+        end = code[len(code.rstrip()):]  # spaces or a CR before the comment or line end
+        words = code.rstrip().split(" ")
+        has = any(w.upper() == switch for w in words)
+        if on and not has:
+            code = code.rstrip() + " " + switch
+        elif not on and has:
+            code = " ".join(w for w in words if w.upper() != switch)
+        else:
+            continue
+        lines[n] = code + end + comment
+        changed = True
+    if not found:
+        raise AmigaError("S:User-Startup has no line that starts C:amigentd; run amigent-setup first")
+    return "\n".join(lines), changed
+
+
+def disks_switch(host: str, on: bool, ask=input, interactive: bool | None = None) -> int:
+    """--allow-disks / --no-disks: ALLOWDISKS on amigentd's line in S:User-Startup.
+
+    Turning it on asks the person at the keyboard first and needs a typed 'yes'."""
+    shown = roster.name_of(host) if host else "the Amiga"
+    if on:
+        if interactive is None:
+            interactive = sys.stdin.isatty()
+        if not interactive:
+            print("Allowing disk reads needs a person to agree at the keyboard; run this in a terminal.")
+            return 1
+        print(DISKS_CONSENT)
+        if ask(f"Allow it on {shown}? Type yes: ").strip().lower() != "yes":
+            print("Left off.")
+            return 1
+    channel = AmigaChannel(host, timeout=30)
+    try:
+        channel.connect()
+        text = channel.read_file("S:User-Startup").decode("iso-8859-1")
+        fixed, changed = startup_switch(text, DISKS_SWITCH, on)
+        if changed:
+            channel.write_file("S:User-Startup.pre-allowdisks", text.encode("iso-8859-1"))
+            channel.write_file("S:User-Startup", fixed.encode("iso-8859-1"))
+        running = channel.sysinfo().get("disks")
+    except (AmigaError, OSError) as e:
+        print(f"Could not change the start line on {shown}: {e}")
+        return 1
+    finally:
+        channel.close()
+    state = "on" if on else "off"
+    if not changed:
+        print(f"ALLOWDISKS is already {state} in the start line on {shown}.")
+    else:
+        print(f"ALLOWDISKS is {state} in the start line on {shown} (the old S:User-Startup is in "
+              "S:User-Startup.pre-allowdisks).")
+    if running is None:
+        print("The amigentd running there does not know disk reads yet: amigent-setup --update brings it.")
+    elif (running == "1") != on:
+        print("The amigentd running now still has it " + ("off" if on else "on")
+              + "; it changes when amigentd starts again (restart the Amiga, or amiga_restart).")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("host", nargs="?")
@@ -595,10 +692,29 @@ def main() -> int:
     parser.add_argument("--force", action="store_true",
                         help="with --update: put this version's amigentd on even when the one there "
                         "looks newer or is a build of its own")
+    parser.add_argument("--keys", choices=("show", "store", "file"),
+                        help="show where the keys are, move them into the system's own store, or back "
+                        "into files")
+    parser.add_argument("--export-keys", metavar="FILE",
+                        help="write all keys, pinned certificates and saved Amigas into FILE, encrypted "
+                        "with a pass phrase, for a second PC")
+    parser.add_argument("--import-keys", metavar="FILE", help="take keys from an --export-keys file")
+    disk = parser.add_mutually_exclusive_group()
+    disk.add_argument("--allow-disks", action="store_true",
+                      help="let amigentd read disks block by block (disk map, images, backups); asks first")
+    disk.add_argument("--no-disks", action="store_true",
+                      help="take ALLOWDISKS off amigentd's start line again")
     args = parser.parse_args()
+    if args.keys or args.export_keys or args.import_keys:
+        return keys_command(args.keys, args.export_keys, args.import_keys)
     if args.update:
-        return update(machines.identity(machines.pick(args.host or "")), args.home, args.spare,
-                      args.force)
+        target = machines.identity(machines.pick(args.host or ""))
+        done = update(target, args.home, args.spare, args.force)
+        if done == 0 and (args.allow_disks or args.no_disks):
+            return disks_switch(target, args.allow_disks)
+        return done
+    if args.allow_disks or args.no_disks:
+        return disks_switch(machines.identity(machines.pick(args.host or "")), args.allow_disks)
     args.home = args.home or "SYS:amigent"
     if args.serve:
         from .serve import serve
@@ -647,7 +763,7 @@ def main() -> int:
             link.end_setup()
             path = save_key(key, host)
             print("Done. amigentd handles screen, commands and files, and starts with the machine.")
-            print(f"The key is in {path} and in S:amigent.key; amigentd asks for it from now on.")
+            _key_said(path)
             return _named(name, host)
         ctl = reach_amigactld(host)
         if ctl is None and allow:
@@ -659,13 +775,61 @@ def main() -> int:
             print("amigactld does not answer yet. A reboot of the Amiga should sort that out.")
             return 1
         link.end_setup()
+    except secret.KeyStoreError as e:
+        print(e)
+        return 1
     except (AmigentdError, AmigaError) as e:
         print(f"{e}\nStart `amigentd SETUP` on the Amiga and try again.")
         return 1
     path = save_key(key, host)
     print(f"Done. {ctl.banner} and amigentd are up, and both start with the machine.")
-    print(f"The key is in {path} and in S:amigent.key; amigentd asks for it from now on.")
+    _key_said(path)
     return _named(name, host)
+
+
+def _key_said(path) -> None:
+    """Where the new key went; once, the keys still in files move to the system's store too."""
+    print(f"The key is in {secret.where(path)} and in S:amigent.key; amigentd asks for it from now on.")
+    if secret.last_note:
+        print(secret.last_note)
+    kind = secret.chosen()
+    if kind in secret.STORES and not secret.preference():
+        moved = [line for line in secret.move_to(kind) if "already" not in line]
+        if moved:
+            print("Keys on this PC: " + "; ".join(moved))
+
+
+def keys_command(keys: str | None, export: str | None, source: str | None) -> int:
+    """--keys, --export-keys, --import-keys: never prints a key."""
+    import getpass
+    from pathlib import Path
+
+    try:
+        if keys == "show":
+            print(f"New keys go to {secret.STORE_NAMES.get(secret.chosen())}.")
+            print("\n".join(secret.overview()))
+        elif keys in ("store", "file"):
+            kind = secret.available() if keys == "store" else "file"
+            if kind == "file" and keys == "store":
+                print("This system has no store Amigent can use without extra programs; the keys "
+                      "stay in files readable only by you.")
+                return 1
+            print("\n".join(secret.move_to(kind)))
+        if export:
+            phrase = getpass.getpass("Pass phrase for the export: ")
+            if phrase != getpass.getpass("The same again: "):
+                print("The two pass phrases differ; nothing was written.")
+                return 1
+            count = secret.export_keys(Path(export), phrase)
+            print(f"{count} keys written to {export}, encrypted. Take it to the other PC and run "
+                  f"amigent-setup --import-keys there; delete it afterwards.")
+        if source:
+            phrase = getpass.getpass("Pass phrase of the export: ")
+            print("\n".join(secret.import_keys(Path(source), phrase)))
+    except (secret.KeyStoreError, ValueError, OSError) as e:
+        print(e)
+        return 1
+    return 0
 
 
 def _named(name: str, host: str) -> int:

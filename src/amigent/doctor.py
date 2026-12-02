@@ -79,7 +79,8 @@ def check_14(ctl, entry: dict) -> bool:
         info = ctl.sysinfo()
         print(f"1.4        OK   protocol {proto}: memory, tasks, tracepoints"
               + ("; job output while it runs" if info.get("self") else "; no self path, jobs as before")
-              + ("; ALLOWPOKE on" if info.get("poke") == "1" else ""))
+              + ("; ALLOWPOKE on" if info.get("poke") == "1" else "")
+              + ("; ALLOWDISKS on" if info.get("disks") == "1" else ""))
     else:
         print(f"1.4        --   amigentd speaks protocol {proto}; amigent-setup --update brings "
               "memory, tasks, tracepoints and live job output")

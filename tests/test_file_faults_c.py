@@ -4,7 +4,11 @@ c_write (with its temporary name, the rename and the copy in place), c_read,
 CHECKSUM, DELETE and RENAME, cut out of src/native/amiga/daemon/amigentd.c at
 test time and built for this PC with gcc against tests/c/fileops_prelude.h: a
 small AmigaDOS in memory whose calls fail on purpose. amigentd.c itself is not
-changed for this; the harness takes the functions by their names.
+changed for this; the harness takes the functions by their names, and the
+whole FILEWAIT section (#70): every DOS call goes through the channel's helper
+as on the Amiga, with only processes, signals and the clock played by the
+prelude. A call can hang: the channel gives up on it, and it lands later.
+Every case is checked as the command left the disk and again after that.
 
 After every case: the old file is still there or the new one is complete,
 nothing half-written stands under the real name, no handle or lock is left
@@ -28,12 +32,15 @@ from faultlog import fuzz_runs, fuzz_seed, record
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "src/native/amiga/daemon/amigentd.c"
-FUNCTIONS = ("static void be16(", "static void be32(", "static void dec(char *p, ULONG v)\n{",
-             "static ULONG next_run(void)\n{", "static BOOL c_ok(", "static BOOL c_fail(",
-             "static BOOL c_fault(", "static char *c_name(", "static BOOL c_read(",
-             "static BOOL is_dir(", "static BOOL copy_over(", "static BOOL c_write(",
-             "static BOOL c_checksum(", "static BOOL c_path_cmd(", "static BOOL c_rename(")
-OPTIONAL = ("static LONG copy_over(", "static BOOL c_fault_kept(")
+HELPERS = ("static void be16(", "static void be32(", "static void dec(char *p, ULONG v)\n{",
+           "static ULONG next_run(void)\n{")
+FIRST = ("static BOOL c_ok(", "static BOOL c_fail(", "static BOOL c_fault(", "static char *c_name(")
+# FILEWAIT (#70): every DOS call goes through the channel's helper; taken whole,
+# only the processes, signals and the clock are played by the prelude
+FILEWAIT = ("/* ---- file work with a time limit", "static BOOL c_dir(")
+COMMANDS = ("static BOOL c_read(", "static BOOL is_dir(", "static LONG copy_over(",
+            "static BOOL c_fault_kept(", "static BOOL c_hung_kept(", "static BOOL c_write(",
+            "static BOOL c_checksum(", "static BOOL c_path_cmd(", "static BOOL c_rename(")
 
 TARGET = "Work:d/target"
 CHUNK = 1024  # as the prelude sets it: pieces of a write
@@ -55,13 +62,12 @@ def _cut(code: str, signature: str) -> str:
 
 def build(folder: Path) -> Path:
     code = SOURCE.read_text(encoding="latin-1")
-    parts = [_cut(code, sig) for sig in FUNCTIONS[:4]]
+    parts = [_cut(code, sig) for sig in HELPERS + FIRST]
+    parts.append(code[code.index(FILEWAIT[0]):code.index(FILEWAIT[1])])
     parts += [code[code.index("#define Z_WIN 32768L"):code.index("#define Z_BUF")],
               code[code.index("static const UWORD z_lbase[29]"):code.index("static BOOL z_ready;")],
               code[code.index("/* ---- inflate"):code.index("/* ---- how fast this Amiga packs")]]
-    # in the order of the source, so each comes after what it calls
-    parts += [_cut(code, sig) for sig in sorted((s for s in FUNCTIONS[4:] + OPTIONAL if s in code),
-                                                key=code.index)]
+    parts += [_cut(code, sig) for sig in COMMANDS]
     src = folder / "fileops.c"
     src.write_text((ROOT / "tests/c/fileops_prelude.h").read_text(encoding="latin-1") + "\n".join(parts)
                    + (ROOT / "tests/c/fileops_main.c").read_text(encoding="latin-1"), encoding="latin-1")
@@ -106,8 +112,10 @@ class Result:
     second: tuple | None
     hits: int
     calls: int
-    files: dict = field(default_factory=dict)
+    files: dict = field(default_factory=dict)  # at the end, when calls that hung came back late
     dirs: tuple = ()
+    now: dict = field(default_factory=dict)  # as the command left it: a call that hung never returns
+    hung: bool = False  # a DOS call did not come back in time (FILEWAIT)
 
     @property
     def ok(self) -> bool:
@@ -154,16 +162,20 @@ def run(exe, disk: Disk, op: str, *args, faults=(), cut: int | None = None, send
     done = subprocess.run([str(exe)], input="\n".join(lines) + "\n", capture_output=True, text=True)
     assert done.returncode == 0, (op, args[:1], faults, done.returncode, done.stderr[-2000:])
     out = {}
-    files, dirs = {}, []
+    states = {"now": ({}, []), "late": ({}, [])}
+    files, dirs = states["now"]
     for line in done.stdout.splitlines():
         key, _, rest = line.partition(" ")
-        if key == "file":
+        if key == "state":
+            files, dirs = states[rest]
+        elif key == "file":
             name, _, data = rest.partition(" ")
             files[name] = b"" if data == "-" else bytes.fromhex(data)
         elif key == "dir":
             dirs.append(rest)
         else:
             out[key] = rest
+    files, dirs = states["late"]
     status, text, body = _reply(b"" if out["reply"] == "-" else bytes.fromhex(out["reply"]))
     second = None
     if out["reply2"] != "-":
@@ -171,43 +183,47 @@ def run(exe, disk: Disk, op: str, *args, faults=(), cut: int | None = None, send
         status2, text2, _ = _reply(b"" if raw2 == "-" else bytes.fromhex(raw2))
         second = (alive2 == "1", status2, text2)
     return Result(out["alive"] == "1", status, text, body, second, int(out["hits"]), int(out["calls"]),
-                  files, tuple(dirs))
+                  files, tuple(dirs), states["now"][0], out["hung"] != "0")
 
 
-def leftovers(before: Disk, res: Result) -> list[str]:
-    return [n for n in res.files if TMP.search(n) and n not in before.files]
+def leftovers(before: Disk, res: Result, files: dict | None = None) -> list[str]:
+    return [n for n in (res.files if files is None else files) if TMP.search(n) and n not in before.files]
 
 
 def check_write(exe, before: Disk, res: Result, new: bytes, label: str, append: bool = False,
                 second: bytes | None = None, unnamed_ok: bool = False) -> None:
     """The rules of #73 for a WRITE, then a later upload to the same name."""
     old = before.files.get(TARGET)
-    got = res.files.get(TARGET)
-    kept = leftovers(before, res)
     said = res.text + (res.second[2] if res.second else "")
-    for name in kept:  # a temporary file stays only when a reply says where
-        if name not in said:  # or when deleting it failed too, or the reply could not go out
-            lost = not res.alive or (res.second and not res.second[0])
-            assert unnamed_ok or (lost and res.files[name] in (new, second)), (label, kept, said)
-            continue
-        assert res.files[name] in (new, second), label
-    if append:
-        assert got is not None and got[:len(old)] == old, label
-        assert new.startswith(got[len(old):]), (label, "an append adds a part of the new data, in order")
-        if res.ok:
-            assert got == old + new, label
-    else:
-        whole = {new} | ({second} if second is not None else set())
-        if res.ok:
-            assert got in whole, label
+    # both as the command left it and after calls that hung came back late (FILEWAIT)
+    for files in (res.now, res.files):
+        got = files.get(TARGET)
+        kept = leftovers(before, res, files)
+        for name in kept:  # a temporary file stays only when a reply says where
+            if f"kept as {name}" not in said:  # or deleting it failed, the reply could not go out, a call hung
+                lost = not res.alive or (res.second and not res.second[0])
+                assert unnamed_ok or res.hung or (lost and files[name] in (new, second)), (label, kept, said)
+                continue
+            assert files[name] in (new, second), label
+        if append:
+            assert got is not None and got[:len(old)] == old, label
+            assert new.startswith(got[len(old):]), (label, "an append adds a part of the new data, in order")
+            if res.ok:
+                assert got == old + new, label
         else:
-            allowed = {old} | whole | ({before.reborn[1]} if before.reborn else set())
-            # the old file went and the new one could not take its name: whole, under the one named
-            aside = got is None and kept and ("kept as" in said or not res.alive)
-            # the copy in place (the old file could not go, or came back) can't be undone when
-            # it fails half way: then the reply says so and where the whole new file is
-            damaged = got is not None and "kept as" in said and kept
-            assert got in allowed or aside or damaged, (label, res.text, None if got is None else len(got))
+            whole = {new} | ({second} if second is not None else set())
+            later = res.second and "kept as" in res.second[2]  # a second writer came after, and failed
+            if res.ok and not later:
+                assert got in whole, label
+            else:
+                allowed = {old} | whole | ({before.reborn[1]} if before.reborn else set())
+                # the old file went and the new one could not take its name: whole, under the one named
+                aside = got is None and kept and ("kept as" in said or not res.alive)
+                # the copy in place (the old file could not go, or came back) can't be undone when
+                # it fails half way: then the reply says so and where the whole new file is
+                # (or the reply that would say so was lost; the whole new file is still there)
+                damaged = got is not None and kept and ("kept as" in said or not res.alive)
+                assert got in allowed or aside or damaged, (label, res.text, None if got is None else len(got))
     if got is None:
         outcome = "absent, the reply names the new one" if kept else "absent, as before"
     elif got == (old + new if append and old else new):
@@ -361,6 +377,65 @@ def test_the_reply_is_lost_after_the_write(fileops, disk):
     res = run(fileops, disk, "write", TARGET, NEW, sendfail=1)
     assert not res.alive and res.files[TARGET] == NEW  # it landed; the PC asks again or checks
     check_write(fileops, disk, res, NEW, "connection gone: at the reply")
+
+
+# ---- FILEWAIT: a DOS call that doesn't come back in time (#70) ------------------------------------
+
+def _hang_points(exe, run_one):
+    """Results with the 1st, 2nd, ... DOS call hanging, until no call is left to hang;
+    past the first 16, every 5th (a big write is many alike Write calls)."""
+    k = 1
+    while True:
+        res = run_one([("hang", k, 0, "")])
+        if not res.hits:
+            return
+        yield k, res
+        k += 1 if k < 16 else 5
+
+
+@pytest.mark.parametrize("op,data", [("write", NEW), ("packed", BIG)], ids=["write", "packed write"])
+@pytest.mark.parametrize("disk", [plain(), plain({}), plain(held=(TARGET,)), plain(reborn=(TARGET, OTHER)),
+                                  plain(cap=plain().room(len(NEW) + 400), held=(TARGET,))],
+                         ids=["old file", "no old file", "target in use", "target recreated", "in use, full"])
+def test_a_call_that_hangs_at_every_step_of_a_write(fileops, op, data, disk):
+    """The channel gives up on the call and answers 'timeout'; the call may still land
+    later. Neither then nor later is half a file under the real name, unless the reply
+    names the whole new one; the next upload works."""
+    points = 0
+    for k, res in _hang_points(fileops, lambda f: run(fileops, disk, op, TARGET, data, faults=f)):
+        assert res.alive and res.status == 2 and res.text.startswith("timeout"), (k, res.text)
+        check_write(fileops, disk, res, data, f"{'packed: ' if op == 'packed' else ''}call hangs: DOS call {k}")
+        points += 1
+    assert points >= 6
+
+
+def test_a_call_that_hangs_in_an_append(fileops):
+    disk = plain()
+    for k, res in _hang_points(fileops, lambda f: run(fileops, disk, "append", TARGET, NEW, faults=f)):
+        assert res.status == 2, k
+        check_write(fileops, disk, res, NEW, f"append: call hangs: DOS call {k}", append=True)
+
+
+@pytest.mark.parametrize("op", ["read", "checksum", "delete", "rename"])
+def test_a_call_that_hangs_in_the_other_commands(fileops, op):
+    disk = plain()
+    args = {"read": (TARGET, 0), "rename": (TARGET, "Work:d/new")}.get(op, (TARGET,))
+    for k, res in _hang_points(fileops, lambda f: run(fileops, disk, op, *args, faults=f)):
+        if res.alive and res.status == 0:  # only the last Close hung: the answer was out already
+            assert op in ("read", "checksum"), k
+            assert res.body[4:] == OLD if op == "read" else int.from_bytes(res.body, "big") == zlib.crc32(OLD)
+        elif res.alive:
+            assert res.status == 2 and res.text.startswith("timeout"), (op, k)
+        else:  # READ: the size was out already, so the link ends
+            assert op == "read" and len(res.body) < 4 + len(OLD)
+        for files in (res.now, res.files):
+            if op == "delete":
+                assert files.get(TARGET) in (OLD, None)
+            elif op == "rename":
+                assert files in ({TARGET: OLD}, {"Work:d/new": OLD})
+            else:
+                assert files == disk.files
+        record("amigentd", op, "call hangs", f"DOS call {k}", "timeout")
 
 
 # ---- WRITE: a second writer to the same name -----------------------------------------------------
@@ -531,7 +606,7 @@ def test_a_rename_on_a_failing_disk(fileops, label, files, faults, cut):
 
 # ---- the fuzzer ---------------------------------------------------------------------------------
 
-KINDS = ("open", "read", "write", "close", "seek", "rename", "delete", "lock", "examine", "setsize")
+KINDS = ("open", "read", "write", "close", "seek", "rename", "delete", "lock", "examine", "setsize", "hang")
 
 
 def random_case(rnd: random.Random) -> dict:
@@ -587,8 +662,8 @@ def fuzz_one(exe, case: dict) -> str:
         res = run(exe, disk, op, TARGET, "Work:d/new", **kw)
         if res.ok:
             assert res.files.get("Work:d/new") == disk.files.get(TARGET)
-        else:
-            assert res.files == disk.files or res.alive is False and res.files.get("Work:d/new") == OLD
+        else:  # or the line went after it, or a call that hung did it later
+            assert res.files == disk.files or (not res.alive or res.hung) and res.files.get("Work:d/new") == OLD
     return op
 
 

@@ -8,6 +8,8 @@ import tempfile
 # outlives its test falls back to this folder and never to the real settings.
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="amigent-tests-")
 os.environ.pop("AMIGENT_HOST", None)
+# Keys stay in files during tests: never the keychain, DPAPI or Secret Service of the test PC.
+os.environ["AMIGENT_KEY_STORE"] = "file"
 atexit.register(shutil.rmtree, os.environ["XDG_CONFIG_HOME"], ignore_errors=True)
 
 import pytest  # noqa: E402

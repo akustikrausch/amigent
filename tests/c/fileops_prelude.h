@@ -25,6 +25,7 @@ typedef long BPTR;
 #define FALSE 0
 #define MEMF_ANY 0
 #define MEMF_CLEAR 1
+#define MEMF_PUBLIC 2
 #define CHUNK 1024  /* small pieces, so a few KB are many of them */
 #define IO_SECONDS 30
 
@@ -48,6 +49,52 @@ typedef long BPTR;
 #define ERROR_DELETE_PROTECTED 222
 #define ERROR_READ_PROTECTED 224
 #define ERROR_SEEK_ERROR 219
+#define ERROR_NO_MORE_ENTRIES 232
+#define ERROR_HUNG 0x7F01
+
+/* ---- what FILEWAIT's helpers need: a channel, its task, signals, a clock --- */
+
+#define SIGBREAKF_CTRL_C (1UL << 12)
+#define SIGBREAKF_CTRL_E (1UL << 14)
+#define SIGBREAKF_CTRL_F (1UL << 15)
+#define AMIGENT_SAVEDS
+#define CHANNEL_SLOTS 5
+#define TAG_END 0
+#define NP_Entry 1
+#define NP_Name 2
+#define NP_StackSize 3
+#define NP_Priority 4
+#define NP_WindowPtr 5
+typedef int8_t BYTE;
+struct Task { void *tc_UserData; };
+struct Process { struct Task pr_Task; };
+struct InfoData { LONG id_NumBlocks; };
+struct dproxy;
+static struct channel {
+    struct Process *proc;
+    volatile UBYTE cmd;
+    struct dproxy *px;
+    BOOL hung;
+    char hung_what[64];
+} chans[CHANNEL_SLOTS];
+static struct Task me = {&chans[0]};  /* the channel that runs the command */
+static struct Task *server;
+static BYTE chan_gone = 3;
+static LONG children;
+static ULONG file_wait = 20;
+static ULONG clock_ms = 1000;
+static struct Task *FindTask(const char *name) { (void)name; return &me; }
+static ULONG now_ms(void) { return clock_ms; }
+/* A wait for the helper: the time just passes (the helper answered at once, or hangs). */
+static ULONG wait_ms(LONG ms, ULONG sigs) { (void)sigs; if (ms > 0) clock_ms += ms; return 0; }
+static ULONG Wait(ULONG sigs) { (void)sigs; return 0; }
+static ULONG SetSignal(ULONG a, ULONG b) { (void)a; (void)b; return 0; }
+static BYTE AllocSignal(LONG n) { (void)n; return 7; }
+static void FreeSignal(LONG n) { (void)n; }
+static BPTR CurrentDir(BPTR d) { (void)d; return 0; }
+static struct Process *new_helper(void);
+#define CreateNewProcTags(...) new_helper()
+static void Signal(struct Task *t, ULONG sigs);  /* the helper's side, in fileops_main.c */
 
 enum {
     CMD_CHANNEL = 20, CMD_EXEC, CMD_READ_FILE, CMD_WRITE_FILE, CMD_DIR, CMD_STAT, CMD_DELETE,
@@ -158,10 +205,10 @@ static ULONG reborn_len;
 static LONG calls;        /* every DOS call so far */
 
 enum { F_OPEN, F_READ, F_WRITE, F_CLOSE, F_SEEK, F_RENAME, F_DELETE, F_LOCK, F_EXAMINE,
-       F_SETSIZE, F_FLIP, F_KINDS };
+       F_SETSIZE, F_FLIP, F_HANG, F_KINDS };
 static const char *fault_names[F_KINDS] = {
     "open", "read", "write", "close", "seek", "rename", "delete", "lock", "examine",
-    "setsize", "flip"
+    "setsize", "flip", "hang"
 };
 
 #define FAULTS 16
@@ -283,6 +330,7 @@ static void put(LONG n, ULONG at, const UBYTE *p, ULONG len)
 }
 
 static LONG IoErr(void) { return ioerr; }
+static void SetIoErr(LONG e) { ioerr = e; }
 
 static struct handle *H(BPTR fh)
 {
@@ -558,6 +606,15 @@ static LONG ExamineFH(BPTR fh, struct FileInfoBlock *fib)
     return TRUE;
 }
 
+static LONG ExNext(BPTR lock, struct FileInfoBlock *fib)
+{
+    (void)lock; (void)fib;
+    ioerr = ERROR_NO_MORE_ENTRIES;
+    return FALSE;
+}
+
+static LONG Info(BPTR lock, struct InfoData *info) { (void)lock; (void)info; return TRUE; }
+
 static BPTR CreateDir(const char *name)
 {
     LONG n = find(name);
@@ -640,6 +697,7 @@ static void ReleaseSemaphore(struct SignalSemaphore *s)
 }
 
 struct zin;
+static BOOL c_hung(struct link *l);
 static struct zin *zi_new(void);
 static void zi_free(struct zin *z);
 static BOOL zi_into(struct link *l, ULONG size, BPTR fh, LONG *err);
