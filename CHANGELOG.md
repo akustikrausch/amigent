@@ -25,6 +25,17 @@ Versions follow [semver](https://semver.org). The number lives in
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
 
+- Disk images on the PC: `amiga_image_list` and `amiga_image_get` read hard disk
+  images with an RDB, single partitions and floppies, OFS and FFS (also international
+  and with directory caches), read only: list, search, take files out with date,
+  protection and comment. A manifest next to the image is used when there is one.
+  `amiga_image_compare` shows what differs on the Amiga now, `amiga_image_diff` between
+  two images. PFS3, SFS and long file names are named, not read yet. (#67)
+- `amiga_twin` makes a WinUAE configuration from what Amigent knows about an Amiga and
+  runs it on a working copy of its disk image, with stop, diff (files, startup scripts,
+  assigns), reset and discard. The Kickstart is a file the user names or one read from
+  their own Amiga in a separate step. What a twin cannot be is said with it. (#68)
+
 ## 1.6.0 (2026-11-29)
 
 - Amigent says which video output the picture is on. With a graphics card, a
