@@ -29,7 +29,7 @@ import webbrowser
 import zlib
 from pathlib import Path
 
-from . import __version__, capture, display, machines, memory, noos, roster, tls, update
+from . import __version__, capture, display, machines, memory, noos, notices, roster, tls, update
 from .amigactl import AmigaError, join_path
 from .amigentd import Amigentd, reset_chord
 from .channel import AUDIO, LOADED_PROTOCOL, NEWEST_PROTOCOL, Commands, audio_uses_tls, pc_outdated
@@ -172,6 +172,7 @@ def hear_eligible(info: dict | None, *, connected: bool = True) -> bool:
 
 
 UPLOAD_CHUNK = 32 * 1024
+LONG_COPY = 30  # seconds after which the end of a copy is worth a notice
 MAX_DOWNLOAD = 16 * 2**20  # about six minutes over a plipbox, with the command line busy
 MAX_CLIP = 1 << 20
 CLIPBOARD = "CLIPS:0"  # clipboard.device keeps unit 0 there as IFF FTXT
@@ -933,6 +934,7 @@ class Viewer:
     def _upload_worker(self) -> None:
         while True:
             job, data = self.uploads.get()
+            started = time.monotonic()
             try:
                 done = 0
                 while True:
@@ -945,8 +947,20 @@ class Viewer:
                 if self._ctl(lambda: self.ctl.checksum(job["path"])) != zlib.crc32(data):
                     raise AmigaError("checksum differs after the transfer")
                 self.event("upload", state="done", done=done, **job)
+                if time.monotonic() - started >= LONG_COPY:
+                    self._notice("copy", f"{job['path']} copied")
             except (AmigaError, OSError) as e:
                 self.event("upload", state="failed", error=str(e), **job)
+                if time.monotonic() - started >= LONG_COPY:
+                    self._notice("copy", f"copying {job['path']} failed: {e}")
+
+    def _notice(self, kind: str, text: str) -> None:
+        """A notice for the pages and the system's notifications (#78); never fails the work."""
+        try:
+            notices.post(machines.identity(self.host) or str(self.host), kind, text,
+                         name=machines.name_of(self.host))
+        except (OSError, ValueError):
+            pass
 
     def _pause(self, seconds: int) -> None:
         """Stop the Amiga reading its screen for a while, or let it go on (0)."""

@@ -511,6 +511,7 @@ else.
 | 47 | QUIET | | y = seconds, 0 to end | | amigent-monitor draws nothing meanwhile |
 | 48 | EMU68 | 0 all, 2 counters, 1 set | x = payload length (for 1) | for 1: register, value, mask as three `u32` each | text, see [emu68](#emu68) (amigentd 1.5.0, `emu68` in SYSINFO) |
 | 49 | AUDIO | 0 one shot, 1 stream, 2 stop | y = milliseconds, at most 200, for a one shot | | Apollo build on ApolloOS or a 68080 only (`audio=49` in SYSINFO); not yet run on a V4-SA, see the GUIDE's Apollo section. One shot: status, `u32 rate`, `u32 length`, s16le stereo. A stream pushes the same 8-byte headers until length `0xffffffff`. |
+| 57 | NOTICE | | x = text length | text, Latin-1, one line | no data (the status alone); amigentd shows the line in its notice window (amigentd 1.7.0, `notice=1` in SYSINFO), see [notice](#notice) |
 
 PING and [PAUSE](#pause) work on a channel too. Other screen commands (1-18) get status `1`
 and the text `not on a command channel`; for PUT, RUN and AUTH the service first
@@ -601,6 +602,7 @@ separated by tabs.
   amigentd lives (`PROGDIR:` and its name), for the job helper below.
 - From amigentd 1.5.0 SYSINFO also has `emu68`: present when EMU68 is
   understood, `1` when Emu68 runs on this Amiga, `0` otherwise.
+- From amigentd 1.7.0 SYSINFO also has `notice`, `1` when NOTICE is understood.
 - From amigentd 1.6.0 SYSINFO also has `pointer`, the mouse pointer on the front
   screen and that screen's size: `x<TAB>y<TAB>width<TAB>height` in signed
   screen pixels.
@@ -704,6 +706,20 @@ and releases the button at the end. Zigzag goes 8 steps right and 8 left, jumps
 
 event_us is how long input.device took the event, frame_us from the event to
 the next frame, left and top the window's place then.
+
+### notice
+
+NOTICE (57) puts one line into amigentd's notice window. The PC sends it only
+when the user turned that on for this Amiga; an amigentd that does not say
+`notice=1` must not get it, since it would not take the text off the line. The
+channel process only queues the line, at most 120 characters, control
+characters as spaces; four lines are kept, the newest last. The main loop shows
+them within a second: on the default public screen, only while that screen is
+in front (a game's own screen in front, or a screen pause, makes it wait),
+never activated, so it takes no keys. The title says how many notices came
+since the window opened. It closes after 10 seconds plus 2 a line, a new line
+starts the time again, and its close gadget closes it at once. Without the
+OS (WHDLoad and the like) amigentd does not run at all, and the lines wait.
 
 ### emu68
 

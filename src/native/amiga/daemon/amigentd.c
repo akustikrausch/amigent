@@ -161,6 +161,7 @@ enum {
     CMD_EMU68,  /* protocol 6, "emu68" in SYSINFO */
     CMD_AUDIO   /* protocol 6, opcode 49: ARNE mix, "audio=49" in SYSINFO (Apollo builds only) */
 };
+#define CMD_NOTICE 57  /* "notice=1" in SYSINFO: a line for the notice window (1.7.0) */
 
 const char version[] = "$VER: amigentd 1.7.0 (30.11.2026)";
 
@@ -4710,6 +4711,7 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "poke", allow_poke);  /* POKE only with ALLOWPOKE */
     t_pair(&t, "probe", 1);  /* LOCKS, CPU, DRAG, QUIET */
     t_pair(&t, "emu68", emu68_present());  /* EMU68 is understood; 1: Emu68 runs here */
+    t_pair(&t, "notice", 1);  /* NOTICE (57) is understood */
     t_str(&t, (const UBYTE *)"execbase=", FALSE);
     t_hex(&t, (ULONG)SysBase);
     t_chr(&t, '\n');
@@ -7748,6 +7750,210 @@ static void quiet_monitor(ULONG secs)
     mon_say('Q', n, NULL);
 }
 
+/* ---- notice queue ------------------------------------------------------ */
+
+/* NOTICE (57): the PC sends a line when something ended or went wrong and the
+ * user asked for it on the Amiga too. Nothing comes unless they turned that on,
+ * so the window below never opens by itself. A channel process only queues the
+ * line here, a short copy under Forbid; the main loop shows it. Plain C on
+ * purpose: tests/test_notice_c.py builds this part for the PC. */
+#define NOTICE_LINES 4
+#define NOTICE_TEXT 120
+#define NOTICE_MS 10000  /* how long the window stays, plus 2 s a line */
+
+static char notice_text[NOTICE_LINES][NOTICE_TEXT + 1];  /* the newest last */
+static volatile LONG notice_count;  /* lines since the window last closed */
+static volatile BOOL notice_new;  /* lines not on screen yet */
+
+static void notice_push(const char *text, LONG len)
+{
+    LONG i;
+    UBYTE ch;
+
+    if (len > NOTICE_TEXT)
+        len = NOTICE_TEXT;
+    if (len < 0)
+        len = 0;
+    Forbid();
+    for (i = 0; i < NOTICE_LINES - 1; i++)
+        memcpy(notice_text[i], notice_text[i + 1], NOTICE_TEXT + 1);
+    for (i = 0; i < len; i++) {
+        ch = (UBYTE)text[i];
+        notice_text[NOTICE_LINES - 1][i] = ch < 32 || (ch >= 127 && ch < 160) ? ' ' : (char)ch;
+    }
+    notice_text[NOTICE_LINES - 1][len] = 0;
+    notice_count++;
+    notice_new = TRUE;
+    Permit();
+}
+
+/* A copy of the lines and their count, taken under Forbid; marks them seen. */
+static LONG notice_take(char lines[NOTICE_LINES][NOTICE_TEXT + 1])
+{
+    LONG count;
+
+    Forbid();
+    memcpy(lines, notice_text, sizeof(notice_text));
+    count = notice_count;
+    notice_new = FALSE;
+    Permit();
+    return count;
+}
+
+/* Everything shown: the next notice starts a window of its own. */
+static void notice_forget(void)
+{
+    Forbid();
+    memset(notice_text, 0, sizeof(notice_text));
+    notice_count = 0;
+    notice_new = FALSE;
+    Permit();
+}
+
+/* "Amigent", or "Amigent: 7 notices" when several came; the lines to show. */
+static LONG notice_title(char *title, LONG count)
+{
+    char digits[12];
+    LONG n = 0, i = 0;
+    ULONG v = count > 0 ? (ULONG)count : 0;
+
+    strcpy(title, "Amigent");
+    if (count > 1) {
+        do {
+            digits[n++] = (char)('0' + v % 10);
+            v /= 10;
+        } while (v && n < 11);
+        strcat(title, ": ");
+        i = strlen(title);
+        while (n)
+            title[i++] = digits[--n];
+        title[i] = 0;
+        strcat(title, " notices");
+    }
+    return count < NOTICE_LINES ? (count > 0 ? count : 0) : NOTICE_LINES;
+}
+
+/* ---- notice window ----------------------------------------------------- */
+
+/* On the default public screen and only while it is in front, so it never
+ * draws over a game's own screen; a program that switched the OS off has the
+ * main loop stopped anyway, and the lines wait. Never active, so it takes no
+ * keys from anyone. It closes by itself, or with its close gadget. */
+static struct Window *notice_win;
+static LONG notice_shown;  /* lines the window has room for */
+static ULONG notice_until;
+static char notice_title_text[32];
+
+static void notice_close(void)
+{
+    if (notice_win)
+        CloseWindow(notice_win);
+    notice_win = NULL;
+}
+
+static void notice_draw(void)
+{
+    char lines[NOTICE_LINES][NOTICE_TEXT + 1];
+    struct RastPort *rp = notice_win->RPort;
+    struct TextExtent te;
+    LONG i, n, y, room, fit;
+
+    n = notice_title(notice_title_text, notice_take(lines));
+    SetWindowTitles(notice_win, (UBYTE *)notice_title_text, (UBYTE *)~0);
+    SetAPen(rp, 0);
+    RectFill(rp, notice_win->BorderLeft, notice_win->BorderTop,
+             notice_win->Width - notice_win->BorderRight - 1,
+             notice_win->Height - notice_win->BorderBottom - 1);
+    SetAPen(rp, 1);
+    SetDrMd(rp, JAM1);
+    room = notice_win->Width - notice_win->BorderLeft - notice_win->BorderRight - 12;
+    y = notice_win->BorderTop + 3 + rp->TxBaseline;
+    for (i = NOTICE_LINES - n; i < NOTICE_LINES && room > 0; i++, y += rp->TxHeight + 2) {
+        fit = TextFit(rp, (STRPTR)lines[i], strlen(lines[i]), &te, NULL, 1, room, 32767);
+        Move(rp, notice_win->BorderLeft + 6, y);
+        Text(rp, (STRPTR)lines[i], fit);
+    }
+}
+
+static void notice_open(void)
+{
+    char lines[NOTICE_LINES][NOTICE_TEXT + 1];
+    struct Screen *scr;
+    LONG i, n, w = 0, len;
+
+    if (pause_end || !(scr = LockPubScreen(NULL)))
+        return;
+    if (scr != IntuitionBase->FirstScreen) {  /* a game or another screen is in front: later */
+        UnlockPubScreen(NULL, scr);
+        return;
+    }
+    Forbid();
+    memcpy(lines, notice_text, sizeof(notice_text));
+    n = notice_count;
+    Permit();
+    n = notice_title(notice_title_text, n);
+    for (i = NOTICE_LINES - n; i < NOTICE_LINES; i++) {
+        len = TextLength(&scr->RastPort, (STRPTR)lines[i], strlen(lines[i]));
+        if (len > w)
+            w = len;
+    }
+    w += 12;
+    if (w < 200)
+        w = 200;
+    if (w > scr->Width * 2 / 3)
+        w = scr->Width * 2 / 3;
+    notice_win = OpenWindowTags(NULL,
+        WA_PubScreen, (ULONG)scr,
+        WA_Left, scr->Width - w - scr->WBorLeft - scr->WBorRight - 4,
+        WA_Top, scr->BarHeight + 3,
+        WA_InnerWidth, w, WA_InnerHeight, n * (scr->RastPort.TxHeight + 2) + 6,
+        WA_Title, (ULONG)notice_title_text,
+        WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE,
+        WA_SmartRefresh, TRUE, WA_NoCareRefresh, TRUE, WA_Activate, FALSE, WA_RMBTrap, TRUE,
+        WA_AutoAdjust, TRUE, WA_IDCMP, IDCMP_CLOSEWINDOW, TAG_END);
+    UnlockPubScreen(NULL, scr);
+    if (!notice_win)
+        return;  /* no memory just now: the lines wait for the next second */
+    notice_shown = n;
+    notice_until = now_ms() + NOTICE_MS + 2000 * n;
+    notice_draw();
+}
+
+/* Once a round of the main loop: open, refresh or close the window. */
+static void notice_tick(void)
+{
+    struct IntuiMessage *m;
+    BOOL closed = FALSE;
+    LONG count;
+
+    if (!notice_win && !notice_new)
+        return;
+    if (notice_win) {
+        while ((m = (struct IntuiMessage *)GetMsg(notice_win->UserPort))) {
+            if (m->Class == IDCMP_CLOSEWINDOW)
+                closed = TRUE;
+            ReplyMsg((struct Message *)m);
+        }
+        if (!closed && notice_new) {
+            Forbid();
+            count = notice_count;
+            Permit();
+            if ((count < NOTICE_LINES ? count : NOTICE_LINES) == notice_shown) {
+                notice_until = now_ms() + NOTICE_MS + 2000 * notice_shown;
+                notice_draw();
+                return;
+            }
+            notice_close();  /* more lines than room: open again, taller */
+        } else if (closed || (LONG)(now_ms() - notice_until) >= 0) {
+            notice_close();
+            notice_forget();
+            return;
+        } else
+            return;
+    }
+    notice_open();
+}
+
 /* A task's name, and its command when a Shell runs one. */
 static void t_who(struct text *t, struct Task *task)
 {
@@ -9030,6 +9236,18 @@ static BOOL chan_command(struct link *l, const UBYTE *c)
         FreeVec(text);
         return alive;
     }
+    case CMD_NOTICE: {  /* a line for the notice window; the PC sends it only when asked to */
+        BOOL alive;
+        char *text = c_name(l, x, &alive);
+
+        if (!alive)
+            return FALSE;
+        if (!text)
+            return c_fault(l, ERROR_NO_FREE_STORE);
+        notice_push(text, x);
+        FreeVec(text);
+        return c_ok(l);
+    }
     case CMD_WAIT:
         return c_wait(l, c[1], x, y, w);
     case CMD_COMPRESS:
@@ -9355,8 +9573,10 @@ static void serve(void)
         if (trial[0]) {
             if (now_ms() - start_ms >= 90000)
                 return;
-        } else
+        } else {
             mon_stats();
+            notice_tick();
+        }
         for (i = 0; i < PENDING && !(pend[i].fd >= 0 && pend[i].screen); i++)
             ;
         if (i < PENDING) {  /* the newcomer wins */
@@ -10652,6 +10872,7 @@ out:
     if (reader_gone >= 0)
         FreeSignal(reader_gone);
     ((struct Process *)server)->pr_WindowPtr = old_window;
+    notice_close();
     free_frame();
     free_planar();
     if (input_io) {
