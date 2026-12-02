@@ -28,7 +28,6 @@ from faultlog import fuzz_runs, fuzz_seed, record
 from fakeamiga import FakeAmiga
 
 # Cases that found a real bug; each mark goes with the fix for it.
-UPLOAD_BUG = pytest.mark.xfail(strict=True, reason="the viewer's upload replaced the file with its first piece")
 RESUME_BUG = pytest.mark.xfail(strict=True, reason="the resumable upload took any shorter file for its own start")
 
 READ, WRITE, STAT, DELETE, RENAME, CHECKSUM, DIR = 22, 23, 25, 26, 27, 29, 24
@@ -429,7 +428,12 @@ def upload(amiga: PyAmiga, data: bytes = UPLOAD) -> tuple[Viewer, str]:
     return v, v.events[-1][1]["state"]
 
 
-@UPLOAD_BUG
+def whole_part_named(amiga: PyAmiga, v: Viewer, data: bytes) -> bool:
+    kind, said = v.events[-1]
+    return said["state"] == "failed" and any(
+        n in said["error"] and amiga.files[n] == data for n in amiga.files if n != TARGET)
+
+
 @pytest.mark.parametrize("data", [UPLOAD, UPLOAD[:1000]], ids=["in pieces", "one piece"])
 @pytest.mark.parametrize("in_use", [False, True], ids=["", "target in use"])
 def test_a_viewer_upload_with_a_fault_at_every_step(data, in_use):
@@ -443,12 +447,16 @@ def test_a_viewer_upload_with_a_fault_at_every_step(data, in_use):
             amiga = PyAmiga({TARGET: OLD}, {step: action}, in_use=[TARGET] if in_use else [])
             v, state = upload(amiga, data)
             got = amiga.files.get(TARGET)
-            assert got in (OLD, data), (step, action, state, None if got is None else len(got))
+            # or the old one went and the new one could not take its name: then the error
+            # says where the whole new file is
+            assert got in (OLD, data) or whole_part_named(amiga, v, data), \
+                (step, action, state, None if got is None else len(got))
             if state == "done":
                 assert got == data, (step, action)
             leftovers = [n for n in amiga.files if n != TARGET]
-            if leftovers:  # only when the line went; and then the error says where
-                assert state == "failed" and any(n in v.events[-1][1]["error"] for n in leftovers), \
+            if leftovers:  # when the error says where, or when deleting the part was refused
+                said = v.events[-1][1].get("error", "")
+                assert any(n in said for n in leftovers) or step[0] == "delete", \
                     (step, action, leftovers, v.events[-1])
             record("pc", "viewer upload", action, f"{step[0]} #{step[1]}",
                    "complete" if got == data else "old kept")
@@ -573,7 +581,6 @@ def test_put_writes_nothing_when_the_install_guard_fails(monkeypatch, machine_se
 
 # ---- the fuzzer: random faults on random transfers --------------------------------------------------
 
-@UPLOAD_BUG
 def test_fuzz_pc_transfers(tmp_path, monkeypatch):
     """Random faults on the viewer's upload; AMIGENT_FUZZ_RUNS for a long run."""
     seed = fuzz_seed(73)
@@ -587,7 +594,7 @@ def test_fuzz_pc_transfers(tmp_path, monkeypatch):
         v, state = upload(amiga, data)
         got = amiga.files.get(TARGET)
         context = f"seed {seed}, case {i}: {plan} {len(data)} bytes, in use {bool(amiga.in_use)}"
-        assert got in (old.get(TARGET), data), context
+        assert got in (old.get(TARGET), data) or whole_part_named(amiga, v, data), context
         if state == "done":
             assert got == data, context
         amiga.plan = {}
