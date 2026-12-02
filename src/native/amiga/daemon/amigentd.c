@@ -5501,6 +5501,8 @@ static BOOL c_volumes(struct link *l)
             t_bytes(&t, info->id_NumBlocks, info->id_BytesPerBlock);
             t_tab(&t);
             t_num(&t, info->id_BytesPerBlock);
+            t_tab(&t);
+            t_hex(&t, (ULONG)info->id_DiskType);  /* 1.7.0: the file system, e.g. 50465303 for PFS3 */
             t_chr(&t, '\n');
         }
         d_unlock(lock);

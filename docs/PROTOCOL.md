@@ -597,7 +597,9 @@ separated by tabs.
   `0` is a real amount of free Chip RAM. A daemon that omits the field has not
   reported it, and a client must not show that absence as zero.
 - VOLUMES has one line per mounted volume: name with colon, used, free,
-  capacity in bytes (also past 4 GB), block size.
+  capacity in bytes (also past 4 GB), block size; from 1.7.0 also the disk type
+  the handler reports, in hex (`444f5301` for FFS, `50465303` for PFS3).
+  Clients take the first five fields and ignore what follows.
 - From protocol 5 SYSINFO also has `deflate_fast`, `deflate_best` and
   `inflate`, how many KB a second this Amiga packs (levels 1 and 2) and
   unpacks, measured once on text-like data at the first SYSINFO; `text` and
