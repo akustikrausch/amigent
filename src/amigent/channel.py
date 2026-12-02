@@ -259,6 +259,27 @@ def dos_text(text: str) -> str:
     return f"{m.group(1)} ({hint})" if hint else m.group(1)
 
 
+# exec's IOERR_ and trackdisk's TDERR_ numbers, as RAWREAD and BLOCKSUM name them
+DEVICE_ERRORS = {
+    -1: "the device would not open", -2: "the request was aborted", -3: "the driver does not know this command",
+    -4: "the length is not allowed", -5: "the buffer address is not allowed", -6: "the unit is busy",
+    -7: "the hardware failed its self test", 20: "an unspecified error", 21: "no sector header found",
+    22: "a bad sector preamble", 23: "a bad sector ID", 24: "a bad header checksum", 25: "a bad sector checksum",
+    26: "too few sectors on the track", 27: "a bad sector header", 28: "the disk is write protected",
+    29: "no disk in the drive", 30: "a seek error", 31: "not enough memory", 32: "no such unit",
+    33: "the drive type is not supported", 34: "the drive is in use", 35: "a reset is going on",
+}
+
+
+def _device_words(e: AmigaError) -> AmigaError:
+    """A device error number from RAWREAD or BLOCKSUM with what it means."""
+    m = re.search(r"device error (-?\d+)", str(e))
+    if not m or int(m.group(1)) not in DEVICE_ERRORS:
+        return e
+    text = str(e).replace(m.group(0), f"{m.group(0)} ({DEVICE_ERRORS[int(m.group(1))]})", 1)
+    return AmigaError(text, e.code, e.dos_code)
+
+
 @dataclass
 class Request:
     """One channel request: header fields, payload, how to read a success, and patience."""
@@ -1005,8 +1026,11 @@ class AmigaChannel(VolumeFlush):
         if not 0 < length <= RAW_MAX:
             raise AmigaError(f"between 1 and {RAW_MAX} bytes at a time")
         name = _disk_name(offset, length, device)
-        data, crc, adler = self._one(Request(RAWREAD, name, 0, unit & 0xFFFF, read=_read_raw,
-                                             wait=budget(length, DISK_SUM_RATE)))
+        try:
+            data, crc, adler = self._one(Request(RAWREAD, name, 0, unit & 0xFFFF, read=_read_raw,
+                                                 wait=budget(length, DISK_SUM_RATE)))
+        except AmigaError as e:
+            raise _device_words(e) from None
         if zlib.crc32(data) != crc or zlib.adler32(data) != adler:
             raise AmigaError(f"{device} unit {unit}: the blocks at byte {offset} came over damaged")
         return data
@@ -1017,9 +1041,12 @@ class AmigaChannel(VolumeFlush):
         count = -(-length // group) if group > 0 else 0
         if not 0 < count <= SUM_GROUPS_MAX:
             raise AmigaError(f"between 1 and {SUM_GROUPS_MAX} groups at a time")
-        raw = self._one(Request(BLOCKSUM, _disk_name(offset, length, device), 0, unit & 0xFFFF,
-                                group >> 16, group & 0xFFFF, read=_read_blob,
-                                wait=budget(length, DISK_SUM_RATE)))
+        try:
+            raw = self._one(Request(BLOCKSUM, _disk_name(offset, length, device), 0, unit & 0xFFFF,
+                                    group >> 16, group & 0xFFFF, read=_read_blob,
+                                    wait=budget(length, DISK_SUM_RATE)))
+        except AmigaError as e:
+            raise _device_words(e) from None
         if len(raw) != count * 8:
             raise AmigaError(f"BLOCKSUM answered {len(raw)} bytes for {count} groups")
         return [raw[i:i + 8].hex() for i in range(0, len(raw), 8)]

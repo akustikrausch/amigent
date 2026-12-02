@@ -49,6 +49,8 @@ Versions follow [semver](https://semver.org). The number lives in
   back empty on an Amiga without PIPE: (OS 3.1): Execute hands its lines to the Shell and
   returns, so its redirection ended before they ran. There each line now appends to the
   job's output itself.
+- `amiga_tree` reports entries it could not read again: amigentd wrote their `ERR` mark
+  with a space where the PC expects a tab.
 - `amiga_click(window=…)` clicks only if that window is in front at the place.
   `amiga_ui_click` wants a window with a gadget number, which every window has. (#60)
 - `amiga_windows` lists the windows without their gadgets, with the program's task from

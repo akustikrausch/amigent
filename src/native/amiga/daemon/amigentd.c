@@ -7721,7 +7721,8 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
 
         if (d_hung() || !d_exnext(here, depth - 1)) {
             if (IoErr() != ERROR_NO_MORE_ENTRIES && !d_hung()) {
-                t_str(&t, (const UBYTE *)"ERR\t", FALSE);
+                t_str(&t, (const UBYTE *)"ERR", FALSE);
+                t_tab(&t);
                 t_str(&t, (const UBYTE *)full, FALSE);
                 t_tab(&t);
                 t_num(&t, IoErr());
@@ -7776,7 +7777,8 @@ static BOOL c_tree(struct link *l, BOOL with_crc, UWORD len, UWORD most)
                 depth++;
             } else {
                 d_unlock(sub);
-                t_str(&t, (const UBYTE *)"ERR\t", FALSE);
+                t_str(&t, (const UBYTE *)"ERR", FALSE);
+                t_tab(&t);
                 t_str(&t, (const UBYTE *)full, FALSE);
                 t_tab(&t);
                 t_num(&t, IoErr());
@@ -8695,8 +8697,13 @@ static BOOL c_stuck(struct link *l)
             t_num(&t, task->tc_Node.ln_Pri);
             t_tab(&t);
             t_hex(&t, task->tc_SigWait);
-        } else
-            t_str(&t, (const UBYTE *)"?\t0\t00000000", FALSE);
+        } else {
+            t_chr(&t, '?');  /* t_str would turn tabs into spaces */
+            t_tab(&t);
+            t_chr(&t, '0');
+            t_tab(&t);
+            t_hex(&t, 0);
+        }
         t_tab(&t);
         t_num(&t, queued);
         t_tab(&t);
@@ -11162,9 +11169,18 @@ static ULONG disk_env(struct DosEnvec *e, LONG i)
     return (LONG)e->de_TableSize >= i ? ((ULONG *)e)[i] : 0;
 }
 
-static BOOL disk_same(const UBYTE *bname, const char *device)
+/* A BSTR's length without the NUL that many mount entries count in, as
+ * "uaehf.device" stored with length 13. */
+static LONG disk_blen(const UBYTE *bname)
 {
     LONG n = bname[0];
+
+    return n && !bname[n] ? n - 1 : n;
+}
+
+static BOOL disk_same(const UBYTE *bname, const char *device)
+{
+    LONG n = disk_blen(bname);
 
     return (LONG)strlen(device) == n && !strncmp((const char *)bname + 1, device, n);
 }
@@ -11551,9 +11567,10 @@ static BOOL c_devices(struct link *l, UBYTE arg)
         k = s[0] < 31 ? s[0] : 31;
         memcpy(dd[n].name, s + 1, k);
         s = BADDR(m->fssm_Device);
-        memcpy(dd[n].device, s + 1, s[0]);
-        dd[n].device[s[0]] = 0;
-        if (strlen(dd[n].device) != s[0])  /* a BSTR with a NUL in it */
+        k = disk_blen(s);
+        memcpy(dd[n].device, s + 1, k);
+        dd[n].device[k] = 0;
+        if ((LONG)strlen(dd[n].device) != k)  /* a BSTR with a NUL inside it */
             continue;
         dd[n].unit = m->fssm_Unit;
         dd[n].flags = m->fssm_Flags;
@@ -11567,7 +11584,8 @@ static BOOL c_devices(struct link *l, UBYTE arg)
     }
     UnLockDosList(LDF_DEVICES | LDF_READ);
     for (i = 0; i < n; i++) {
-        t_str(&t, (const UBYTE *)"P\t", FALSE);
+        t_chr(&t, 'P');
+        t_tab(&t);
         t_str(&t, (const UBYTE *)dd[i].name, FALSE);
         t_tab(&t);
         t_str(&t, (const UBYTE *)dd[i].device, FALSE);
@@ -11596,7 +11614,8 @@ static BOOL c_devices(struct link *l, UBYTE arg)
     for (i = 0; i < nu; i++) {
         BOOL ok = disk_open(&d, units[i].device, units[i].unit);
 
-        t_str(&t, (const UBYTE *)(ok ? "D\t" : "E\t"), FALSE);
+        t_chr(&t, ok ? 'D' : 'E');
+        t_tab(&t);
         t_str(&t, (const UBYTE *)units[i].device, FALSE);
         t_tab(&t);
         t_num(&t, units[i].unit);

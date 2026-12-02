@@ -259,3 +259,21 @@ def test_job_of_several_lines_redirects_each_line(monkeypatch):
     assert "Execute" in script and "lines" in script and "done" in script
     assert "rx >>" in body and "Delete >>" in body
     assert "If WARN" in body and "EndIf" in body and "If >>" not in body and "EndIf >>" not in body
+
+
+def test_no_tab_goes_through_t_str():
+    """t_str turns tabs into spaces (it carries names and free text): a field's
+    tab must come from t_tab, or the PC sees "P AK0" where it splits "P\\tAK0"."""
+    import re
+    from pathlib import Path
+    code = (Path(__file__).resolve().parent.parent / "src/native/amiga/daemon/amigentd.c").read_text(encoding="latin-1")
+    assert not re.search(r't_str\([^;]*\\t', code)
+
+
+def test_a_device_error_says_what_it_means():
+    from amigent import channel
+    from amigent.errors import AmigaError
+    e = channel._device_words(AmigaError("device error 29 near byte $0", 1))
+    assert str(e) == "device error 29 (no disk in the drive) near byte $0" and e.code == 1
+    same = AmigaError("device error 99 near byte $0", 1)
+    assert channel._device_words(same) is same
