@@ -425,6 +425,7 @@ def _raw_packed(exe, disk: Disk, stream: bytes) -> Result:
     ("write error at the last piece", plain(), [("write", 4, DISK_FULL, "target")], None),
     ("close fails", plain(), [("close", 1, DISK_FULL, "target")], None),
     ("open fails", plain(), [("open", 1, IN_USE, "target")], None),
+    ("seek to the end fails", plain(), [("seek", 1, 219, "target")], None),
     ("connection gone mid-piece", plain(), [], len(TARGET) + CHUNK + 200),
 ], ids=lambda v: v if isinstance(v, str) else None)
 def test_an_append_on_a_failing_disk(fileops, label, disk, faults, cut):

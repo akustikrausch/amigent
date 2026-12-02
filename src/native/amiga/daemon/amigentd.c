@@ -4336,8 +4336,9 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
     else if (is_dir(path))
         err = ERROR_OBJECT_WRONG_TYPE;
     else if (append) {
-        if ((fh = Open(path, MODE_READWRITE)))
-            Seek(fh, 0, OFFSET_END);
+        /* Not at the end, the data would land on the start of the file. */
+        if ((fh = Open(path, MODE_READWRITE)) && Seek(fh, 0, OFFSET_END) < 0)
+            err = IoErr() ? IoErr() : ERROR_SEEK_ERROR;
     } else {
         n = (char *)PathPart(path) - path;
         CopyMem(path, tmp, n);
