@@ -24,6 +24,11 @@ Versions follow [semver](https://semver.org). The number lives in
   Amiga's start arguments, key and TLS. After the restart the PC confirms the new one by
   checksum; without that the old one comes back by itself. A copy of the previous amigentd
   stays on the PC. (#55, reinauer)
+- The keys move into the system's own store: DPAPI on Windows, the login keychain on
+  macOS, the Secret Service on Linux when `secret-tool` is there; WSL and other systems
+  keep the file. Existing keys move once, each read back first. `amigent-setup --keys`
+  shows where they are and moves them back into files; `--export-keys` and
+  `--import-keys` carry them to a second PC, encrypted with a pass phrase. (#76)
 
 ## 1.6.0 (2026-11-29)
 

@@ -838,7 +838,45 @@ copied to the Amiga only when just one was saved.
 
 To use an Amiga from a second PC, copy its key and certificate there as
 `key-<address>` and `tls-<address>.pem` and then run
-`amigent-fleet --add NAME ADDRESS`; adding copies them to the new ID.
+`amigent-fleet --add NAME ADDRESS`; adding copies them to the new ID. With the
+keys in the system's store, use the export below instead.
+
+### Where the keys are kept
+
+Where the system has a store for secrets, `amigent-setup` keeps the keys there,
+and `key-<id>` only says where to find them:
+
+| system | store |
+|---|---|
+| Windows (a Windows Python) | DPAPI for your Windows user; the file holds the encrypted key, which only you on this PC can open |
+| macOS | the login keychain, through `/usr/bin/security` |
+| Linux | the desktop's Secret Service through `secret-tool`, when it is installed and a desktop session runs |
+| WSL, Linux without `secret-tool` | the file, readable only by you, as before |
+
+Nothing extra is installed for this. WSL keeps files because it has its own
+`~/.config/amigent/` and cannot open a Windows store reliably; a key that a
+Windows Python stored with DPAPI opens only in that Windows Python.
+
+The first `amigent-setup` that finds a store moves the keys already on the PC
+there, once. Each key is written to the store and read back before its file is
+changed; a key the store does not give back stays in its file. `amigent-setup`
+says where the key is.
+
+- `amigent-setup --keys show` lists where each key is, never the key itself.
+- `amigent-setup --keys store` moves the keys into the store; `--keys file` moves
+  them back into files, for example when the store is locked for a background
+  process. `AMIGENT_KEY_STORE=file` keeps new keys in files.
+- A locked or missing store ends the connection with a message that says which
+  store and these ways back. `AMIGENT_KEY` works as before.
+- `amigent-setup --export-keys FILE` writes all keys, the pinned certificates and
+  the saved Amigas into one file, encrypted with a pass phrase of at least 10
+  characters. `amigent-setup --import-keys FILE` on the second PC puts them into
+  that PC's store; keys already there are kept. Delete the file afterwards.
+
+The export uses only Python's standard library: scrypt derives two keys from
+the pass phrase, SHAKE-256 makes the keystream, and HMAC-SHA256 over the whole
+file is checked before anything is decrypted. The pinned certificates stay
+files: they are public, and nothing secret is in them.
 
 ## How it works
 
@@ -891,6 +929,7 @@ settings and menu entries; see
 | `AMIGENT_VIEWER_PORT` | `6810` | port of the remote desktop, on 127.0.0.1 only |
 | `AMIGENT_FLEET_PORT` | `6820` | port of the overview, on 127.0.0.1 only |
 | `AMIGENT_KEY` | | key for `amigentd`, if not taken from `~/.config/amigent/` |
+| `AMIGENT_KEY_STORE` | the system's | `file` keeps new keys in files; also `dpapi`, `keychain`, `secret-service`, see [Where the keys are kept](#where-the-keys-are-kept) |
 | `AMIGENT_TLS` | `auto` | `off` talks to `amigentd` unencrypted even with a certificate |
 | `AMIGENT_REQUIRE_TLS` | off | `1`: TLS with the pinned certificate or no connection at all, see [Security](#security) |
 | `AMIGENT_READ_ONLY` | off | `1`: the MCP server offers only tools that change nothing, see [Security](#security) |

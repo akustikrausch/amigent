@@ -115,7 +115,11 @@ def relocate(host: str) -> str | None:
     _busy.on = True
     try:
         current = address(host)
-        pinned, key = tls.pinned(host).exists(), secret.load_key(host)
+        try:
+            key = secret.load_key(host)
+        except secret.KeyStoreError:
+            key = None  # a locked store: no proof by key, the connect says why
+        pinned = tls.pinned(host).exists()
         found = [h for h in scan() if h != current]
         if pinned:
             match = next((h for h in found if _proves_certificate(h, host)), None)
