@@ -4257,26 +4257,41 @@ static void zi_free(struct zin *z);
 static BOOL zi_into(struct link *l, ULONG size, BPTR fh, LONG *err);
 
 /* The content of from into the existing file to, in place: for a file that
- * can't be deleted because someone holds a lock on it. */
-static BOOL copy_over(const char *from, const char *to, UBYTE *buf)
+ * can't be deleted because someone holds a lock on it. Room for the new size
+ * is taken first, so a full disk stops it before anything changed.
+ * 0: done; 1: failed, to is as it was; 2: failed half way, to is damaged. */
+static LONG copy_over(const char *from, const char *to, UBYTE *buf)
 {
     BPTR in = Open((STRPTR)from, MODE_OLDFILE), out = in ? Open((STRPTR)to, MODE_READWRITE) : 0;
-    LONG n, total = 0;
-    BOOL ok = in && out;
+    LONG n = 0, total = 0, size = -1, old = -1, state = 1;
 
-    while (ok && (n = Read(in, buf, CHUNK)) > 0) {
-        ok = Write(out, buf, n) == n;
-        total += n;
+    if (out && Seek(in, 0, OFFSET_END) >= 0 && (size = Seek(in, 0, OFFSET_BEGINNING)) >= 0 &&
+        Seek(out, 0, OFFSET_END) >= 0)
+        old = Seek(out, 0, OFFSET_BEGINNING);
+    /* A handler that can't make a file longer this way says something else:
+     * then it goes as before, and a full disk shows in the Write. */
+    if (old >= 0 && size > old && SetFileSize(out, size, OFFSET_BEGINNING) < 0 &&
+        IoErr() == ERROR_DISK_FULL) {
+        SetFileSize(out, old, OFFSET_BEGINNING);
+        old = -1;
     }
-    if (ok && n < 0)
-        ok = FALSE;
-    if (ok)
-        ok = SetFileSize(out, total, OFFSET_BEGINNING) >= 0;
-    if (out)
-        Close(out);
+    if (old >= 0) {
+        while ((n = Read(in, buf, CHUNK)) > 0) {
+            state = 2;
+            if (Write(out, buf, n) != n)
+                break;
+            total += n;
+        }
+        if (n == 0 && total == size && SetFileSize(out, total, OFFSET_BEGINNING) >= 0)
+            state = 0;
+        else if (state == 1 && size > old && SetFileSize(out, old, OFFSET_BEGINNING) < 0)
+            state = 2;  /* nothing written, but it stays longer than it was */
+    }
+    if (out && !Close(out) && !state)
+        state = 2;
     if (in)
         Close(in);
-    return ok;
+    return state;
 }
 
 /* An error, and the temporary file that keeps the whole new content. */
@@ -4359,17 +4374,21 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
                  * and the new one can't take its name: write the new content
                  * into it instead, and say why if that fails too. */
                 if (gone != ERROR_OBJECT_NOT_FOUND || err == ERROR_OBJECT_EXISTS) {
-                    if (copy_over(tmp, path, buf)) {
+                    LONG state = copy_over(tmp, path, buf);
+
+                    if (!state) {
                         err = 0;
                         DeleteFile(tmp);
-                    } else if (gone && gone != ERROR_OBJECT_NOT_FOUND)
-                        err = gone;
-                    else if (!gone) {
+                    } else if (!gone) {
                         /* The old file is gone already: the temporary one is
                          * the only whole copy, so it stays, under its name. */
                         if (err != ERROR_OBJECT_EXISTS)
                             DeleteFile(path);  /* what copy_over began */
                         kept = TRUE;
+                    } else {
+                        if (gone != ERROR_OBJECT_NOT_FOUND)
+                            err = gone;
+                        kept = state == 2;  /* half of it went in: say where the whole one is */
                     }
                 }
             }

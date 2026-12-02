@@ -168,7 +168,8 @@ def run(exe, disk: Disk, op: str, *args, faults=(), cut: int | None = None, send
     second = None
     if out["reply2"] != "-":
         alive2, raw2 = out["reply2"].split(" ")
-        second = (alive2 == "1", _reply(b"" if raw2 == "-" else bytes.fromhex(raw2))[0])
+        status2, text2, _ = _reply(b"" if raw2 == "-" else bytes.fromhex(raw2))
+        second = (alive2 == "1", status2, text2)
     return Result(out["alive"] == "1", status, text, body, second, int(out["hits"]), int(out["calls"]),
                   files, tuple(dirs))
 
@@ -178,13 +179,16 @@ def leftovers(before: Disk, res: Result) -> list[str]:
 
 
 def check_write(exe, before: Disk, res: Result, new: bytes, label: str, append: bool = False,
-                second: bytes | None = None) -> None:
+                second: bytes | None = None, unnamed_ok: bool = False) -> None:
     """The rules of #73 for a WRITE, then a later upload to the same name."""
     old = before.files.get(TARGET)
     got = res.files.get(TARGET)
     kept = leftovers(before, res)
-    for name in kept:  # a temporary file stays only when the reply says where
-        assert name in res.text, (label, kept, res.text)
+    said = res.text + (res.second[2] if res.second else "")
+    for name in kept:  # a temporary file stays only when a reply says where
+        if name not in said:  # or when deleting it failed too
+            assert unnamed_ok, (label, kept, said)
+            continue
         assert res.files[name] in (new, second), label
     if append:
         assert got is not None and got[:len(old)] == old, label
@@ -198,8 +202,10 @@ def check_write(exe, before: Disk, res: Result, new: bytes, label: str, append: 
         else:
             allowed = {old} | whole | ({before.reborn[1]} if before.reborn else set())
             # the old file went and the new one could not take its name: whole, under the one named
-            aside = got is None and kept and "kept as" in res.text
-            damaged = TARGET in before.held and "kept as" in res.text and kept
+            aside = got is None and kept and "kept as" in said
+            # a file somebody else holds open or wrote again can be damaged by a second fault
+            # in the middle of the copy into it; the reply then says where the whole new one is
+            damaged = (TARGET in before.held or before.reborn) and "kept as" in said and kept
             assert got in allowed or aside or damaged, (label, res.text, None if got is None else len(got))
     if second is not None and res.second and res.second[0] and res.second[1] == 0:
         assert got in (new, second), label
@@ -220,8 +226,6 @@ BUGS = {
     "second": "two copies in place into the same file ran into each other",
 }
 KNOWN = {
-    "target in use, not enough room to grow it": "room", "target recreated, not enough room": "room",
-    "in place damage": "room", "fuzz": "room",
     "second writer, target in use": "second",
 }
 
@@ -285,6 +289,8 @@ def _write_cases():
     yield "target recreated, the copy can't open it", plain(reborn=(TARGET, OTHER)), [
         ("open", 1, IN_USE, "target")]
     yield "target recreated, not enough room", plain(reborn=(TARGET, OTHER), cap=d.room(len(NEW) + 10)), []
+    yield "target in use, reading fails and the room can't go again", plain(held=(TARGET,)), [
+        ("read", 1, 225, T), ("setsize", 2, 225, "target")]
     yield "temporary file can't be deleted", plain(), [("write", 2, DISK_FULL, T), ("delete", 0, 225, T)]
 
 
@@ -541,12 +547,10 @@ def fuzz_one(exe, case: dict) -> str:
     if op in ("write", "packed", "append"):
         res = run(exe, disk, op, TARGET, case["data"], writer=case["writer"], **kw)
         second = case["writer"][1] if case["writer"] and res.second else None
-        if leftovers(disk, res) and not any(n in res.text for n in leftovers(disk, res)):
-            # only a refused delete of the temporary file itself leaves one unnamed
-            assert any(f[0] == "delete" and f[3] != "target" for f in case["faults"]), case
-            assert res.files.get(TARGET) in (disk.files.get(TARGET), case["data"], OTHER, second)
-            return op
-        check_write(exe, disk, res, case["data"], f"fuzz {op}", append=op == "append", second=second)
+        # only a refused delete of the temporary file itself leaves one the reply can't name
+        unnamed = any(f[0] == "delete" and f[3] != "target" for f in case["faults"])
+        check_write(exe, disk, res, case["data"], f"fuzz {op}", append=op == "append", second=second,
+                    unnamed_ok=unnamed)
     elif op == "read":
         res = run(exe, disk, op, TARGET, 0, **kw)
         assert res.files == disk.files
