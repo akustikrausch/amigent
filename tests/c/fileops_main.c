@@ -48,12 +48,22 @@ static struct {
 /* The second writer: the same name, while the first one is under way. */
 static void hook(void)
 {
+    if (!second.at || second.done || calls != second.at)
+        return;
+    if (replacing.count) {  /* it would wait for the first one's last step */
+        second_waits = TRUE;
+        second.done = TRUE;
+        return;
+    }
+    second.done = TRUE;
+    second_writer();
+}
+
+static void second_writer(void)
+{
     UBYTE *in;
     UWORD nlen;
 
-    if (!second.at || second.done || calls != second.at)
-        return;
-    second.done = TRUE;
     nlen = (UWORD)strlen(second.name);
     in = malloc(nlen + second.len + 1);
     memcpy(in, second.name, nlen);

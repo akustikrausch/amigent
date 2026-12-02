@@ -271,6 +271,8 @@ static void drop(LONG n)
 
 static void put(LONG n, ULONG at, const UBYTE *p, ULONG len)
 {
+    if (!len)
+        return;
     if (at + len > nodes[n].len) {
         nodes[n].data = realloc(nodes[n].data, at + len + 1);
         if (at > nodes[n].len)
@@ -612,6 +614,30 @@ static BOOL AddPart(STRPTR dir, STRPTR file, ULONG size)
 }
 
 static ULONG runs;
+
+/* A second writer that comes while the first holds the semaphore waits for
+ * it: here it runs when the first lets go. */
+struct SignalSemaphore { LONG count; };
+static struct SignalSemaphore replacing;
+static BOOL second_waits;
+static void second_writer(void);
+static void ObtainSemaphore(struct SignalSemaphore *s)
+{
+    calls++;
+    hook();
+    s->count++;
+}
+
+static void ReleaseSemaphore(struct SignalSemaphore *s)
+{
+    calls++;
+    if (--s->count == 0)
+        hook();
+    if (!s->count && second_waits) {
+        second_waits = FALSE;
+        second_writer();
+    }
+}
 
 struct zin;
 static struct zin *zi_new(void);

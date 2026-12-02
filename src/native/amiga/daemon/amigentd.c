@@ -4313,6 +4313,8 @@ static BOOL c_fault_kept(struct link *l, LONG code, const char *kept)
     return ok;
 }
 
+static struct SignalSemaphore replacing;  /* WRITE's last step: the old file out, the new one in */
+
 /* A new file is written under a temporary name next to it and renamed at the
  * end, so a broken transfer never leaves half a file. packed: the data are a
  * raw deflate stream of size bytes. */
@@ -4367,7 +4369,12 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
         err = IoErr();
     if (fh && tmp) {
         if (alive && !err) {
-            LONG gone = DeleteFile(path) ? 0 : IoErr();  /* Rename doesn't replace */
+            LONG gone;
+
+            /* One channel at a time from here: two copies into the same file
+             * in use would run into each other and leave a mix of both. */
+            ObtainSemaphore(&replacing);
+            gone = DeleteFile(path) ? 0 : IoErr();  /* Rename doesn't replace */
             if (!Rename(tmp, path)) {
                 err = IoErr();
                 /* The old file can't go (someone keeps a lock on it), comes
@@ -4393,6 +4400,7 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
                     }
                 }
             }
+            ReleaseSemaphore(&replacing);
         }
         if ((!alive || err) && !kept)
             DeleteFile(tmp);
@@ -10583,6 +10591,7 @@ int main(int argc, char **argv)
     for (i = 0; i < PENDING; i++)
         pend[i].fd = -1;
     InitSemaphore(&picture);
+    InitSemaphore(&replacing);
     IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 37);
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 37);
     KeymapBase = OpenLibrary("keymap.library", 37);

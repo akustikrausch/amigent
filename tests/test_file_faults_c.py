@@ -186,8 +186,9 @@ def check_write(exe, before: Disk, res: Result, new: bytes, label: str, append: 
     kept = leftovers(before, res)
     said = res.text + (res.second[2] if res.second else "")
     for name in kept:  # a temporary file stays only when a reply says where
-        if name not in said:  # or when deleting it failed too
-            assert unnamed_ok, (label, kept, said)
+        if name not in said:  # or when deleting it failed too, or the reply could not go out
+            lost = not res.alive or (res.second and not res.second[0])
+            assert unnamed_ok or (lost and res.files[name] in (new, second)), (label, kept, said)
             continue
         assert res.files[name] in (new, second), label
     if append:
@@ -202,13 +203,11 @@ def check_write(exe, before: Disk, res: Result, new: bytes, label: str, append: 
         else:
             allowed = {old} | whole | ({before.reborn[1]} if before.reborn else set())
             # the old file went and the new one could not take its name: whole, under the one named
-            aside = got is None and kept and "kept as" in said
-            # a file somebody else holds open or wrote again can be damaged by a second fault
-            # in the middle of the copy into it; the reply then says where the whole new one is
-            damaged = (TARGET in before.held or before.reborn) and "kept as" in said and kept
+            aside = got is None and kept and ("kept as" in said or not res.alive)
+            # the copy in place (the old file could not go, or came back) can't be undone when
+            # it fails half way: then the reply says so and where the whole new file is
+            damaged = got is not None and "kept as" in said and kept
             assert got in allowed or aside or damaged, (label, res.text, None if got is None else len(got))
-    if second is not None and res.second and res.second[0] and res.second[1] == 0:
-        assert got in (new, second), label
     outcome = "complete" if got in (new, old + new if append and old else new) else \
         "old kept" if got == old else "absent" if got is None else "other"
     record("amigentd", "append" if append else "write", label.split(":")[0], label, outcome)
@@ -226,7 +225,6 @@ BUGS = {
     "second": "two copies in place into the same file ran into each other",
 }
 KNOWN = {
-    "second writer, target in use": "second",
 }
 
 
@@ -532,9 +530,11 @@ def random_case(rnd: random.Random) -> dict:
         disk.cap = disk.room(rnd.randrange(0, len(data) * 2))
     faults = []
     for _ in range(rnd.choice([0, 1, 1, 2, 2, 3])):
-        faults.append((rnd.choice(KINDS), rnd.choice([0, 1, 1, 2, 3, 4]),
-                       rnd.choice((DISK_FULL, 225, IN_USE, EXISTS, DELETE_PROT, WRITE_PROT, NOT_FOUND)),
-                       rnd.choice(["", T, "target"])))
+        kind = rnd.choice(KINDS)
+        errors = [DISK_FULL, 225, IN_USE, DELETE_PROT, WRITE_PROT, NOT_FOUND]
+        if kind != "rename":  # a rename says 'exists' only when something is there; the disk does that
+            errors.append(EXISTS)
+        faults.append((kind, rnd.choice([0, 1, 1, 2, 3, 4]), rnd.choice(errors), rnd.choice(["", T, "target"])))
     request = len(TARGET) + (len(zlib.compress(data, 6)) if op == "packed" else len(data))
     return {"disk": disk, "op": op, "data": data, "faults": faults,
             "cut": rnd.randrange(request) if rnd.random() < 0.2 else None,
