@@ -9,6 +9,7 @@ import inspect
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path, PurePosixPath
 
@@ -24,6 +25,7 @@ from . import aminet, files, install, inventory, locks, machines, notes, others,
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
 from . import capture, display, emu68net, noos, serial_log
+from . import diskimage, disks
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
 from .errors import AmigaError
@@ -6054,6 +6056,164 @@ def _close_for_update() -> None:
                     session.screen.close()
         except Exception:  # noqa: BLE001 - nothing to close is fine
             pass
+
+
+# ---- disks (#64, #65, #66): only reads, only with ALLOWDISKS, never read-only ----
+
+_disk_jobs: dict[str, dict] = {}  # per Amiga: the copy running in the background, or the last one
+
+
+class _DiskLink:
+    """RAWREAD and BLOCKSUM through the shared lock, for a copy in its own thread."""
+
+    def raw_read(self, *args):
+        return _with_ctl(lambda: _session().ctl.raw_read(*args))
+
+    def block_sums(self, *args):
+        return _with_ctl(lambda: _session().ctl.block_sums(*args))
+
+
+def _disk_map(all_units: bool = False) -> list:
+    lines = _with_ctl(lambda: _session().ctl.devices(all_units))
+    return disks.build(lines, _DiskLink().raw_read)
+
+
+def _disk_machine() -> dict:
+    host = _session().host
+    return {"id": machines.identity(host) or host, "name": machines.name_of(host)}
+
+
+@mcp.tool()
+def amiga_disks(all_units: bool = False) -> str:
+    """Every disk the Amiga knows, as a map: device, unit, size, and the
+    partitions as mounted and as the disk's own table stores them (RDB, or an
+    MBR on a FAT card), so unmounted and damaged ones show up too. Per
+    partition the file system, block size, boot priority, buffers, Mask and
+    MaxTransfer; then what is odd, in words: overlaps, gaps, partitions past
+    4 GB the driver cannot reach, mounted geometry that differs from the table.
+    Only reads. all_units also tries units 0-7 of each device, for disks
+    nothing is mounted from (slower). Needs amigentd 1.7.0 started with
+    ALLOWDISKS (tool type or argument); not offered with AMIGENT_READ_ONLY.
+    """
+    return disks.text(_disk_map(all_units))
+
+
+def _disk_path(path: str) -> Path | None:
+    if not path:
+        return None
+    p = Path(path).expanduser()
+    return p if p.is_absolute() else diskimage.root() / "images" / p
+
+
+def _disk_report(job: dict, wait: float) -> str:
+    thread = job["thread"]
+    thread.join(timeout=max(0.0, min(float(wait), 3600.0)))
+    imager = job["imager"]
+    if thread.is_alive():
+        return (f"{job['target']}: {imager.progress()}. It runs on in the background; "
+                "amiga_disk_image() again shows how far it is.")
+    if job.get("error") is not None:
+        e = job["error"]
+        again = "" if isinstance(e, diskimage.Stopped) else " Run it again with the same target and path to go on."
+        return f"{job['target']}: stopped at {imager.progress()}: {e}.{again}"
+    return diskimage.summary(job["result"], imager.image)
+
+
+@mcp.tool()
+def amiga_disk_image(target: str = "", path: str = "", store: bool = True, skip_free: bool = True,
+                     wait: int = 60, stop: bool = False) -> str:
+    """Copy a whole disk (with its RDB) or one partition of the running Amiga
+    into an image file on this PC. target: a partition (DH0) or a unit
+    ('scsi.device:0') from amiga_disks. path: the image file (.hdf, WinUAE opens
+    it as it is); a JSON manifest goes next to it (path + '.json'). Without path
+    the copy only goes into the backup store (amiga_disk_history writes it out).
+    store: keep it as a backup too; the next backup of the same disk then only
+    fetches groups that changed. skip_free: free blocks of OFS/FFS are left out
+    and are zeros in the image. Packed on the line, every piece checked against
+    the Amiga's own checksums, at low priority and paced. Groups that changed
+    during the copy are read again, and the result says whether the image is
+    consistent. It runs in the background: without target it shows progress,
+    wait is how many seconds to wait for it, stop=True stops it. After a broken
+    link, a restart or a full PC disk, run it again with the same target and
+    path: it goes on where it stopped. Never writes to a disk. Needs amigentd
+    1.7.0 started with ALLOWDISKS; not offered with AMIGENT_READ_ONLY.
+    """
+    key = _session().host
+    job = _disk_jobs.get(key)
+    if stop:
+        if not job or not job["thread"].is_alive():
+            return "no copy is running"
+        job["imager"].stop.set()
+        return _disk_report(job, 30)
+    if not target:
+        if not job:
+            return "no copy has run since this server started; give a target"
+        return _disk_report(job, wait)
+    if job and job["thread"].is_alive():
+        raise AmigaError(f"a copy of {job['target']} is still running; wait for it or stop it first")
+    spec = diskimage.resolve(_disk_map(), target)
+    imager = diskimage.Imager(_DiskLink(), spec, _disk_machine(), image=_disk_path(path),
+                              store=diskimage.Store() if store else None, skip_free=skip_free)
+    session = _session()
+    job = {"target": spec["name"], "imager": imager, "result": None, "error": None}
+
+    def work():
+        with bound(session):
+            try:
+                job["result"] = imager.run()
+            except Exception as e:  # noqa: BLE001 - kept for the report
+                job["error"] = e
+
+    job["thread"] = threading.Thread(target=work, name=f"amigent disk copy {spec['name']}", daemon=True)
+    _disk_jobs[key] = job
+    job["thread"].start()
+    return _disk_report(job, wait)
+
+
+@mcp.tool()
+def amiga_disk_history(compare: str = "", verify: str = "", check_amiga: bool = False,
+                       rebuild: str = "", path: str = "", keep: int = 0, days: int = 0) -> str:
+    """The disk backups of this Amiga in the store on this PC (made by
+    amiga_disk_image). Without arguments: the list. compare: two backup IDs
+    ('A B'): which groups and partitions changed between them. verify: a
+    backup ID; reads every group back from the store and checks the backup's
+    SHA-256; check_amiga=True also tells how much differs on the Amiga now.
+    rebuild: a backup ID, written to path as a full image (.hdf) with its
+    manifest. keep (count) and days (age) prune older backups of each disk or
+    partition; the newest always stays, and groups no backup needs any more
+    are removed. Not offered with AMIGENT_READ_ONLY.
+    """
+    store = diskimage.Store()
+    mid = _disk_machine()["id"]
+    if compare:
+        ids = compare.replace(",", " ").split()
+        if len(ids) != 2:
+            raise AmigaError("compare wants two backup IDs")
+        return diskimage.compare_text(store.backup(mid, ids[0]), store.backup(mid, ids[1]))
+    if verify:
+        m = store.backup(mid, verify)
+        sums = None
+        if check_amiga:
+            link, g, n = _DiskLink(), m["group_size"], len(m["groups"])
+            sums = []
+            for first in range(0, n, 512):
+                last = min(n, first + 512)
+                a, b = m["offset"] + first * g, min(m["offset"] + last * g, m["offset"] + m["length"])
+                sums += link.block_sums(m["device"], m["unit"], a, b - a, g)
+        return diskimage.verify(store, m, sums)
+    if rebuild:
+        target = _disk_path(path)
+        if target is None:
+            raise AmigaError("rebuild wants a path for the image")
+        m = store.backup(mid, rebuild)
+        sha = diskimage.rebuild(store, m, target)
+        return f"{m['id']} written to {target} (SHA-256 {sha}), manifest {target}.json"
+    if keep or days:
+        gone = store.prune(mid, keep=max(0, keep), days=max(0, days))
+        n, size = store.gc()
+        return (f"removed {len(gone)} backups" + (f" ({', '.join(gone)})" if gone else "")
+                + f" and {n} groups no backup needed ({size // 1024} KB on this PC)")
+    return diskimage.history_text(store.backups(mid))
 
 
 def read_only_problems() -> list[str]:

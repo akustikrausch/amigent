@@ -27,6 +27,8 @@
 #include <devices/input.h>
 #include <devices/inputevent.h>
 #include <devices/timer.h>
+#include <devices/trackdisk.h>
+#include <dos/filehandler.h>
 #include <graphics/gfx.h>
 #include <graphics/gfxbase.h>
 #include <graphics/view.h>
@@ -159,7 +161,9 @@ enum {
     CMD_LOADED, CMD_PEEK, CMD_TASKS, CMD_TASKCTL, CMD_POKE, CMD_TRACE,  /* protocol 6 */
     CMD_LOCKS, CMD_CPU, CMD_DRAG, CMD_QUIET,  /* protocol 6, "probe" in SYSINFO */
     CMD_EMU68,  /* protocol 6, "emu68" in SYSINFO */
-    CMD_AUDIO   /* protocol 6, opcode 49: ARNE mix, "audio=49" in SYSINFO (Apollo builds only) */
+    CMD_AUDIO,  /* protocol 6, opcode 49: ARNE mix, "audio=49" in SYSINFO (Apollo builds only) */
+    /* 50 and 51 are taken by another change */
+    CMD_DEVICES = 52, CMD_RAWREAD, CMD_BLOCKSUM  /* protocol 6, "disks" in SYSINFO, ALLOWDISKS */
 };
 
 const char version[] = "$VER: amigentd 1.7.0 (30.11.2026)";
@@ -185,6 +189,7 @@ static LONG listener = -1, client = -1;
 static char trial[33];
 #define TRIAL_TAG "amigent-trial/1"
 static BOOL setup_mode, quit, authed, from_wb, quiet, tls_only, allow_poke;
+static BOOL allow_disks;  /* DEVICES, RAWREAD, BLOCKSUM: only with ALLOWDISKS */
 static ULONG client_id, owner;  /* CLIENT ids: this connection's, and whose picture ref is */
 
 /* With a key file, every connection has to send the key first. */
@@ -4708,6 +4713,7 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "trace", 1);
 #endif
     t_pair(&t, "poke", allow_poke);  /* POKE only with ALLOWPOKE */
+    t_pair(&t, "disks", allow_disks);  /* DEVICES, RAWREAD, BLOCKSUM understood; 1 with ALLOWDISKS */
     t_pair(&t, "probe", 1);  /* LOCKS, CPU, DRAG, QUIET */
     t_pair(&t, "emu68", emu68_present());  /* EMU68 is understood; 1: Emu68 runs here */
     t_str(&t, (const UBYTE *)"execbase=", FALSE);
@@ -8967,6 +8973,699 @@ static BOOL c_audio(struct link *l, UWORD ms)
 }
 #endif
 
+/* ---- disk helpers (pure C; tests/test_disk_c.py builds them on the PC) --- */
+
+#define DISK_RAW_MAX (1024UL * 1024)  /* RAWREAD: most bytes at once */
+#define DISK_GROUPS_MAX 16384UL  /* BLOCKSUM: most groups at once, 128 KB of sums */
+#define DISK_GROUP_MIN 512UL
+#define DISK_GROUP_MAX (1024UL * 1024)
+#define DISK_4G 0x100000000ULL
+#define DISK_READ32 1  /* CMD_READ: the whole piece lies below 4 GB */
+#define DISK_READ_NSD 2  /* NSCMD_TD_READ64 */
+#define DISK_READ_TD64 3  /* TD_READ64 */
+
+static ULONG disk_crc_table[256];
+static volatile LONG disk_crc_ready;
+
+static void disk_crc_init(void)
+{
+    ULONG c;
+    LONG i, k;
+
+    if (disk_crc_ready)
+        return;
+    for (i = 0; i < 256; i++) {  /* two channels may both get here: same values */
+        for (c = i, k = 0; k < 8; k++)
+            c = c & 1 ? 0xEDB88320UL ^ (c >> 1) : c >> 1;
+        disk_crc_table[i] = c;
+    }
+    disk_crc_ready = 1;
+}
+
+/* The zlib CRC-32, carried on from crc (0 to start). */
+static ULONG disk_crc32(ULONG crc, const UBYTE *p, ULONG n)
+{
+    crc = ~crc;
+    while (n--)
+        crc = disk_crc_table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+/* Adler-32, carried on from adler (1 to start). */
+static ULONG disk_adler32(ULONG adler, const UBYTE *p, ULONG n)
+{
+    ULONG a = adler & 0xFFFF, b = adler >> 16, k;
+
+    while (n > 0) {
+        k = n < 5552 ? n : 5552;  /* the most bytes before b can overflow */
+        n -= k;
+        while (k--) {
+            a += *p++;
+            b += a;
+        }
+        a %= 65521UL;
+        b %= 65521UL;
+    }
+    return b << 16 | a;
+}
+
+/* The 8 bytes a piece carries: CRC-32, then Adler-32, both big-endian. */
+static void disk_sum(const UBYTE *p, ULONG n, UBYTE *out)
+{
+    ULONG c = disk_crc32(0, p, n), a = disk_adler32(1, p, n);
+
+    out[0] = (UBYTE)(c >> 24);
+    out[1] = (UBYTE)(c >> 16);
+    out[2] = (UBYTE)(c >> 8);
+    out[3] = (UBYTE)c;
+    out[4] = (UBYTE)(a >> 24);
+    out[5] = (UBYTE)(a >> 16);
+    out[6] = (UBYTE)(a >> 8);
+    out[7] = (UBYTE)a;
+}
+
+/* "<offset hex> <length hex> <device>", as RAWREAD and BLOCKSUM send it.
+ * FALSE for anything else; the device name stays in s. */
+static BOOL disk_parse(const char *s, unsigned long long *offset, unsigned long long *length,
+                       const char **device)
+{
+    LONG field, digits, d, n;
+    unsigned long long v;
+
+    for (field = 0; field < 2; field++) {
+        v = 0;
+        digits = 0;
+        while (*s && *s != ' ') {
+            if (*s >= '0' && *s <= '9')
+                d = *s - '0';
+            else if ((*s | 0x20) >= 'a' && (*s | 0x20) <= 'f')
+                d = (*s | 0x20) - 'a' + 10;
+            else
+                return FALSE;
+            if (++digits > 16)
+                return FALSE;
+            v = v << 4 | (unsigned long long)d;
+            s++;
+        }
+        if (!digits || *s != ' ')
+            return FALSE;
+        s++;
+        if (field == 0)
+            *offset = v;
+        else
+            *length = v;
+    }
+    for (n = 0; s[n]; n++)
+        if ((UBYTE)s[n] < 32 || n >= 63)
+            return FALSE;
+    if (!n)
+        return FALSE;
+    *device = s;
+    return TRUE;
+}
+
+/* Bytes in the next transfer: no more than MaxTransfer (whole sectors, at
+ * least one), and never across the 4 GB line, so everything below it goes
+ * with plain CMD_READ, which every driver knows. */
+static ULONG disk_piece(unsigned long long at, ULONG left, ULONG max_transfer, ULONG sector)
+{
+    ULONG n = left;
+
+    if (max_transfer < sector)
+        max_transfer = sector;
+    max_transfer -= max_transfer % sector;
+    if (n > max_transfer)
+        n = max_transfer;
+    if (at < DISK_4G && at + n > DISK_4G)
+        n = (ULONG)(DISK_4G - at);
+    return n;
+}
+
+/* Which command reads n bytes at at. */
+static LONG disk_how(unsigned long long at, ULONG n, BOOL nsd64)
+{
+    if (at + n <= DISK_4G)
+        return DISK_READ32;
+    return nsd64 ? DISK_READ_NSD : DISK_READ_TD64;
+}
+
+/* A buffer at addr of n bytes is one the controller can reach: no address bit
+ * outside mask, and the low bits of mask (alignment) clear at the start. */
+static BOOL disk_reachable(ULONG addr, ULONG n, ULONG mask)
+{
+    ULONG high = ~mask & ~0xFUL;
+
+    if (!n)
+        return TRUE;
+    return !(addr & ~mask) && !((addr + n - 1) & high);
+}
+
+/* ---- disk commands: DEVICES, RAWREAD, BLOCKSUM, only with ALLOWDISKS ----- */
+
+/* Nothing here writes: no device is ever sent CMD_WRITE, TD_FORMAT or the
+ * like, only reads, the geometry and NSD's query. A device has no read-only
+ * open; that no write command exists in this code is the guarantee. */
+
+#ifndef TD_READ64
+#define TD_READ64 24
+#endif
+#ifndef NSCMD_DEVICEQUERY
+#define NSCMD_DEVICEQUERY 0x4000
+#endif
+#ifndef NSCMD_TD_READ64
+#define NSCMD_TD_READ64 0xC000
+#endif
+#ifndef IOERR_NOCMD
+#define IOERR_NOCMD (-3)
+#endif
+#ifndef MEMF_24BITDMA
+#define MEMF_24BITDMA (1L << 9)
+#endif
+#define DISK_SHORT 1000  /* not a device error: the device read less than asked */
+#define DISK_DOSDEVS 48
+#define DISK_UNITS 64
+
+struct disk_query {  /* NSDeviceQueryResult */
+    ULONG format, size;
+    UWORD type, subtype;
+    UWORD *commands;
+};
+
+struct disk {
+    struct MsgPort *port;
+    struct IOExtTD *io;
+    BOOL open, floppy, nsd64;
+    LONG open_error;
+    struct DriveGeometry geo;
+    BOOL geo_ok;
+    LONG geo_error;
+    ULONG sector, open_flags, memtype, mask, max_transfer;
+};
+
+/* The startup message of a DOS device that has one, checked before use:
+ * handlers such as CON: keep a number or a string there. */
+static struct FileSysStartupMsg *disk_fssm(struct DosList *dl)
+{
+    ULONG s = (ULONG)dl->dol_misc.dol_handler.dol_Startup;
+    struct FileSysStartupMsg *m;
+    struct DosEnvec *e;
+    UBYTE *name;
+
+    if (dl->dol_Type != DLT_DEVICE || s <= 64 || (s & 0xC0000000UL))
+        return NULL;
+    m = BADDR(s);
+    if (!TypeOfMem(m) || !m->fssm_Device || !m->fssm_Environ)
+        return NULL;
+    name = BADDR(m->fssm_Device);
+    e = BADDR(m->fssm_Environ);
+    if (((ULONG)m->fssm_Device & 0xC0000000UL) || ((ULONG)m->fssm_Environ & 0xC0000000UL) ||
+        !TypeOfMem(name) || !TypeOfMem(e))
+        return NULL;
+    if (!name[0] || name[0] > 63 || e->de_TableSize < DE_UPPERCYL || e->de_TableSize > 64)
+        return NULL;
+    return m;
+}
+
+static ULONG disk_env(struct DosEnvec *e, LONG i)
+{
+    return (LONG)e->de_TableSize >= i ? ((ULONG *)e)[i] : 0;
+}
+
+static BOOL disk_same(const UBYTE *bname, const char *device)
+{
+    LONG n = bname[0];
+
+    return (LONG)strlen(device) == n && !strncmp((const char *)bname + 1, device, n);
+}
+
+/* Open flags, buffer memory, Mask and MaxTransfer from the first DOS device on
+ * this unit; careful values without one. */
+static void disk_params(struct disk *d, const char *device, ULONG unit)
+{
+    struct DosList *dl;
+    struct FileSysStartupMsg *m;
+    struct DosEnvec *e;
+
+    d->open_flags = 0;
+    d->memtype = MEMF_PUBLIC;
+    d->mask = 0xFFFFFFFEUL;
+    d->max_transfer = 0xFE00;  /* what old drivers manage */
+    dl = LockDosList(LDF_DEVICES | LDF_READ);
+    while ((dl = NextDosEntry(dl, LDF_DEVICES))) {
+        if (!(m = disk_fssm(dl)) || m->fssm_Unit != unit || !disk_same(BADDR(m->fssm_Device), device))
+            continue;
+        e = BADDR(m->fssm_Environ);
+        d->open_flags = m->fssm_Flags;
+        if (e->de_TableSize >= DE_MEMBUFTYPE)
+            d->memtype = (e->de_BufMemType & (MEMF_PUBLIC | MEMF_CHIP | MEMF_FAST | MEMF_24BITDMA))
+                         | MEMF_PUBLIC;
+        if (e->de_TableSize >= DE_MAXTRANSFER && e->de_MaxTransfer >= 512)
+            d->max_transfer = e->de_MaxTransfer;
+        if (e->de_TableSize >= DE_MASK && e->de_Mask)
+            d->mask = e->de_Mask;
+        break;
+    }
+    UnLockDosList(LDF_DEVICES | LDF_READ);
+}
+
+static void disk_close(struct disk *d)
+{
+    if (d->open) {
+        if (d->floppy) {  /* trackdisk leaves the motor running otherwise */
+            d->io->iotd_Req.io_Command = TD_MOTOR;
+            d->io->iotd_Req.io_Length = 0;
+            DoIO((struct IORequest *)d->io);
+        }
+        CloseDevice((struct IORequest *)d->io);
+    }
+    if (d->io)
+        DeleteIORequest((struct IORequest *)d->io);
+    if (d->port)
+        DeleteMsgPort(d->port);
+    d->io = NULL;
+    d->port = NULL;
+    d->open = FALSE;
+}
+
+static BOOL disk_open(struct disk *d, const char *device, ULONG unit)
+{
+    struct disk_query q;
+    struct IOStdReq *io;
+    UWORD *c;
+
+    memset(d, 0, sizeof(*d));
+    disk_params(d, device, unit);
+    d->floppy = !strcmp(device, "trackdisk.device");
+    if (!(d->port = CreateMsgPort()) ||
+        !(d->io = (struct IOExtTD *)CreateIORequest(d->port, sizeof(struct IOExtTD)))) {
+        d->open_error = ERROR_NO_FREE_STORE;
+        disk_close(d);
+        return FALSE;
+    }
+    if ((d->open_error = OpenDevice((STRPTR)device, unit, (struct IORequest *)d->io, d->open_flags))) {
+        disk_close(d);
+        return FALSE;
+    }
+    d->open = TRUE;
+    io = &d->io->iotd_Req;
+    io->io_Command = TD_GETGEOMETRY;
+    io->io_Data = &d->geo;
+    io->io_Length = sizeof(d->geo);
+    io->io_Flags = 0;
+    d->geo_error = DoIO((struct IORequest *)d->io);
+    d->geo_ok = !d->geo_error && d->geo.dg_SectorSize >= 256 &&
+                d->geo.dg_SectorSize <= 32768 && !(d->geo.dg_SectorSize & 255);
+    d->sector = d->geo_ok ? d->geo.dg_SectorSize : 512;
+    memset(&q, 0, sizeof(q));
+    io->io_Command = NSCMD_DEVICEQUERY;
+    io->io_Data = &q;
+    io->io_Length = sizeof(q);
+    io->io_Actual = 0;
+    if (!DoIO((struct IORequest *)d->io) && io->io_Actual >= 16 && q.size >= 16 && q.commands &&
+        TypeOfMem(q.commands))
+        for (c = q.commands; *c && c - q.commands < 256; c++)
+            if (*c == NSCMD_TD_READ64)
+                d->nsd64 = TRUE;
+    return TRUE;
+}
+
+/* Memory the controller reaches: the DOS device's buffer type first, then
+ * 24-bit DMA memory, then Chip RAM. */
+static UBYTE *disk_alloc(struct disk *d, ULONG n)
+{
+    ULONG types[3];
+    UBYTE *p;
+    LONG i;
+
+    types[0] = d->memtype;
+    types[1] = MEMF_PUBLIC | MEMF_24BITDMA;
+    types[2] = MEMF_PUBLIC | MEMF_CHIP;
+    for (i = 0; i < 3; i++) {
+        if (!(p = AllocMem(n, types[i])))
+            continue;
+        if (disk_reachable((ULONG)p, n, d->mask))
+            return p;
+        FreeMem(p, n);
+    }
+    return NULL;
+}
+
+/* n bytes at at into buf: 0, a device error, or DISK_SHORT; *where is the
+ * offset of the transfer that failed. */
+static LONG disk_read(struct disk *d, unsigned long long at, UBYTE *buf, ULONG n,
+                      unsigned long long *where)
+{
+    struct IOStdReq *io = &d->io->iotd_Req;
+    ULONG piece;
+    LONG how;
+
+    while (n > 0) {
+        piece = disk_piece(at, n, d->max_transfer, d->sector);
+        how = disk_how(at, piece, d->nsd64);
+        io->io_Command = how == DISK_READ32 ? CMD_READ : how == DISK_READ_NSD ? NSCMD_TD_READ64 : TD_READ64;
+        io->io_Data = buf;
+        io->io_Length = piece;
+        io->io_Offset = (ULONG)at;
+        io->io_Actual = how == DISK_READ32 ? 0 : (ULONG)(at >> 32);
+        io->io_Flags = 0;
+        *where = at;
+        if (DoIO((struct IORequest *)d->io))
+            return io->io_Error;
+        if (io->io_Actual != piece)
+            return DISK_SHORT;
+        at += piece;
+        buf += piece;
+        n -= piece;
+    }
+    return 0;
+}
+
+static void disk_hex64(char *p, unsigned long long v)
+{
+    LONG i;
+
+    for (i = 60; i >= 0; i -= 4)
+        *p++ = "0123456789abcdef"[(ULONG)(v >> i) & 15];
+    *p = 0;
+}
+
+/* The text for a failed read, at byte offset at. */
+static BOOL disk_fail(struct link *l, const char *device, LONG err, unsigned long long at)
+{
+    char msg[160];
+
+    if (err == IOERR_NOCMD && at >= DISK_4G) {
+        strcpy(msg, "the driver of ");
+        strncat(msg, device, 63);
+        strcat(msg, " cannot read past 4 GB (neither NSD nor TD64)");
+    } else {
+        strcpy(msg, err == DISK_SHORT ? "the device read less than asked" : "device error ");
+        if (err < 0)
+            strcat(msg, "-");
+        if (err != DISK_SHORT)
+            dec(msg + strlen(msg), (ULONG)(err < 0 ? -err : err));
+        strcat(msg, " near byte $");
+        disk_hex64(msg + strlen(msg), at);
+    }
+    return c_fail(l, 1, msg);
+}
+
+static BOOL disk_open_fail(struct link *l, struct disk *d, const char *device, ULONG unit)
+{
+    char msg[160];
+
+    strcpy(msg, "cannot open ");
+    strncat(msg, device, 63);
+    strcat(msg, " unit ");
+    dec(msg + strlen(msg), unit);
+    strcat(msg, d->open_error < 0 ? ", error -" : ", error ");
+    dec(msg + strlen(msg), (ULONG)(d->open_error < 0 ? -d->open_error : d->open_error));
+    return c_fail(l, 1, msg);
+}
+
+static const char disk_off[] = "reading disks is off; start amigentd with ALLOWDISKS to allow it";
+
+/* The data part of an answer: as it is, or packed after COMPRESS. */
+static BOOL disk_send(struct link *l, const UBYTE *data, ULONG n)
+{
+    UBYTE head[5];
+
+    head[0] = 0;
+    be32(head + 1, n);
+    return l_send(l, head, 5, IO_SECONDS) &&
+           (l->zp ? z_send(l, data, n) : l_send(l, data, n, IO_SECONDS));
+}
+
+/* RAWREAD: name "<offset hex> <length hex> <device>", y unit. The answer: the
+ * bytes, then their CRC-32 and Adler-32 as the Amiga saw them. */
+static BOOL c_rawread(struct link *l, UWORD len, UWORD unit)
+{
+    struct disk d;
+    unsigned long long at, n, where = 0;
+    const char *device;
+    UBYTE *buf, sum[8];
+    LONG err, old;
+    BOOL alive;
+    char *name = c_name(l, len, &alive);
+
+    if (!name)
+        return alive ? c_fault(l, ERROR_NO_FREE_STORE) : FALSE;
+    if (!allow_disks) {
+        FreeVec(name);
+        return c_fail(l, 1, disk_off);
+    }
+    if (!disk_parse(name, &at, &n, &device) || n == 0 || n > DISK_RAW_MAX) {
+        FreeVec(name);
+        return c_fail(l, 1, "RAWREAD wants offset, length (1 byte to 1 MB) and a device");
+    }
+    mon_say('C', "read disk blocks", device);
+    if (!disk_open(&d, device, unit)) {
+        alive = disk_open_fail(l, &d, device, unit);
+        FreeVec(name);
+        return alive;
+    }
+    if (at % d.sector || n % d.sector) {
+        disk_close(&d);
+        FreeVec(name);
+        return c_fail(l, 1, "offset and length must be whole blocks of the device");
+    }
+    if (!(buf = disk_alloc(&d, (ULONG)n))) {
+        disk_close(&d);
+        FreeVec(name);
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    }
+    old = SetTaskPri(FindTask(NULL), -1);  /* every program at normal priority goes first */
+    err = disk_read(&d, at, buf, (ULONG)n, &where);
+    disk_close(&d);
+    if (!err) {
+        disk_crc_init();
+        disk_sum(buf, (ULONG)n, sum);
+    }
+    SetTaskPri(FindTask(NULL), old);
+    if (err)
+        alive = disk_fail(l, device, err, where);
+    else
+        alive = disk_send(l, buf, (ULONG)n) && l_send(l, sum, 8, IO_SECONDS);
+    FreeMem(buf, (ULONG)n);
+    FreeVec(name);
+    return alive;
+}
+
+/* BLOCKSUM: name as RAWREAD, y unit, w:h the group size. For each group of
+ * the range (the last one may be short) its CRC-32 and Adler-32: 8 bytes. */
+static BOOL c_blocksum(struct link *l, UWORD len, UWORD unit, ULONG group)
+{
+    struct disk d;
+    unsigned long long at, n, where = 0;
+    ULONG count, i, size;
+    const char *device;
+    UBYTE *buf, *sums;
+    LONG err = 0, old;
+    BOOL alive, stopped = FALSE;
+    char *name = c_name(l, len, &alive);
+
+    if (!name)
+        return alive ? c_fault(l, ERROR_NO_FREE_STORE) : FALSE;
+    if (!allow_disks) {
+        FreeVec(name);
+        return c_fail(l, 1, disk_off);
+    }
+    if (!disk_parse(name, &at, &n, &device) || n == 0 || group < DISK_GROUP_MIN ||
+        group > DISK_GROUP_MAX || n > (unsigned long long)DISK_GROUPS_MAX * group) {
+        FreeVec(name);
+        return c_fail(l, 1, "BLOCKSUM wants offset, length, a device, a group of 512 bytes to 1 MB "
+                            "and 16384 groups at most");
+    }
+    count = (ULONG)((n + group - 1) / group);
+    mon_say('C', "checksum disk blocks", device);
+    if (!disk_open(&d, device, unit)) {
+        alive = disk_open_fail(l, &d, device, unit);
+        FreeVec(name);
+        return alive;
+    }
+    if (at % d.sector || n % d.sector || group % d.sector) {
+        disk_close(&d);
+        FreeVec(name);
+        return c_fail(l, 1, "offset, length and group must be whole blocks of the device");
+    }
+    buf = disk_alloc(&d, group);
+    sums = AllocVec(count * 8, MEMF_ANY);
+    if (!buf || !sums) {
+        if (buf)
+            FreeMem(buf, group);
+        FreeVec(sums);
+        disk_close(&d);
+        FreeVec(name);
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    }
+    disk_crc_init();
+    old = SetTaskPri(FindTask(NULL), -1);
+    for (i = 0; i < count && !err; i++) {
+        size = (ULONG)(n - (unsigned long long)i * group < group ? n - (unsigned long long)i * group : group);
+        if (SetSignal(0, 0) & SIGBREAKF_CTRL_C) {  /* amigentd is quitting */
+            stopped = TRUE;
+            break;
+        }
+        if (!(err = disk_read(&d, at + (unsigned long long)i * group, buf, size, &where)))
+            disk_sum(buf, size, sums + i * 8);
+    }
+    SetTaskPri(FindTask(NULL), old);
+    disk_close(&d);
+    FreeMem(buf, group);
+    if (stopped)
+        alive = FALSE;
+    else if (err)
+        alive = disk_fail(l, device, err, where);
+    else
+        alive = disk_send(l, sums, count * 8);
+    FreeVec(sums);
+    FreeVec(name);
+    return alive;
+}
+
+struct disk_dos {
+    char name[32], device[64];
+    ULONG unit, flags, env[DE_BOOTBLOCKS + 1];
+    BOOL started;
+};
+
+struct disk_unit {
+    const char *device;
+    ULONG unit;
+};
+
+static void disk_unit_add(struct disk_unit *u, LONG *n, const char *device, ULONG unit)
+{
+    LONG i;
+
+    for (i = 0; i < *n; i++)
+        if (u[i].unit == unit && !strcmp(u[i].device, device))
+            return;
+    if (*n < DISK_UNITS) {
+        u[*n].device = device;
+        u[*n].unit = unit;
+        (*n)++;
+    }
+}
+
+/* DEVICES: P lines for the DOS devices with a disk behind them, then a D line
+ * per unit (or an E line when it does not open). arg bit 0: also try units
+ * 0 to 7 of every device seen, for disks nothing is mounted from. */
+static BOOL c_devices(struct link *l, UBYTE arg)
+{
+    struct text t = {0};
+    struct disk_dos *dd;
+    struct disk_unit units[DISK_UNITS];
+    struct DosList *dl;
+    struct FileSysStartupMsg *m;
+    struct DosEnvec *e;
+    struct disk d;
+    UBYTE *s;
+    LONG n = 0, nu = 0, i, k, old;
+
+    if (!allow_disks)
+        return c_fail(l, 1, disk_off);
+    if (!(dd = AllocVec(sizeof(*dd) * DISK_DOSDEVS, MEMF_CLEAR)))
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    mon_say('C', "disks and partitions", NULL);
+    /* Copied under the lock, no handler is asked: that could hang. */
+    dl = LockDosList(LDF_DEVICES | LDF_READ);
+    while ((dl = NextDosEntry(dl, LDF_DEVICES)) && n < DISK_DOSDEVS) {
+        if (!(m = disk_fssm(dl)))
+            continue;
+        memset(&dd[n], 0, sizeof(dd[n]));
+        s = BADDR(dl->dol_Name);
+        if (!s || !TypeOfMem(s) || !s[0])
+            continue;
+        k = s[0] < 31 ? s[0] : 31;
+        memcpy(dd[n].name, s + 1, k);
+        s = BADDR(m->fssm_Device);
+        memcpy(dd[n].device, s + 1, s[0]);
+        dd[n].device[s[0]] = 0;
+        if (strlen(dd[n].device) != s[0])  /* a BSTR with a NUL in it */
+            continue;
+        dd[n].unit = m->fssm_Unit;
+        dd[n].flags = m->fssm_Flags;
+        e = BADDR(m->fssm_Environ);
+        for (i = 0; i <= DE_BOOTBLOCKS; i++)
+            dd[n].env[i] = disk_env(e, i);
+        if (dd[n].env[0] > DE_BOOTBLOCKS)
+            dd[n].env[0] = DE_BOOTBLOCKS;
+        dd[n].started = dl->dol_Task != NULL;
+        n++;
+    }
+    UnLockDosList(LDF_DEVICES | LDF_READ);
+    for (i = 0; i < n; i++) {
+        t_str(&t, (const UBYTE *)"P\t", FALSE);
+        t_str(&t, (const UBYTE *)dd[i].name, FALSE);
+        t_tab(&t);
+        t_str(&t, (const UBYTE *)dd[i].device, FALSE);
+        t_tab(&t);
+        t_num(&t, dd[i].unit);
+        t_tab(&t);
+        t_hex(&t, dd[i].flags);
+        t_tab(&t);
+        t_num(&t, dd[i].started);
+        t_tab(&t);
+        for (k = 0; k <= (LONG)dd[i].env[0]; k++) {
+            if (k)
+                t_chr(&t, ' ');
+            t_hex(&t, dd[i].env[k]);
+        }
+        t_chr(&t, '\n');
+        disk_unit_add(units, &nu, dd[i].device, dd[i].unit);
+    }
+    if (arg & 1)
+        for (i = 0, k = nu; i < k; i++) {
+            LONG u;
+            for (u = 0; u < (strcmp(units[i].device, "trackdisk.device") ? 8 : 4); u++)
+                disk_unit_add(units, &nu, units[i].device, u);
+        }
+    old = SetTaskPri(FindTask(NULL), -1);
+    for (i = 0; i < nu; i++) {
+        BOOL ok = disk_open(&d, units[i].device, units[i].unit);
+
+        t_str(&t, (const UBYTE *)(ok ? "D\t" : "E\t"), FALSE);
+        t_str(&t, (const UBYTE *)units[i].device, FALSE);
+        t_tab(&t);
+        t_num(&t, units[i].unit);
+        t_tab(&t);
+        if (!ok) {
+            t_num(&t, d.open_error);
+            t_chr(&t, '\n');
+            continue;
+        }
+        t_num(&t, d.geo_ok ? 0 : d.geo_error ? d.geo_error : -1);
+        t_tab(&t);
+        t_hex(&t, d.sector);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_TotalSectors : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_Cylinders : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_Heads : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_TrackSectors : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_DeviceType : 0);
+        t_tab(&t);
+        t_hex(&t, d.geo_ok ? d.geo.dg_Flags : 0);
+        t_tab(&t);
+        t_num(&t, d.nsd64);
+        t_tab(&t);
+        t_hex(&t, d.max_transfer);
+        t_tab(&t);
+        t_hex(&t, d.mask);
+        t_tab(&t);
+        t_hex(&t, d.memtype);
+        t_chr(&t, '\n');
+        disk_close(&d);
+    }
+    SetTaskPri(FindTask(NULL), old);
+    FreeVec(dd);
+    return c_text(l, &t);
+}
+
 static BOOL chan_command(struct link *l, const UBYTE *c)
 {
     UWORD x = c[2] << 8 | c[3], y = c[4] << 8 | c[5];
@@ -9067,6 +9766,12 @@ static BOOL chan_command(struct link *l, const UBYTE *c)
     case CMD_PEEK:  /* address as hex in the name, length in w:h */
         mon_say('C', "read memory", NULL);
         return c_peek(l, x, (ULONG)w << 16 | h);
+    case CMD_DEVICES:  /* c[1] bit 0: try units 0-7 too */
+        return c_devices(l, c[1]);
+    case CMD_RAWREAD:  /* "offset length device" in the name, y unit */
+        return c_rawread(l, x, y);
+    case CMD_BLOCKSUM:  /* as RAWREAD, w:h the group size */
+        return c_blocksum(l, x, y, (ULONG)w << 16 | h);
 #ifdef AMIGENT_APOLLO
     case CMD_AUDIO:
         if (c[1] & 1)
@@ -10380,6 +11085,8 @@ static void tool_types(struct WBStartup *wb, UWORD *port)
                 no_debug = TRUE;
             if (FindToolType((CONST_STRPTR *)tt, "ALLOWPOKE"))
                 allow_poke = TRUE;
+            if (FindToolType((CONST_STRPTR *)tt, "ALLOWDISKS"))
+                allow_disks = TRUE;
             if ((v = FindToolType((CONST_STRPTR *)tt, "KEY")))
                 set_key_file((const char *)v);
             FreeDiskObject(icon);
@@ -10454,7 +11161,7 @@ static int follow(const char *from, const char *to)
 
 int main(int argc, char **argv)
 {
-    LONG args[15] = {0};
+    LONG args[16] = {0};
     struct RDArgs *rda;
     UWORD port = DEFAULT_PORT;
     BOOL twin;
@@ -10466,7 +11173,8 @@ int main(int argc, char **argv)
         tool_types((struct WBStartup *)argv, &port);
     } else {
         rda = ReadArgs("PORT/K/N,SETUP/S,KEY/K,QUIET/S,TLSONLY/S,NOTEXT/S,NODEBUG/S,FOLLOW/K,TO/K,"
-                       "ALLOWPOKE/S,EMU68JIT/K,SELFTEST/K,TRIAL/K,TRIALPORT/K/N,TRIALTLS/S", args, NULL);
+                       "ALLOWPOKE/S,EMU68JIT/K,SELFTEST/K,TRIAL/K,TRIALPORT/K/N,TRIALTLS/S,ALLOWDISKS/S",
+                       args, NULL);
         if (!rda) {
             PrintFault(IoErr(), "amigentd");
             return RETURN_FAIL;
@@ -10513,6 +11221,7 @@ int main(int argc, char **argv)
         no_text = args[5] != 0;
         no_debug = args[6] != 0;
         allow_poke = args[9] != 0;
+        allow_disks = args[15] != 0;
         FreeArgs(rda);
     }
 

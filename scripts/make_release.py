@@ -111,7 +111,9 @@ TCP/IP stack with bsdsocket.library. On the PC or Mac: Python 3.10 or newer.
 
 Tool types of the icon: SETUP (accept the first install from the PC),
 KEY=<file> (default S:amigent.key), PORT=<n> (default 6801), QUIET, TLSONLY,
-ALLOWPOKE (let the agent write memory; off unless given).
+ALLOWPOKE (let the agent write memory; off unless given), ALLOWDISKS (let
+the agent read disks block by block, for disk maps and images; off unless
+given).
 
 amigent-monitor opens a window that shows, line by line, what the agent
 does on this Amiga: the tools it calls, commands, files, clicks and keys,
@@ -225,8 +227,8 @@ INSTALLATION
    puts Amigent into the Start menu (Windows) or Applications (macOS).
 
 A Vampire's 68080 runs the plain amigentd. Tool types and Shell arguments:
-SETUP, KEY=<file>, PORT=<n>, QUIET, TLSONLY, ALLOWPOKE. amigentd answers
-ARexx on the port AMIGENT (STATUS, CLIENTS, VERSION, PAUSE, RESUME,
+SETUP, KEY=<file>, PORT=<n>, QUIET, TLSONLY, ALLOWPOKE, ALLOWDISKS. amigentd
+answers ARexx on the port AMIGENT (STATUS, CLIENTS, VERSION, PAUSE, RESUME,
 ACTIVATEWINDOW, TYPE, KEY, BUSY, HELP, QUIT).
 
 
@@ -367,6 +369,7 @@ Tool types of the icon, and the same words as Shell arguments:
   @{b}QUIET@{ub}        no output
   @{b}TLSONLY@{ub}      only encrypted connections from other computers
   @{b}ALLOWPOKE@{ub}    let the agent write memory (off unless given)
+  @{b}ALLOWDISKS@{ub}   let the agent read disks block by block (off unless given)
 
 Ctrl-C ends it, and so does QUIT on its @{"ARexx port" link AREXX}.
 
