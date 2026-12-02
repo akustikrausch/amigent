@@ -191,7 +191,7 @@ def test_side_by_side_with_a_reference():
 
 
 def test_parts_are_checked():
-    assert benchmark.check_parts("") == "cpu,fpu,chip,fast,disk,gfx,rtg"
+    assert benchmark.check_parts("") == "cpu,fpu,chip,fast,disk,gfx,rtg,net"
     assert benchmark.check_parts("Chip, fast chip") == "chip,fast"
     with pytest.raises(ValueError, match="network"):
         benchmark.check_parts("cpu,network")
@@ -224,6 +224,12 @@ class Ctl:
     def sysinfo(self):
         return self.info
 
+    def stat(self, path):
+        return {"type": "dir", "name": path}
+
+    def delete(self, path):
+        self.files.pop(path, None)
+
     def exec(self, command, cd=None, timeout=None):
         self.commands.append(command)
         return ExecResult(0, "")
@@ -248,6 +254,7 @@ def amiga(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_wait_job", lambda n, wait: jobs["outputs"].pop(0) if jobs["outputs"] else None)
     ctl = Ctl()
     monkeypatch.setattr(server._session(), "ctl", ctl)
+    monkeypatch.setattr(benchmark, "measure_network", lambda *a, **k: (dict(NET), {}))
     return ctl, jobs
 
 
@@ -257,6 +264,8 @@ def test_the_tool_copies_the_68020_build_runs_keeps_and_compares(amiga):
     assert ctl.files == {"T:amigent-bench.020": b"\0\0\3\363bench020"}
     assert jobs["commands"] == ['T:amigent-bench.020 PARTS cpu,fpu,chip,fast,disk,gfx,rtg FOLDER "Work:" '
                                 'MS 2000 RUNS 5']
+    assert "network to PC" in first and "17.0 KB/s" in first
+    assert "The network is the limit" in first
     assert "Chip RAM read" in first and "7.00 MB/s" in first
     assert "First run kept" in first and "kept in" in first
     assert "idle 98 %" in first
@@ -355,3 +364,132 @@ def test_without_the_helper_it_says_how_to_build_it(amiga, tmp_path):
         (tmp_path / "bin" / name).unlink()
     with pytest.raises(AmigaError, match="amigent-bench.c"):
         server.amiga_benchmark()
+
+
+# ---- the network, measured from the PC
+
+NET = {
+    "net_up": {"unit": "B/s", "median": 15360, "min": 15000, "max": 15500, "runs": 3, "work": 24576, "ms": 1600},
+    "net_down": {"unit": "B/s", "median": 17408, "min": 17000, "max": 17600, "runs": 3, "work": 24576, "ms": 1400},
+    "net_up_packed": {"unit": "B/s", "median": 30720, "min": 30000, "max": 31000, "runs": 3, "work": 49152, "ms": 1600},
+    "net_down_packed": {"unit": "B/s", "median": 40960, "min": 40000, "max": 41000, "runs": 3, "work": 49152, "ms": 1200},
+    "net_rtt": {"unit": "us", "median": 42000, "min": 41000, "max": 44000, "runs": 3, "work": 10, "ms": 420},
+}
+
+
+class Line:
+    """A pretend link: bytes per second each way, a fixed delay per command, a clock it moves."""
+
+    def __init__(self, up_bps, down_bps, delay, pack_factor=1.0):
+        self.t = 0.0
+        self.up_bps, self.down_bps, self.delay = up_bps, down_bps, delay
+        self.factor, self.packed, self.file = pack_factor, False, b""
+        self.sizes = []
+
+    def clock(self):
+        return self.t
+
+    def up(self, data):
+        self.sizes.append(len(data))
+        self.t += self.delay + len(data) / self.factor ** self.packed / self.up_bps
+        self.file = data
+
+    def down(self):
+        self.t += self.delay + len(self.file) / self.factor ** self.packed / self.down_bps
+        return self.file
+
+    def rtt(self):
+        self.t += self.delay
+
+    def packing(self, on):
+        self.packed = on
+        return True
+
+
+def test_network_measures_both_ways_packed_and_the_round_trip():
+    line = Line(15360, 17408, 0.04, pack_factor=3.0)
+    results, skipped = benchmark.measure_network(line.up, line.down, line.rtt, line.packing,
+                                                 seconds=1.5, runs=3, clock=line.clock)
+    assert skipped == {}
+    up, down = results["net_up"], results["net_down"]
+    assert 14000 < up["median"] < 15360 and 16000 < down["median"] < 17408  # the delay costs a little
+    assert 1.2 < up["work"] / 15360 < 1.8  # calibrated to about 1.5 s a transfer
+    assert results["net_down_packed"]["median"] > 2.5 * down["median"]
+    assert results["net_rtt"]["unit"] == "us" and results["net_rtt"]["median"] == 40000
+    assert max(line.sizes) <= benchmark.NET_MAX
+
+
+def test_network_skips_packing_where_the_link_cannot():
+    line = Line(1_000_000, 1_000_000, 0.001)
+    results, skipped = benchmark.measure_network(line.up, line.down, line.rtt, lambda on: not on,
+                                                 seconds=0.5, runs=2, clock=line.clock)
+    assert "net_up" in results and "net_up_packed" not in results
+    assert "does not pack" in skipped["net_packed"]
+
+
+def test_a_changed_test_file_is_an_error():
+    line = Line(1_000_000, 1_000_000, 0.001)
+    with pytest.raises(ValueError, match="came back different"):
+        benchmark.measure_network(line.up, lambda: b"x", line.rtt, line.packing, seconds=0.5, runs=1,
+                                  clock=line.clock)
+
+
+def test_the_payload_packs_like_text():
+    import zlib
+    data = benchmark.net_payload(65536)
+    assert len(data) == 65536 and data == benchmark.net_payload(65536)
+    assert 2 < len(data) / len(zlib.compress(data, 6)) < 12
+
+
+def test_network_words_and_a_slower_round_trip():
+    rec = {"results": dict(NET), "warnings": [], "skipped": {}}
+    why = " ".join(benchmark.explain(rec))
+    assert "The line carries 17.0 KB/s to the PC and 15.0 KB/s to the Amiga" in why
+    assert "Packing helps on this line" in why
+    assert "Each command waits 42.0 ms" in why
+    slow = dict(NET, net_down_packed={**NET["net_down_packed"], "median": 8000})
+    assert "Packing slows transfers" in " ".join(benchmark.explain({"results": slow}))
+    later = dict(NET, net_rtt={**NET["net_rtt"], "median": 84000, "min": 83000, "max": 85000})
+    text = "\n".join(benchmark.describe_changes({"results": NET, "build": "x", "config": {"address": "a"}},
+                                               {"results": later, "build": "x", "config": {"address": "b"}}))
+    assert "command round trip got slower 100 %: 42.0 -> 84.0 ms" in text
+    assert "changed address: a -> b" in text
+
+
+def test_the_network_alone_needs_no_helper(amiga, tmp_path):
+    ctl, jobs = amiga
+    for name in ("amigent-bench", "amigent-bench.020"):
+        (tmp_path / "bin" / name).unlink()
+    text = server.amiga_benchmark(parts="net")
+    assert jobs["commands"] == [] and ctl.files == {}
+    assert "network to Amiga" in text and "kept in" in text
+    kept = benchmark.history(server._bench_folder())[0]
+    assert kept["results"]["net_rtt"]["median"] == 42000 and "address" in kept["config"]
+
+
+def test_bench_network_switches_packing_and_puts_it_back(monkeypatch):
+    monkeypatch.setattr(server, "_with_ctl", lambda f: f())
+
+    class Policy:
+        mode = "auto"
+        rates = {"deflate_fast": 3_000_000, "inflate": 2_000_000}
+
+    seen = []
+
+    class PackCtl(Ctl):
+        protocol = 6
+        policy = Policy()
+
+        def write_file(self, path, data):
+            seen.append(self.policy.mode)
+            super().write_file(path, data)
+
+    ctl = PackCtl()
+    monkeypatch.setattr(benchmark, "NET_MAX", 65536)
+    results, skipped = server._bench_network(ctl, 0.2, 1)
+    assert set(seen) == {"off", "fast"} and ctl.policy.mode == "auto"
+    assert benchmark.NET_FILE not in ctl.files  # removed afterwards
+    assert "net_down_packed" in results and not skipped
+    ctl.protocol = 3
+    _, skipped = server._bench_network(ctl, 0.2, 1)
+    assert "net_packed" in skipped

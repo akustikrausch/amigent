@@ -268,7 +268,7 @@ starts the old one again.
 | `amiga_emu68_option`, `amiga_emu68_kickstart`, `amiga_emu68_undo` | change one `cmdline.txt` option or the Kickstart file, and take it back; dry run until `confirm=True`, backup on the card and the PC first, see [Emu68's SD card](#emu68s-sd-card) |
 | `amiga_emu68_update` | update Emu68 from a release zip on the PC, after checking version, board and VideoCore.card, with a backup of the whole boot partition |
 | `amiga_amigus_status`, `amiga_audio_levels` | an AmiGUS card: which driver holds PCM, wavetable and codec, without reserving anything; its left and right output level over a few seconds |
-| `amiga_benchmark` | how fast the Amiga is, in MB/s and million operations a second: CPU, FPU, Chip and Fast RAM, a file on disk (raw reads optional), blitter, screen copy and graphics card; each run kept per machine with its configuration and what was installed since, drops named, machines side by side, the limit in words |
+| `amiga_benchmark` | how fast the Amiga is, in MB/s and million operations a second: CPU, FPU, Chip and Fast RAM, a file on disk (raw reads optional, 64-bit past 4 GB), blitter, screen copy and graphics card, and the network to the PC both ways, packed and unpacked, with the round trip of a command; each run kept per machine with its configuration and what was installed since, drops named, machines side by side, the limit in words |
 | `amiga_drag_measure` | drag a window by its title bar and time every step: median, p95, max, steps it did not follow |
 | `amiga_quiet_monitor` | amigent-monitor stops drawing for a while, so it does not spoil a measurement |
 | `amiga_software_failure` | a Software Failure requester: its text, the guru in words (for a line-F guru whether the FPU or its library is missing), and Suspend (never Reboot); a WarpOS or PowerUP crash window in words, and closing it |
@@ -1142,6 +1142,12 @@ disk device and MaxTransfer, Emu68, the helper's build) and the installations be
 the run before. The next run names the parts that moved more than 10 % or more than the
 runs' own spread, with those changes as the likely causes. CPU and FPU loops are compared
 only between runs of the same build.
+
+The network part runs from the PC through amigentd's own commands: a test file
+`T:amigent-net.tmp` is written and read back, once unpacked and once packed (where the
+link packs), and a small command is timed for the round trip. Its numbers are in KB/s
+(1 KB = 1024 bytes) and ms; the address of the Amiga is part of the configuration, so a
+change of the line (another interface, another address) shows up as a cause.
 
 `benchmarks/reference.json` is the reference list for `action='compare'`: machine names
 with values in the report's units (MB/s, million operations a second), for example

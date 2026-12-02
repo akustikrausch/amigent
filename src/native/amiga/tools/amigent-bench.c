@@ -12,7 +12,9 @@
  * spread between the runs is reported. RAW also reads the partition behind
  * FOLDER through its device with CMD_READ, read only, from its first block;
  * amiga_benchmark passes it only when asked and when the Amiga allows raw
- * reads. Ctrl-C stops it and removes the temporary file.
+ * reads. Past 4 GB it reads with NSCMD_TD_READ64 or TD_READ64 where the
+ * device has them, else it skips the raw read. Ctrl-C stops it and removes
+ * the temporary file.
  *
  * Every part calibrates itself first: the work is grown until one run takes
  * about MS. Times come from the E-clock (timer.device ReadEClock).
@@ -54,6 +56,8 @@
 #include <dos/dosextens.h>
 #include <dos/filehandler.h>
 #include <devices/timer.h>
+#include <devices/trackdisk.h>
+#include <devices/newstyle.h>
 #include <graphics/gfx.h>
 #include <graphics/gfxbase.h>
 #include <graphics/displayinfo.h>
@@ -638,33 +642,68 @@ static ULONG run_disk_read(void *ctx, ULONG n)
 struct rawctx {
     struct IOStdReq *io;
     UBYTE *buf;
-    ULONG chunk, start, limit;  /* bytes; limit: how far reads may go */
+    ULONG chunk;
+    UWORD cmd;                       /* CMD_READ, TD_READ64 or NSCMD_TD_READ64 */
+    unsigned long long start, limit; /* bytes; limit: how far reads may go */
 };
+
+/* One read at byte offset at; the 64-bit commands take its high half in io_Actual. */
+static BOOL raw_read(struct rawctx *r, unsigned long long at, ULONG length)
+{
+    r->io->io_Command = r->cmd;
+    r->io->io_Data = r->buf;
+    r->io->io_Length = length;
+    r->io->io_Offset = (ULONG)at;
+    r->io->io_Actual = r->cmd == CMD_READ ? 0 : (ULONG)(at >> 32);
+    return !DoIO((struct IORequest *)r->io) && r->io->io_Actual == length;
+}
 
 static ULONG run_raw(void *ctx, ULONG n)
 {
     struct rawctx *r = ctx;
-    unsigned long long t0 = now_ticks();
-    ULONG i, at = r->start;
+    unsigned long long t0 = now_ticks(), at = r->start;
+    ULONG i;
 
     for (i = 0; i < n; i++) {
-        if (at + r->chunk > r->limit || at + r->chunk < at)
+        if (at + r->chunk > r->limit)
             at = r->start;  /* round again from the start */
-        r->io->io_Command = CMD_READ;
-        r->io->io_Data = r->buf;
-        r->io->io_Length = r->chunk;
-        r->io->io_Offset = at;
-        if (DoIO((struct IORequest *)r->io) || r->io->io_Actual != r->chunk || check_break())
+        if (!raw_read(r, at, r->chunk) || check_break())
             return BENCH_FAIL;
         at += r->chunk;
     }
     return since(t0);
 }
 
+/* NSCMD_TD_READ64 when the device lists it (New Style Device), else TD_READ64
+ * when a one-block read with it works (TD64), else 0. */
+static UWORD read64_command(struct rawctx *r, ULONG block)
+{
+    struct NSDeviceQueryResult q;
+    UWORD *cmd;
+
+    q.nsdqr_DevQueryFormat = 0;
+    q.nsdqr_SizeAvailable = 0;
+    q.nsdqr_SupportedCommands = NULL;
+    r->io->io_Command = NSCMD_DEVICEQUERY;
+    r->io->io_Data = &q;
+    r->io->io_Length = sizeof(q);
+    r->io->io_Actual = 0;
+    if (!DoIO((struct IORequest *)r->io) && r->io->io_Actual >= 16 && q.nsdqr_SizeAvailable >= 16
+        && q.nsdqr_DeviceType == NSDEVTYPE_TRACKDISK && q.nsdqr_SupportedCommands) {
+        for (cmd = (UWORD *)q.nsdqr_SupportedCommands; *cmd; cmd++)
+            if (*cmd == NSCMD_TD_READ64)
+                return NSCMD_TD_READ64;
+    }
+    r->cmd = TD_READ64;
+    if (raw_read(r, r->start, block))
+        return TD_READ64;
+    return 0;
+}
+
 struct volinfo {
     char name[64], device[64];
     ULONG unit, flags, maxtransfer, mask, memtype, blocksize;
-    ULONG start_hi, start, size;  /* the partition, bytes; start_hi: start does not fit 32 bits */
+    unsigned long long start, size;  /* the partition, bytes */
     BOOL has_device;
     unsigned long long free;
 };
@@ -736,9 +775,8 @@ static void volume_info(BPTR lock, struct volinfo *v)
             unsigned long long start = track * de->de_LowCyl;
             unsigned long long size = track * (de->de_HighCyl - de->de_LowCyl + 1);
 
-            v->start_hi = (ULONG)(start >> 32);
-            v->start = (ULONG)start;
-            v->size = size > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : (ULONG)size;
+            v->start = start;
+            v->size = size;
         }
         break;
     }
@@ -750,13 +788,10 @@ static void raw_part(struct volinfo *v)
     struct MsgPort *port;
     struct rawctx r;
     ULONG chunk = 131072, block = v->blocksize ? v->blocksize : 512;
+    BOOL wide;
 
     if (!v->has_device) {
         line2("SKIP", "disk_raw", "the folder's volume has no device to read from");
-        return;
-    }
-    if (v->start_hi || v->start > 0xFFFFFFFFUL - 8 * 1048576UL) {
-        line2("SKIP", "disk_raw", "the partition starts beyond 4 GB; this needs 64-bit reads");
         return;
     }
     if (v->maxtransfer && chunk > v->maxtransfer)
@@ -766,7 +801,8 @@ static void raw_part(struct volinfo *v)
         chunk = block;
     r.chunk = chunk;
     r.start = v->start;
-    r.limit = v->size > 64 * 1048576UL ? v->start + 64 * 1048576UL : v->start + v->size;
+    r.limit = v->start + (v->size > 64 * 1048576ULL ? 64 * 1048576ULL : v->size);
+    wide = r.limit > 0xFFFFFFFFULL;  /* past 4 GB: CMD_READ cannot address it */
     if (r.limit < r.start + chunk) {
         line2("SKIP", "disk_raw", "the partition is too small");
         return;
@@ -785,12 +821,21 @@ static void raw_part(struct volinfo *v)
     if (r.io && !OpenDevice((STRPTR)v->device, v->unit, (struct IORequest *)r.io, v->flags)) {
         struct bench_line b;
 
-        bl_start(&b);
-        bl_str(&b, "CMD_READ of ");
-        bl_ulong(&b, chunk);
-        bl_str(&b, " bytes a request from the partition's start, read only");
-        line2("INFO", "disk_raw", b.text);
-        measure("disk_raw", "B/s", run_raw, &r, 4, (r.limit - r.start) / chunk * 4, chunk);
+        r.cmd = CMD_READ;
+        if (wide)
+            r.cmd = read64_command(&r, block);
+        if (!r.cmd) {
+            line2("SKIP", "disk_raw", "the partition lies beyond 4 GB and the device knows no 64-bit "
+                                      "reads (NSCMD_TD_READ64 or TD_READ64)");
+        } else {
+            bl_start(&b);
+            bl_str(&b, r.cmd == CMD_READ ? "CMD_READ" : r.cmd == TD_READ64 ? "TD_READ64" : "NSCMD_TD_READ64");
+            bl_str(&b, " of ");
+            bl_ulong(&b, chunk);
+            bl_str(&b, " bytes a request from the partition's start, read only");
+            line2("INFO", "disk_raw", b.text);
+            measure("disk_raw", "B/s", run_raw, &r, 4, (ULONG)((r.limit - r.start) / chunk) * 4, chunk);
+        }
         CloseDevice((struct IORequest *)r.io);
     } else {
         line2("SKIP", "disk_raw", "the device did not open");

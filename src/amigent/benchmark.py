@@ -15,7 +15,8 @@ import re
 import time
 from pathlib import Path
 
-PARTS = ("cpu", "fpu", "chip", "fast", "disk", "gfx", "rtg")
+PARTS = ("cpu", "fpu", "chip", "fast", "disk", "gfx", "rtg", "net")
+AMIGA_PARTS = PARTS[:-1]  # net is measured from the PC
 MB = 1048576
 
 # what one loop of the CPU and FPU parts holds, as amigent-bench's DEF lines say
@@ -37,6 +38,11 @@ LABELS = {
     "gfx_screen_copy": "screen copy",
     "rtg_write": "card write",
     "rtg_read": "card read",
+    "net_down": "network to PC",
+    "net_up": "network to Amiga",
+    "net_down_packed": "to PC, packed",
+    "net_up_packed": "to Amiga, packed",
+    "net_rtt": "command round trip",
 }
 ORDER = list(LABELS)
 
@@ -96,7 +102,12 @@ def parse(text: str) -> dict:
 
 
 def value(part: str, r: dict) -> tuple[float, str]:
-    """The median in the unit people read: MB/s, or million operations a second."""
+    """The median in the unit people read: MB/s (KB/s for the network), ms, or
+    million operations a second."""
+    if r["unit"] == "B/s" and part.startswith("net_"):
+        return r["median"] / 1024, "KB/s"
+    if r["unit"] == "us":
+        return r["median"] / 1000, "ms"
     if r["unit"] == "B/s":
         return r["median"] / MB, "MB/s"
     if r["unit"] == "loops/s":
@@ -222,6 +233,8 @@ def changes(before: dict, after: dict) -> list[dict]:
         if part in OPS and not same_build:
             continue
         ratio = b["median"] / a["median"]
+        if a["unit"] == "us":
+            ratio = 1 / ratio if ratio else 0.0  # a longer time is a drop
         tolerance = max(TOLERANCE, spread(a) + spread(b))
         if abs(ratio - 1) > tolerance:
             out.append({"part": part, "ratio": ratio, "before": value(part, a), "after": value(part, b)})
@@ -232,9 +245,12 @@ def describe_changes(before: dict, after: dict) -> list[str]:
     moved = changes(before, after)
     lines = [f"Since the run of {before.get('date', '?')}:"]
     for m in moved:
-        word = "dropped" if m["ratio"] < 1 else "rose"
         (v0, unit), (v1, _) = m["before"], m["after"]
-        lines.append(f"  {LABELS.get(m['part'], m['part'])} {word} {abs(m['ratio'] - 1) * 100:.0f} %: "
+        if unit == "ms":
+            word = "got slower" if m["ratio"] < 1 else "got faster"
+        else:
+            word = "dropped" if m["ratio"] < 1 else "rose"
+        lines.append(f"  {LABELS.get(m['part'], m['part'])} {word} {abs(v1 / v0 - 1) * 100:.0f} %: "
                      f"{fmt(v0)} -> {fmt(v1)} {unit}")
     if not moved:
         lines.append("  nothing moved more than the runs' own spread (or 10 %)")
@@ -320,6 +336,7 @@ def explain(rec: dict) -> list[str]:
     if cr and cw and cr < cw * 0.5:
         out.append(f"Reading back from the card is slow ({fmt(cr)} MB/s against {fmt(cw)} writing): programs "
                    "that read the screen feel it.")
+    out += _explain_network(res)
     if "fpu" in skipped and skipped["fpu"] == "no FPU":
         out.append("No FPU: floating point runs in software, many times slower.")
     return out
@@ -349,7 +366,7 @@ def report(rec: dict, before: dict | None) -> str:
         if part in results:
             lines.append(f"  ({LABELS[part]}: {rec.get('defs', {}).get(part, '')}; times {OPS[part]} ops a loop. "
                          "The machine code depends on the build, so compare runs of one build.)")
-    lines.append("  (MB/s: 1 MB = 1048576 bytes; spread = (slowest to fastest run) / median)")
+    lines.append("  (MB/s: 1 MB = 1048576 bytes, KB/s: 1024 bytes; spread = (slowest to fastest run) / median)")
     for kind, text in rec.get("warnings", []):
         lines.append(f"Warning ({kind}): {text}")
     why = explain(rec)
@@ -377,7 +394,7 @@ def describe_history(runs: list[dict]) -> str:
                 vals.append(f"{p} {fmt(v)}")
         extra = f"; installed since: {', '.join(r['installed_since_last'])}" if r.get("installed_since_last") else ""
         lines.append(f"{r['date']} ({r.get('build')}): " + ", ".join(vals) + extra)
-    lines.append("(MB/s for memory, disk and graphics; million ops/s for cpu_int and fpu)")
+    lines.append("(MB/s for memory, disk and graphics; KB/s and ms for the network; million ops/s for cpu_int and fpu)")
     return "\n".join(lines)
 
 
@@ -408,7 +425,8 @@ def values_of(rec: dict) -> dict:
     return {p: value(p, r) for p, r in rec.get("results", {}).items()}
 
 
-UNITS = {p: ("M int ops/s" if p == "cpu_int" else "M FPU ops/s" if p == "fpu" else "MB/s") for p in ORDER}
+UNITS = {p: ("M int ops/s" if p == "cpu_int" else "M FPU ops/s" if p == "fpu" else "ms" if p == "net_rtt"
+             else "KB/s" if p.startswith("net_") else "MB/s") for p in ORDER}
 
 
 def reference_values(entry: dict) -> dict:
@@ -460,6 +478,104 @@ def check_parts(parts: str) -> str:
     if bad:
         raise ValueError(f"unknown part(s) {', '.join(bad)}; parts are {', '.join(PARTS)}")
     return ",".join(dict.fromkeys(words)) or ",".join(PARTS)
+
+
+# ---- the network, measured from the PC through amigentd's commands
+
+NET_FILE = "T:amigent-net.tmp"
+NET_MIN, NET_MAX = 4096, 4 * MB
+RTT_CALLS = 10
+
+
+def net_payload(size: int) -> bytes:
+    """Text that packs about 3:1, like the files people copy; the same for the same size."""
+    out, i = bytearray(), 0
+    while len(out) < size:
+        out += f"{i:06d} amigent line {(i * 7919) % 100003:06d} {'Workbench' if i % 3 else 'Kickstart'}\n".encode()
+        i += 1
+    return bytes(out[:size])
+
+
+def _stats(values: list[int], unit: str, work: int, ms: int) -> dict:
+    v = sorted(values)
+    n = len(v)
+    median = v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) // 2
+    return {"unit": unit, "median": median, "min": v[0], "max": v[-1], "runs": n, "work": work, "ms": ms}
+
+
+def measure_network(up, down, rtt, packing, seconds: float = 1.5, runs: int = 3, clock=time.monotonic):
+    """Both directions with and without packing, and the round trip of a small command.
+
+    up(data) writes NET_FILE, down() reads it back, rtt() is one small command,
+    packing(on) switches packing and says whether this link can pack. Returns
+    results and skipped parts in the shape parse() gives."""
+    results, skipped = {}, {}
+    target = max(0.2, seconds)
+
+    def timed(fn, *args):
+        t0 = clock()
+        out = fn(*args)
+        return max(clock() - t0, 1e-6), out
+
+    for packed in (False, True):
+        suffix = "_packed" if packed else ""
+        if not packing(packed):
+            skipped["net" + suffix] = "this link does not pack (amigentd before protocol 4, or packing off)"
+            continue
+        size = NET_MIN
+        while True:  # the size of one transfer that takes about target
+            took, _ = timed(up, net_payload(size))
+            if took >= target / 2 or size >= NET_MAX:
+                break
+            size = min(NET_MAX, max(size * 2, int(size * target / took)))
+        size = max(NET_MIN, min(NET_MAX, int(size * target / took)))
+        data = net_payload(size)
+        ups, downs, total = [], [], 0.0
+        for _ in range(runs):
+            took, _ = timed(up, data)
+            ups.append(round(size / took))
+            total += took
+            took, got = timed(down)
+            if got != data:
+                raise ValueError("the test file came back different")
+            downs.append(round(size / took))
+            total += took
+        ms = int(total * 1000 / (2 * runs))
+        results["net_up" + suffix] = _stats(ups, "B/s", size, ms)
+        results["net_down" + suffix] = _stats(downs, "B/s", size, ms)
+    packing(False)
+    times = []
+    for _ in range(runs):
+        t0 = clock()
+        for _ in range(RTT_CALLS):
+            rtt()
+        times.append(round((clock() - t0) * 1e6 / RTT_CALLS))
+    results["net_rtt"] = _stats(times, "us", RTT_CALLS, int(sum(times) * RTT_CALLS / 1000 / runs))
+    return results, skipped
+
+
+def _explain_network(res: dict) -> list[str]:
+    out = []
+    down, up = _v(res, "net_down"), _v(res, "net_up")  # KB/s
+    if down and up:
+        best = max(down, up) / 1024  # MB/s
+        local = next(((p, v) for p in ("disk_read", "fast_read", "chip_read") if (v := _v(res, p))), None)
+        if local and best < local[1] * 0.5:
+            out.append(f"The network is the limit for files between PC and Amiga: {fmt(down)} KB/s to the PC "
+                       f"and {fmt(up)} KB/s to the Amiga, while {LABELS[local[0]]} runs at {fmt(local[1])} MB/s.")
+        elif not local:
+            out.append(f"The line carries {fmt(down)} KB/s to the PC and {fmt(up)} KB/s to the Amiga.")
+    pdown = _v(res, "net_down_packed")
+    if down and pdown:
+        if pdown >= down * 1.3:
+            out.append(f"Packing helps on this line: {fmt(pdown)} against {fmt(down)} KB/s to the PC for text-like data.")
+        elif pdown < down * 0.8:
+            out.append(f"Packing slows transfers to the PC ({fmt(pdown)} against {fmt(down)} KB/s): the Amiga packs "
+                       "slower than the line carries.")
+    rtt = _v(res, "net_rtt")
+    if rtt and rtt >= 30:
+        out.append(f"Each command waits {fmt(rtt)} ms for its answer: many small commands cost more than their data.")
+    return out
 
 
 def now() -> str:
