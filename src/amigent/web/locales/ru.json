@@ -374,5 +374,7 @@
  "images_back": "Вернуть на Amiga",
  "images_back_going": "Возвращаю {path} …",
  "images_back_done": "{path} снова на Amiga; прежний файл сохранён.",
- "images_failed": "Не удалось прочитать образ: {error}"
+ "images_failed": "Не удалось прочитать образ: {error}",
+ "problem_long": "имя слишком длинное для файловой системы на Amiga",
+ "note_long_fs": "имя длиннее, чем обычно принимает файловая система (PFS3: 31 символ)"
 }

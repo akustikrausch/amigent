@@ -938,7 +938,16 @@ class Viewer:
         size = int(self._ctl(lambda: self.ctl.stat(path)).get("size", 0) or 0)
         if size > MAX_DOWNLOAD:
             raise AmigaError(f"{path} is larger than {MAX_DOWNLOAD >> 20} MB")
-        return self._ctl(lambda: self.ctl.read_file(path))
+        # One READ: its speed can change while it runs, a pause only before it starts.
+        pacer = pace.Pacer(self.host, self._limit(), pack.policy_for(roster.identity(self.host)).line,
+                           label=path, direction="get", total=size, files=1, pausable=False)
+        try:
+            data = self._ctl(lambda: self._with_pacer(pacer, lambda: self.ctl.read_file(path)))
+            pacer.advance(len(data), 1)
+            return data
+        finally:
+            pacer.finish()
+            self._show_transfers()
 
     # a backup image on this PC (#67): browse, take a file, bring one back
 

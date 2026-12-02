@@ -374,5 +374,7 @@
  "images_back": "Vrátiť do Amigy",
  "images_back_going": "Vraciam {path} …",
  "images_back_done": "{path} je späť v Amige; predchádzajúci súbor je odložený.",
- "images_failed": "Obraz sa nedá prečítať: {error}"
+ "images_failed": "Obraz sa nedá prečítať: {error}",
+ "problem_long": "názov je pre súborový systém na Amige pridlhý",
+ "note_long_fs": "názov dlhší, než súborový systém zvyčajne berie (PFS3: 31 znakov)"
 }

@@ -374,5 +374,7 @@
  "images_back": "Remettre sur l'Amiga",
  "images_back_going": "Remise de {path} …",
  "images_back_done": "{path} est de retour sur l'Amiga ; l'ancien fichier est conservé.",
- "images_failed": "Impossible de lire l'image : {error}"
+ "images_failed": "Impossible de lire l'image : {error}",
+ "problem_long": "le nom est trop long pour le système de fichiers de l’Amiga",
+ "note_long_fs": "nom plus long que ce que le système de fichiers accepte d’habitude (PFS3 : 31 caractères)"
 }

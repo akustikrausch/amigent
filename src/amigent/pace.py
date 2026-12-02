@@ -282,7 +282,7 @@ class Pacer:
 
     def __init__(self, host: str, limit: Limit, line, *, label: str = "", direction: str = "put",
                  total: int = 0, files: int = 0, clock: Clock | None = None,
-                 board_: Board | None = None, signals_: Signals | None = None):
+                 board_: Board | None = None, signals_: Signals | None = None, pausable: bool = True):
         self.id = secrets.token_hex(4)
         self.host = roster_key(host)
         self.limit = limit
@@ -295,6 +295,7 @@ class Pacer:
         self.done = 0  # payload bytes finished
         self.wire = 0  # bytes on the wire so far
         self.paused = False
+        self.pausable = pausable  # False: one request only, which a pause cannot split
         self.clock = clock or Clock()
         self.board = board_ or board
         self.signals = signals_ or signals
@@ -391,7 +392,7 @@ class Pacer:
                     self._polite = None
                 except ValueError:
                     pass
-            if "paused" in control:
+            if "paused" in control and self.pausable:
                 self.paused = bool(control["paused"])
         self.board.publish(self.describe(now))
 
@@ -411,7 +412,8 @@ class Pacer:
                 "files_done": self.files_done, "wire": self.wire,
                 "kbs": round(0.0 if self.paused else self.kbs(now), 1),
                 "limit": self.limit.text(), "allowed_kbs": None if rate is None else round(rate / 1024, 1),
-                "reason": self.reason, "paused": self.paused, "state": self.state,
+                "reason": self.reason, "paused": self.paused, "pausable": self.pausable,
+                "state": self.state,
                 "pid": os.getpid(), "at": self.clock.wall()}
 
     def finish(self) -> None:

@@ -374,5 +374,7 @@
  "images_back": "Przywróć na Amigę",
  "images_back_going": "Przywracanie {path} …",
  "images_back_done": "{path} jest znów na Amidze; poprzedni plik zachowano.",
- "images_failed": "Nie można odczytać obrazu: {error}"
+ "images_failed": "Nie można odczytać obrazu: {error}",
+ "problem_long": "nazwa jest za długa dla systemu plików na Amidze",
+ "note_long_fs": "nazwa dłuższa, niż system plików zwykle przyjmuje (PFS3: 31 znaków)"
 }

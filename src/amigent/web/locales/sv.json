@@ -374,5 +374,7 @@
  "images_back": "Tillbaka till Amigan",
  "images_back_going": "Lägger tillbaka {path} …",
  "images_back_done": "{path} är tillbaka på Amigan; den tidigare filen finns kvar.",
- "images_failed": "Avbilden kunde inte läsas: {error}"
+ "images_failed": "Avbilden kunde inte läsas: {error}",
+ "problem_long": "namnet är för långt för filsystemet på Amigan",
+ "note_long_fs": "namnet är längre än filsystemet brukar ta (PFS3: 31 tecken)"
 }

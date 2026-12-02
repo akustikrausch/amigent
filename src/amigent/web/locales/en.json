@@ -374,5 +374,7 @@
  "images_back": "Back to the Amiga",
  "images_back_going": "Bringing {path} back …",
  "images_back_done": "{path} is back on the Amiga; the previous file is kept.",
- "images_failed": "The image could not be read: {error}"
+ "images_failed": "The image could not be read: {error}",
+ "problem_long": "the name is too long for the file system on the Amiga",
+ "note_long_fs": "name longer than the file system usually takes (PFS3: 31 characters)"
 }

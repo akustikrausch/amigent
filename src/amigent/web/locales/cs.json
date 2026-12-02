@@ -374,5 +374,7 @@
  "images_back": "Vrátit do Amigy",
  "images_back_going": "Vracím {path} …",
  "images_back_done": "{path} je zpět v Amize; předchozí soubor je uschován.",
- "images_failed": "Obraz nelze přečíst: {error}"
+ "images_failed": "Obraz nelze přečíst: {error}",
+ "problem_long": "název je pro souborový systém na Amize příliš dlouhý",
+ "note_long_fs": "název delší, než souborový systém obvykle bere (PFS3: 31 znaků)"
 }

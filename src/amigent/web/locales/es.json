@@ -374,5 +374,7 @@
  "images_back": "Devolver al Amiga",
  "images_back_going": "Devolviendo {path} …",
  "images_back_done": "{path} vuelve a estar en el Amiga; el archivo anterior se conserva.",
- "images_failed": "No se pudo leer la imagen: {error}"
+ "images_failed": "No se pudo leer la imagen: {error}",
+ "problem_long": "el nombre es demasiado largo para el sistema de archivos del Amiga",
+ "note_long_fs": "nombre más largo de lo que suele aceptar el sistema de archivos (PFS3: 31 caracteres)"
 }

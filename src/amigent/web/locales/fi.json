@@ -374,5 +374,7 @@
  "images_back": "Takaisin Amigalle",
  "images_back_going": "Palautetaan {path} …",
  "images_back_done": "{path} on taas Amigalla; aiempi tiedosto on tallessa.",
- "images_failed": "Levykuvaa ei voitu lukea: {error}"
+ "images_failed": "Levykuvaa ei voitu lukea: {error}",
+ "problem_long": "nimi on liian pitkä Amigan tiedostojärjestelmälle",
+ "note_long_fs": "nimi on pidempi kuin tiedostojärjestelmä yleensä ottaa (PFS3: 31 merkkiä)"
 }

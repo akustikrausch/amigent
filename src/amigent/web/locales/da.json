@@ -374,5 +374,7 @@
  "images_back": "Tilbage til Amigaen",
  "images_back_going": "Bringer {path} tilbage …",
  "images_back_done": "{path} er tilbage på Amigaen; den hidtidige fil er gemt.",
- "images_failed": "Aftrykket kunne ikke læses: {error}"
+ "images_failed": "Aftrykket kunne ikke læses: {error}",
+ "problem_long": "navnet er for langt til filsystemet på Amigaen",
+ "note_long_fs": "navnet er længere end filsystemet normalt tager (PFS3: 31 tegn)"
 }

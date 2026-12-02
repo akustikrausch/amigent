@@ -374,5 +374,7 @@
  "images_back": "Amiga'ya geri koy",
  "images_back_going": "{path} geri getiriliyor …",
  "images_back_done": "{path} yeniden Amiga'da; önceki dosya saklandı.",
- "images_failed": "Kalıp okunamadı: {error}"
+ "images_failed": "Kalıp okunamadı: {error}",
+ "problem_long": "ad, Amiga’daki dosya sistemi için fazla uzun",
+ "note_long_fs": "ad, dosya sisteminin genelde aldığından uzun (PFS3: 31 karakter)"
 }
