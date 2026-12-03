@@ -30,8 +30,9 @@ POS = "RAM:pointer-test.pos"
 
 
 def read_pos(cmd) -> tuple[int, int, int]:
-    """The test program rewrites the file ten times a second; now and then it is in use."""
-    for _ in range(10):
+    """The test program rewrites the file ten times a second; now and then it is in use,
+    and on a busy 68000 for a while."""
+    for _ in range(30):
         try:
             x, y, top = (int(v) for v in cmd.read_file(POS).split())
             return x, y, top
@@ -70,19 +71,21 @@ def main() -> int:
             print(f"{name:14} the test program did not start")
             wrong += 1
             continue
-        for x, y in ((10, 20), (w // 2, h // 2), (w - 5, h - 40)):
-            screen.move(x, y)
-            time.sleep(0.6)
-            gx, gy, gtop = read_pos(cmd)
-            last = 255 - gtop if gtop else None  # a 256-line display's last visible row
-            ok = (gx, gy) == (x, y) or (last is not None and y > last and (gx, gy) == (x, last))
-            wrong += not ok
-            print(f"{name:14} sent {x:4},{y:4}  got {gx:4},{gy:4}  {'ok' if ok else 'WRONG'}")
-        cmd.exec("Status >T:pointer-test.pid COMMAND " + test)
-        pid = cmd.read_file("T:pointer-test.pid").decode().strip()
-        if pid:
-            cmd.exec(f"Break {pid} C")
-        time.sleep(1)
+        try:
+            for x, y in ((10, 20), (w // 2, h // 2), (w - 5, h - 40)):
+                screen.move(x, y)
+                time.sleep(0.6)
+                gx, gy, gtop = read_pos(cmd)
+                last = 255 - gtop if gtop else None  # a 256-line display's last visible row
+                ok = (gx, gy) == (x, y) or (last is not None and y > last and (gx, gy) == (x, last))
+                wrong += not ok
+                print(f"{name:14} sent {x:4},{y:4}  got {gx:4},{gy:4}  {'ok' if ok else 'WRONG'}")
+        finally:  # also after an error: a test program left running writes the file for the next run
+            cmd.exec("Status >T:pointer-test.pid COMMAND " + test)
+            pid = cmd.read_file("T:pointer-test.pid").decode().strip()
+            if pid:
+                cmd.exec(f"Break {pid} C")
+            time.sleep(1)
     print("all right" if not wrong else f"{wrong} wrong")
     return 1 if wrong else 0
 
