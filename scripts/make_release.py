@@ -192,7 +192,7 @@ NEW IN THIS VERSION
   up after 20 seconds, and the agent names the stuck handler and requester.
 - A map of every disk with its partitions, and backups of a disk or
   partition to an image on the PC that fetch only what changed. Read only,
-  and only where amigentd is started with ALLOWDISKS.
+  and off until amigent-setup --allow-disks switches it on.
 - Disk images on the PC can be browsed, searched and compared with the
   Amiga; a test twin starts a copy of an Amiga in WinUAE.
 - A benchmark with a history, to see what a change did.
@@ -205,7 +205,9 @@ NEW IN THIS VERSION
   bug report needs, with a preview.
 - Writing files is safer on a failing or full disk.
 - Programs started from Workbench show up in the list of loaded programs.
-- Thanks to reinauer for the update trial.
+
+Thanks to reinauer for the update trial.
+
 
 TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
 
@@ -216,7 +218,8 @@ and keys are carried out at once, even while a picture is still on its way.
   68000 at 7 MHz, 640x256:  whole screen 0.6-1.0 s, unchanged 80 ms,
                             under 10% of the CPU while the PC watches
   68020 at 14 MHz:          whole screen 0.1 s, 2-3% of the CPU
-  1920x1080 RTG on a plipbox (about 50 KB/s): whole screen about 3 s
+  1920x1080 RTG on a plipbox (about 50 KB/s): first picture 1.9 s,
+                            a typed line 0.2 s, unchanged 7 ms
 
 
 INSTALLATION
@@ -433,7 +436,7 @@ programs on the Amiga.
 - A hanging file system no longer holds amigentd up; the agent names
   the stuck handler.
 - A map of every disk, and disk backups to the PC that fetch only what
-  changed. Read only, and only with ALLOWDISKS.
+  changed. Read only, and off until amigent-setup --allow-disks.
 - Disk images on the PC can be browsed and compared; a test twin runs
   a copy of the Amiga in WinUAE.
 - A benchmark with a history.
@@ -441,6 +444,8 @@ programs on the Amiga.
 - Copies show their plan first and can be limited in speed.
 - Updates try the new amigentd before they stop the old one.
 - Writing files is safer on a failing or full disk.
+- Keys go into the system's own key store on the PC; a problem report
+  collects what a bug report needs.
 
 All tools are listed in the guide on the project page.
 """),
@@ -454,14 +459,22 @@ The key on the PC and S:amigent.key on the Amiga differ. Run
 "amigentd SETUP" on the Amiga and amigent-setup on the PC again.
 
 @{b}The remote desktop keeps trying@{ub}
-From 1.4.0 the page and the terminal say why. Small things work but a
-whole screen never arrives: a network driver that drops large packets.
+The page and the terminal say why. If small things work but a whole
+screen never arrives, the network driver drops large packets.
 
 @{b}A new window doesn't open@{ub}
 A menu or a popup is open and holds Intuition up. Press Esc.
 
 @{b}After an update the new tools are missing@{ub}
 Restart the AI app; it reads the list of tools when it starts.
+
+@{b}A disk map or backup says it is not allowed@{ub}
+Reading disks block by block is off until you allow it on the PC with
+"amigent-setup --allow-disks". It adds ALLOWDISKS to the start line.
+
+@{b}The Amiga froze or restarted@{ub}
+Ask the agent what happened: amigentd keeps a flight recorder of the
+last minutes, and the agent reads it after the restart.
 
 More in the FAQ on the project page.
 """),

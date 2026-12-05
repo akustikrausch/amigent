@@ -141,6 +141,8 @@ working as before; the new features need both.
 
 - An Amiga with AmigaOS 2.04 or newer, any CPU from the 68000 on, a network connection
   (a plipbox on the parallel port is enough) and a TCP/IP stack such as Roadshow.
+  An encrypted connection needs OS 3.0 and AmiSSL 5.1 or newer; updating at the
+  Amiga itself needs ARexx (RexxMast).
 - A PC or Mac with Windows, macOS or Linux and Python 3.10 or newer.
 
 ## What you can ask for
@@ -200,6 +202,8 @@ All numbers, how they were taken and how to repeat them are in
 
 ## Good to know
 
+### Everyday use
+
 - **New address after a restart?** Amigent finds the Amiga again by itself. It
   takes only the one that proves to be yours.
 - **Several Amigas?** `amigent-viewer` opens **Your Amigas**, with a machine
@@ -209,22 +213,31 @@ All numbers, how they were taken and how to repeat them are in
   window there that lists, line by line, what the agent is doing.
 - **Trying out software?** The agent can record an installation and take it
   back completely, and fetch programs from Aminet straight from the PC.
+- **Big copies?** The agent shows the plan first, and copies can be limited
+  in speed; on a slow line they give way while you use the remote desktop.
+- **Which output is the picture on?** With a graphics card, a chipset screen in
+  front is on the Amiga's own video output; Amigent says so.
+
+### When something goes wrong
+
+- **A hang, a stutter, a guru?** The agent tells what a task waits for, who
+  holds a lock, how much CPU each task takes, and what a guru code means.
+- **After a freeze or a restart**, amigentd's flight recorder shows the agent
+  what ran, what waited and what ran short in the minutes before. A disk that
+  stops answering no longer holds amigentd up; the agent names the handler.
+- **Slower than before?** `amiga_benchmark` measures CPU, memory, disk,
+  graphics and network and keeps a history, so a change shows up in numbers.
+- **A WHDLoad game running?** It switches the Amiga's system off, and the
+  network with it. Amigent says so instead of reporting a crash, and with a USB
+  HDMI capture stick it shows the Amiga's own video output meanwhile. See
+  [Programs without the OS](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#programs-without-the-os).
+- **After a big OS update**, `amigent-repair` puts back what the update removed.
+
+### Developing and testing
+
 - **Developing for the Amiga?** The agent builds and runs your program and
   reads its kprintf and Enforcer output, and keeps a copy of a growing log on
   the PC that survives a crash.
-- **A hang, a stutter, a guru?** The agent tells what a task waits for, who
-  holds a lock, how much CPU each task takes, and what a guru code means.
-  amigentd keeps a flight recorder of the last minutes, so after a freeze or a
-  restart the agent sees what came before, and a disk that stops answering
-  no longer holds amigentd up.
-- **Backing up a disk?** The agent maps every disk and partition and copies a
-  whole disk or one partition into an image on the PC that WinUAE opens; the
-  next backup only fetches what changed. This reads disks block by block, so
-  it stays off until you allow it with `amigent-setup --allow-disks`.
-- **Slower than before?** `amiga_benchmark` measures CPU, memory, disk,
-  graphics and network and keeps a history, so a change shows up in numbers.
-- **Big copies?** The agent shows the plan first, and copies can be limited
-  in speed; on a slow line they give way while you use the remote desktop.
 - **Running a test or a benchmark?** *Pause the picture* in the remote desktop
   (or `PAUSE` by ARexx) gives the Amiga's CPU back to it for a while; mouse,
   keys and files keep working.
@@ -232,18 +245,23 @@ All numbers, how they were taken and how to repeat them are in
   JIT settings while the Amiga runs, and changes boot options or updates Emu68
   on the SD card with a backup and a way back. See
   [docs/EMU68.md](https://github.com/akustikrausch/amigent/blob/main/docs/EMU68.md).
-- **A WHDLoad game running?** It switches the Amiga's system off, and the
-  network with it. Amigent says so instead of reporting a crash, and with a USB
-  HDMI capture stick it shows the Amiga's own video output meanwhile. See
-  [Programs without the OS](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#programs-without-the-os).
-- **After a big OS update**, `amigent-repair` puts back what the update removed.
-- **Which output is the picture on?** With a graphics card, a chipset screen in
-  front is on the Amiga's own video output; Amigent says so.
-- **Only looking?** `AMIGENT_READ_ONLY=1` gives the AI agent nothing but tools
-  that change nothing, and `AMIGENT_REQUIRE_TLS=1` allows no unencrypted line.
+
+### Disks and backups
+
+- **Backing up a disk?** The agent maps every disk and partition and copies a
+  whole disk or one partition into an image on the PC that WinUAE opens; the
+  next backup only fetches what changed. Images on the PC can be browsed,
+  searched and compared with the Amiga.
+- This reads disks block by block, so it stays off until you allow it with
+  `amigent-setup --allow-disks`. It never writes to the Amiga's disks.
+
+### Safety
+
 - **Safe at home.** A key keeps other computers on the network out, and the
   connection can be encrypted. The keys stay in your system's own key store
   where there is one. Don't open the Amiga to the internet.
+- **Only looking?** `AMIGENT_READ_ONLY=1` gives the AI agent nothing but tools
+  that change nothing, and `AMIGENT_REQUIRE_TLS=1` allows no unencrypted line.
 
 <p align="center"><img src="https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/monitor.png" width="772" alt="amigent-monitor on the Amiga: the agent's tool calls, commands and screen reads line by line, next to link, traffic and memory figures"></p>
 
