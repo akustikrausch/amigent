@@ -3,7 +3,7 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
-## 1.7.0 (2026-12-03)
+## 1.7.0 (2026-12-06)
 
 - Flight recorder: amigentd keeps a ring of snapshots (load per task with priorities,
   tasks that got no time, free memory, front screen and window, the last request, open
