@@ -52,7 +52,6 @@
 #include <proto/rexxsyslib.h>
 #include <proto/commodities.h>
 #include <libraries/commodities.h>
-#include <clib/alib_protos.h>
 #include <rexx/storage.h>
 #include <rexx/errors.h>
 #include <netinet/tcp.h>
@@ -12382,9 +12381,18 @@ static void cx_open(void)
         cx_close();
         return;
     }
-    if (hands_key[0] && (hot = HotKey((STRPTR)hands_key, cx_port, CX_HANDSKEY))) {
+    /* amiga.lib's HotKey(), spelt out: not every build links amiga.lib. A filter for
+     * the keys, a sender that tells us, a translator that swallows the keys. */
+    if (hands_key[0] && (hot = CreateCxObj(CX_FILTER, (LONG)hands_key, 0))) {
+        CxObj *tell = CreateCxObj(CX_SEND, (LONG)cx_port, CX_HANDSKEY);
+        CxObj *eat = CreateCxObj(CX_TRANSLATE, 0, 0);
+
+        if (tell)
+            AttachCxObj(hot, tell);
+        if (eat)
+            AttachCxObj(hot, eat);
         AttachCxObj(cx_broker, hot);
-        if (CxObjError(hot)) {
+        if (!tell || !eat || CxObjError(hot)) {
             mon_say('E', "HANDSKEY not understood:", hands_key);
             hands_key[0] = 0;
         }
