@@ -22,7 +22,7 @@ typedef int32_t LONG;
 typedef uint32_t ULONG;
 typedef uint8_t UBYTE;
 """
-PARTS = ["to332", "to332_at", "islot", "tables_init", "rgb_to_332", "packbits",
+PARTS = ["Q7", "Q3", "to332", "to332_at", "islot", "tables_init", "rgb_to_332", "packbits",
          "idx_row1", "idx_row2", "idx_row4", "IDX_PIXEL", "idx_colours", "index_tile"]
 
 
@@ -79,7 +79,9 @@ def rows_of(rnd, w, h, colours, run):
 def test_rgb332_matches_the_formula(tiles):
     rgb = bytes(range(256)) * 3 + bytes(random.Random(1).getrandbits(8) for _ in range(30000))
     rgb = rgb[:len(rgb) // 3 * 3]
-    want = bytes((r >> 5) | (g >> 5 << 3) | (b & 0xC0) for r, g, b in zip(rgb[0::3], rgb[1::3], rgb[2::3]))
+    def q(v, top):
+        return (v * top + 127) // 255
+    want = bytes(q(r, 7) | q(g, 7) << 3 | q(b, 3) << 6 for r, g, b in zip(rgb[0::3], rgb[1::3], rgb[2::3]))
     assert run(tiles, "conv", data=rgb) == want
 
 
@@ -112,3 +114,13 @@ def test_indexed_tiles_decode_to_their_pixels(tiles, colours):
 def test_seventeen_colours_are_not_indexed(tiles):
     pixels = bytes(range(17)) * 200
     assert run(tiles, "index", "40", "85", data=pixels) == b""
+
+
+def test_rgb332_has_no_colour_cast(tiles):
+    """#84: greys stay grey on average; cutting the low bits off made them green-yellow and dark."""
+    greys = bytes(v for v in range(256) for _ in range(3))
+    out = run(tiles, "conv", data=greys)
+    spread = [(o & 7) * 255 / 7 - v for o, v in zip(out, range(256))]
+    blue = [(o >> 6) * 255 / 3 - v for o, v in zip(out, range(256))]
+    assert abs(sum(spread) / 256) < 3 and abs(sum(blue) / 256) < 3
+    assert out[0] == 0 and out[255] == 0xFF

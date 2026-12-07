@@ -26,9 +26,9 @@ _RUN3 = re.compile(rb"(...)\1*", re.S)
 def rgb332(picture: Image.Image) -> bytes:
     """The screen as amigentd sees it: one byte per pixel, rrr in bits 0-2."""
     r, g, b = picture.convert("RGB").split()
-    r = r.point(lambda v: v >> 5)
-    g = g.point(lambda v: (v >> 5) << 3)
-    b = b.point(lambda v: (v >> 6) << 6)
+    r = r.point(lambda v: (v * 7 + 127) // 255)
+    g = g.point(lambda v: (v * 7 + 127) // 255 << 3)
+    b = b.point(lambda v: (v * 3 + 127) // 255 << 6)
     return ImageChops.add(ImageChops.add(r, g), b).tobytes()
 
 

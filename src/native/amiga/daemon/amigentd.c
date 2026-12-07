@@ -821,12 +821,19 @@ static struct Screen *front(ULONG *lock)
     return scr;
 }
 
-#define rgb332(r, g, b) ((UBYTE)(((r) >> 5) | ((g) >> 5 << 3) | ((b) & 0xC0)))
+/* RGB888 to RGB332 to the nearest level: rrr in bits 0-2, ggg in 3-5, bb in 6-7.
+ * The PC spreads the levels over 0..255 again (k * 255 / 7, k * 255 / 3), so
+ * cutting the low bits off instead would darken every colour by half a level,
+ * blue by twice as much as red and green: a green-yellow cast and black
+ * shadows on graphics card screens (#84). */
+#define Q7(v) ((UBYTE)(((ULONG)(v) * 7 + 127) / 255))
+#define Q3(v) ((UBYTE)(((ULONG)(v) * 3 + 127) / 255))
+#define rgb332(r, g, b) ((UBYTE)(Q7(r) | Q7(g) << 3 | Q3(b) << 6))
 
-/* rgb332() through lookups for red and green, 256 bytes each; blue is a mask
- * anyway (#43). The tables reach rgb_to_332() through a pointer, so the
- * compiler keeps them in a register instead of loading the address a pixel. */
-static UBYTE to332[2 * 256];
+/* rgb332() through a lookup a component, 256 bytes each (#43). The tables
+ * reach rgb_to_332() through a pointer, so the compiler keeps them in a
+ * register instead of loading the address a pixel. */
+static UBYTE to332[3 * 256];
 static UBYTE *to332_at;
 static UBYTE islot[256];  /* index_tile(): colour to index, 0xFF for none, so again after each tile */
 
@@ -836,8 +843,9 @@ static void tables_init(void)
 
     for (i = 0; i < 256; i++) {
         islot[i] = 0xFF;
-        to332[i] = (UBYTE)(i >> 5);
-        to332[256 + i] = (UBYTE)(i >> 5 << 3);
+        to332[i] = Q7(i);
+        to332[256 + i] = (UBYTE)(Q7(i) << 3);
+        to332[512 + i] = (UBYTE)(Q3(i) << 6);
     }
     to332_at = to332;
 }
@@ -845,13 +853,13 @@ static void tables_init(void)
 /* n RGB888 pixels to RGB332. */
 static void rgb_to_332(const UBYTE *src, UBYTE *dst, LONG n)
 {
-    const UBYTE *r = to332_at, *g = r + 256;
+    const UBYTE *r = to332_at, *g = r + 256, *b = r + 512;
     UBYTE *end = dst + n, c;
 
     while (dst < end) {
         c = r[*src++];
         c |= g[*src++];
-        *dst++ = c | (*src++ & 0xC0);
+        *dst++ = c | b[*src++];
     }
 }
 
@@ -1228,7 +1236,7 @@ static void zz_open(void)
         return;
     }
     for (i = 0; i < 0x10000; i++)  /* rgb332() of the RGB888 the card made the RGB565 of */
-        zz.lut[i] = (UBYTE)(i >> 13 | (i >> 5 & 0x38) | (i << 3 & 0xC0));
+        zz.lut[i] = rgb332((i >> 11) * 255 / 31, (i >> 5 & 63) * 255 / 63, (i & 31) * 255 / 31);
 }
 
 /* Buffers for another geometry: all gone. */
