@@ -50,6 +50,8 @@ Versions follow [semver](https://semver.org). The number lives in
 - amigentd speaks protocol 7: HANDS (58), status `3` for "not your turn", and
   `h` = 1 on input from a person. Older PCs and older amigentds keep working
   together as before.
+- `bin/amigentd.080`, the build for a Vampire's 68080, is current again; it had stayed
+  at 1.4.0.
 - A screen connection no longer sends an empty FRAME to find out about planar
   pictures on protocol 4 and newer, and amigentd does not wake the ZZ9000's
   encoder for an empty region; on an A4000 with a ZZ9000 that probe reset the
