@@ -6,6 +6,8 @@
  *   amigent-status [PORT <name>]
  *
  * PORT names the ARexx port, default AMIGENT. From Workbench: tool type PORT.
+ * With amigentd 1.8.0 it also shows whose turn it is, and its button (or the
+ * H key) keeps every AI agent's hands off, and lets them go on again.
  * MIT licence, see LICENSE.
  */
 
@@ -28,7 +30,7 @@
 #include <proto/icon.h>
 #include <string.h>
 
-const char version[] = "$VER: amigent-status 1.1.1 (03.11.2026)";
+const char version[] = "$VER: amigent-status 1.8.0 (07.12.2026)";
 
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
@@ -40,6 +42,7 @@ struct RxsLib *RexxSysBase;
 #define REFRESH_SECS 2
 
 static char port_name[32] = "AMIGENT";
+static BOOL turns_known, hands_off;  /* amigentd 1.8.0 answers HANDS */
 static char lines[LINES][LINE_LEN];
 static struct Node nodes[LINES];
 static struct List list;
@@ -180,6 +183,66 @@ static void span(LONG secs, char *out)
     }
 }
 
+/* One tab-separated field of a HANDS line into buf; p moves past it. */
+static const char *cut(const char *p, char *buf, LONG size)
+{
+    LONG i = 0;
+
+    while (*p && *p != '\t' && *p != '\n') {
+        if (i < size - 1)
+            buf[i++] = *p;
+        p++;
+    }
+    buf[i] = 0;
+    return *p == '\t' ? p + 1 : p;
+}
+
+/* Whose turn it is (amigentd 1.8.0): HANDS says it in lines of fields. */
+static void turn_lines(LONG *n, LONG *args)
+{
+    static char hands[1536];
+    char kind[12], f1[44], f2[44], f3[12], f4[12], f5[12], why[64];
+    const char *p;
+    BOOL anyone = FALSE;
+
+    turns_known = hands_off = FALSE;
+    if (!ask("HANDS", hands, sizeof(hands)))
+        return;  /* an amigentd before 1.8.0 */
+    turns_known = TRUE;
+    for (p = hands; *p; ) {
+        p = cut(p, kind, sizeof(kind));
+        p = cut(p, f1, sizeof(f1));
+        p = cut(p, f2, sizeof(f2));
+        p = cut(p, f3, sizeof(f3));
+        p = cut(p, f4, sizeof(f4));
+        p = cut(p, f5, sizeof(f5));
+        p = cut(p, why, sizeof(why));
+        while (*p && *p != '\n')
+            p++;
+        if (*p)
+            p++;
+        if (!strcmp(kind, "handsoff") && f1[0] == '1') {
+            hands_off = TRUE;
+            add_line(n, "Hands off: the AI agents wait", args);
+        } else if (!strcmp(kind, "turn")) {
+            anyone = TRUE;
+            args[0] = (LONG)f1;
+            args[1] = to_num(f4);
+            add_line(n, "Turn: %s, %ld s left", args);
+            if (why[0]) {
+                args[0] = (LONG)why;
+                add_line(n, "  %s", args);
+            }
+        } else if (!strcmp(kind, "line")) {
+            args[0] = to_num(f1);
+            args[1] = (LONG)f2;
+            add_line(n, "  #%ld in line: %s", args);
+        }
+    }
+    if (!anyone && !hands_off)
+        add_line(n, "Nobody has a turn: the agents may act", args);
+}
+
 /* Asks STATUS and CLIENTS and turns the answers into list lines. */
 static void gather(void)
 {
@@ -214,6 +277,7 @@ static void gather(void)
     args[1] = to_num(field(status, "channels", b, sizeof(b)));
     args[2] = to_num(field(status, "tls_clients", c, sizeof(c)));
     add_line(&n, "Screen %ld, command channels %ld, TLS %ld", args);
+    turn_lines(&n, args);
     add_line(&n, "", args);
     if (!clients[0]) {
         add_line(&n, "Nobody connected.", args);
@@ -305,16 +369,25 @@ int main(int argc, char **argv)
     lv = gad = CreateGadget(LISTVIEW_KIND, gad, &ng, GTLV_Labels, (ULONG)&list, GTLV_ReadOnly, TRUE, TAG_END);
     if (!gad)
         goto out;
+    /* Hands off for every AI agent, or on again: the same as the hotkey. */
+    ng.ng_TopEdge += height + 4;
+    ng.ng_Height = fh + 6;
+    ng.ng_GadgetText = (UBYTE *)"_Hands off / on";
+    ng.ng_GadgetID = 2;
+    ng.ng_Flags = PLACETEXT_IN;
+    if (!(gad = CreateGadget(BUTTON_KIND, gad, &ng, GT_Underscore, '_', TAG_END)))
+        goto out;
     win = OpenWindowTags(NULL,
                          WA_Title, (ULONG)"Amigent",
                          WA_ScreenTitle, (ULONG)(version + 6),
                          WA_PubScreen, (ULONG)scr,
                          WA_InnerWidth, width,
-                         WA_InnerHeight, height + 4,
+                         WA_InnerHeight, height + 4 + fh + 6 + 4,
                          WA_Gadgets, (ULONG)glist,
                          WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE,
                          WA_Activate, TRUE, WA_SimpleRefresh, TRUE,
-                         WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_REFRESHWINDOW | IDCMP_VANILLAKEY | LISTVIEWIDCMP,
+                         WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_REFRESHWINDOW | IDCMP_VANILLAKEY |
+                                   LISTVIEWIDCMP | BUTTONIDCMP,
                          TAG_END);
     UnlockPubScreen(NULL, scr);
     scr = NULL;
@@ -349,6 +422,13 @@ int main(int argc, char **argv)
                 GT_ReplyIMsg(im);
                 if (cls == IDCMP_CLOSEWINDOW || (cls == IDCMP_VANILLAKEY && (code == 27 || code == 'q')))
                     done = TRUE;
+                else if ((cls == IDCMP_GADGETUP || (cls == IDCMP_VANILLAKEY && (code | 0x20) == 'h')) &&
+                         turns_known) {
+                    char answer[16];
+                    ask(hands_off ? "HANDSON" : "HANDSOFF", answer, sizeof(answer));
+                    if (timer_on && !CheckIO((struct IORequest *)treq))
+                        AbortIO((struct IORequest *)treq);  /* show it at once */
+                }
                 else if (cls == IDCMP_REFRESHWINDOW) {
                     GT_BeginRefresh(win);
                     GT_EndRefresh(win, TRUE);

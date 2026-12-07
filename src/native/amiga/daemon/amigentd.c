@@ -176,7 +176,7 @@ enum {
 #define CMD_HANDS 58   /* whose turn it is; "hands=1" in SYSINFO, protocol 7 (1.8.0) */
 #define INPUT_PERSON 1 /* h of an input command: a person at the remote desktop did it (1.8.0) */
 
-const char version[] = "$VER: amigentd 1.7.0 (30.11.2026)";
+const char version[] = "$VER: amigentd 1.8.0 (07.12.2026)";
 
 static void mon_say(UBYTE kind, const char *what, const char *arg);
 static BOOL emu68_present(void);
