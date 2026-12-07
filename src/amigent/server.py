@@ -4612,8 +4612,13 @@ def amiga_menu_select(path: str) -> str:
 
 
 @mcp.tool()
-def amiga_click(x: int, y: int, button: str = "left", double: bool = False, window: str = "") -> str:
+def amiga_click(x: int, y: int, button: str = "left", double: bool = False, window: str = "",
+                hardware: bool = False) -> str:
     """Click at screen pixels. button is left, right or middle.
+
+    hardware=True (amigentd 1.8.0, left and right) presses the button through the
+    mouse port's own pins, for programs that read the hardware and miss the
+    usual clicks: ProTracker, many games and demos. Intuition sees it as well.
 
     window, an id from amiga_windows or part of a title, clicks only if that
     window is frontmost at the place: for a window that may have closed, moved
@@ -4630,8 +4635,11 @@ def amiga_click(x: int, y: int, button: str = "left", double: bool = False, wind
         if not wanted:
             raise AmigaError(f"no window matches {window!r} any more; nothing was clicked")
         _on_top(tree, wanted, x, y)
-    _with_screen(lambda: _session().screen.click(x, y, button, double))
-    return f"clicked {button} at ({x},{y})"
+    if hardware and button == "middle":
+        raise AmigaError("hardware clicks are left or right; the middle button has no such pin")
+    _with_screen(lambda: _session().screen.click(x, y, button, double, hardware) if hardware
+                 else _session().screen.click(x, y, button, double))
+    return f"clicked {button} at ({x},{y})" + (" through the mouse port" if hardware else "")
 
 
 @mcp.tool()
@@ -4642,21 +4650,25 @@ def amiga_mouse_move(x: int, y: int) -> str:
 
 
 @mcp.tool()
-def amiga_button(button: str = "left", down: bool = True) -> str:
+def amiga_button(button: str = "left", down: bool = True, hardware: bool = False) -> str:
     """Press (down=True) or release (down=False) one mouse button on its own.
 
     For long presses and drags with stops on the way; release it again afterwards.
     Buttons arrive as input events, as a mouse's do for Intuition and every
     program that reads input. Programs that read the button straight from the
-    hardware (left: CIA-A $BFE001 bit 6; right/middle: POTGO), such as
-    ProTracker, many games and demos, don't see them: amigentd doesn't drive
-    those port pins, as that could fight a real mouse's button. Use keys
-    there, or a real mouse.
+    hardware (left: CIA-A $BFE001 bit 6; right: POTGO), such as ProTracker,
+    many games and demos, don't see those: for them hardware=True (amigentd
+    1.8.0, left and right) presses the button through the mouse port's own
+    pins. amigentd only pulls the line low, as the button does, and never
+    drives it high, so a real mouse on the port is never fought.
     """
     if button not in ("left", "right", "middle"):
         raise AmigaError("button must be left, right or middle")
-    _with_screen(lambda: _session().screen.button(button, down))
-    return f"{button} button {'down' if down else 'up'}"
+    if hardware and button == "middle":
+        raise AmigaError("hardware buttons are left or right; the middle button has no such pin")
+    _with_screen(lambda: _session().screen.button(button, down, hardware) if hardware
+                 else _session().screen.button(button, down))
+    return f"{button} button {'down' if down else 'up'}" + (" through the mouse port" if hardware else "")
 
 
 @mcp.tool()

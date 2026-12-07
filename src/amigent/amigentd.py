@@ -24,6 +24,7 @@ CMD_INFO, CMD_FRAME, CMD_MOVE, CMD_BUTTON, CMD_RAWKEY, CMD_PING, CMD_CHAR = rang
 CMD_PUT, CMD_RUN, CMD_SETUP_END = 8, 9, 10
 CMD_SCREENS, CMD_SCREEN_FRONT, CMD_FRAME_RGB, CMD_MOVE_REL, CMD_UITREE, CMD_MENUS = range(11, 17)
 CMD_AUTH, CMD_CLIENT, CMD_PAUSE = 17, 18, 19
+HARDWARE_BUTTONS = 8  # BUTTON arg bit: through the mouse port's pins (amigentd 1.8.0)
 AIM = 1  # SCREEN_FRONT arg, when SCREENS carries DISPLAY_KNOWN: FRAME_RGB reads that screen
 # SCREENS flags from 1.5.0: what the display shows. See "screens" in PROTOCOL.md.
 CHIP_SHOWN, IN_VIEW, FOREIGN_VIEW, DISPLAY_KNOWN = 16, 32, 0x4000, 0x8000
@@ -148,6 +149,7 @@ class Amigentd:
         self._missing: set = set()  # tiles the picture still lacks, by origin
         self._unpainted: dict = {}  # tiles received but not yet painted: paid for on look only
         self._buttons = 0
+        self._hw_buttons = 0  # held through the mouse port's pins (amigentd 1.8.0)
         self._last_used = 0.0
         self.protocol = 0
         self.policy: pack.Policy | None = None
@@ -668,13 +670,26 @@ class Amigentd:
         hi_y = h - 1 if h else 0xFFFF
         self._ok(CMD_MOVE, 0, max(0, min(x, hi_x)), max(0, min(y, hi_y)))
 
-    def button(self, name: str, down: bool) -> None:
+    def button(self, name: str, down: bool, hardware: bool = False) -> None:
         mask = BUTTONS[name]
+        if hardware:
+            self.hardware_buttons(self._hw_buttons | mask if down else self._hw_buttons & ~mask)
+            return
         self.set_buttons(self._buttons | mask if down else self._buttons & ~mask)
 
     def set_buttons(self, mask: int) -> None:
         self._buttons = mask & 7
         self._ok(CMD_BUTTON, self._buttons)
+
+    def hardware_buttons(self, mask: int) -> None:
+        """Left and right through the mouse port's own pins (amigentd 1.8.0), for
+        programs that read the hardware: ProTracker, games, demos."""
+        if not self._sock:
+            self.connect()
+        if self.protocol < turns.HANDS_PROTOCOL:
+            raise AmigentdError("clicks through the mouse port need amigentd 1.8.0; run amigent-setup --update")
+        self._hw_buttons = mask & 3
+        self._ok(CMD_BUTTON, self._hw_buttons | HARDWARE_BUTTONS)
 
     def rawkey(self, code: int, down: bool, qualifier: int = 0) -> None:
         self._ok(CMD_RAWKEY, int(down), code & 0x7F, qualifier)
@@ -689,14 +704,16 @@ class Amigentd:
             return False
         return True  # a turn refused raises turns.TurnRefused
 
-    def click(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
+    def click(self, x: int, y: int, button: str = "left", double: bool = False,
+              hardware: bool = False) -> None:
         self.move(x, y)
         time.sleep(0.05)
+        hold = 0.08 if hardware else 0.05  # the pins are read once a frame
         for _ in range(2 if double else 1):
-            self.button(button, True)
-            time.sleep(0.05)
-            self.button(button, False)
-            time.sleep(0.05)
+            self.button(button, True, hardware)
+            time.sleep(hold)
+            self.button(button, False, hardware)
+            time.sleep(hold)
 
     def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left",
              relative: bool | None = None) -> None:

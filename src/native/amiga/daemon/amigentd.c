@@ -51,6 +51,8 @@
 #include <proto/bsdsocket.h>
 #include <proto/rexxsyslib.h>
 #include <proto/commodities.h>
+#include <proto/potgo.h>
+#include <resources/potgo.h>
 #include <libraries/commodities.h>
 #include <rexx/storage.h>
 #include <rexx/errors.h>
@@ -527,6 +529,54 @@ static void move_to(WORD x, WORD y)
     ev.ie_Qualifier = button_qualifiers() & ~IEQUALIFIER_RELATIVEMOUSE;
     ev.ie_EventAddress = &pp;
     write_event(&ev);
+}
+
+/* BUTTON with arg bit 8 (1.8.0): the button through the mouse port's own pins,
+ * for programs that read the hardware and not the input stream (ProTracker,
+ * games, demos). Left: CIA-A port A bit 6 (/FIR0) becomes an output at 0, as the
+ * button pulls the line to ground; let go, it is an input again. Right: the
+ * port's pin 9 through potgo.resource (OUTLY set, DATLY 0). Nothing is ever
+ * driven high, so a real mouse on the port is never fought. gameport.device
+ * sees the pins as well and makes the usual input event from them, so
+ * Intuition gets the click too. */
+#define CIAA_PRA ((volatile UBYTE *)0xBFE001)
+#define CIAA_DDRA ((volatile UBYTE *)0xBFE201)
+#define POT_RIGHT 0x0C00  /* OUTLY and DATLY */
+struct Library *PotgoBase;
+static UWORD pot_bits;
+static UBYTE hw_down;  /* 1 left, 2 right held through the pins */
+
+static void hw_buttons(UBYTE mask)
+{
+    mask &= 3;
+    Disable();
+    if (mask & 1) {
+        *CIAA_PRA &= ~0x40;
+        *CIAA_DDRA |= 0x40;
+    } else
+        *CIAA_DDRA &= ~0x40;
+    Enable();
+    if ((mask & 2) && !pot_bits && (PotgoBase || (PotgoBase = OpenResource((STRPTR)POTGONAME))))
+        if ((pot_bits = AllocPotBits(POT_RIGHT)) != POT_RIGHT) {
+            if (pot_bits)
+                FreePotBits(pot_bits);
+            pot_bits = 0;
+        }
+    if (pot_bits)
+        WritePotgo(mask & 2 ? 0x0800 : 0, POT_RIGHT);
+    own_until = now_ms() + 300;  /* gameport's event from these pins is ours */
+    hw_down = mask;
+}
+
+static void hw_release(void)
+{
+    if (hw_down)
+        hw_buttons(0);
+    if (pot_bits) {
+        WritePotgo(0, POT_RIGHT);
+        FreePotBits(pot_bits);
+        pot_bits = 0;
+    }
 }
 
 static void set_buttons(UWORD mask)
@@ -3573,6 +3623,8 @@ static void drop_client(void)
     in_have = nacks = 0;
     aim = 0;
     set_buttons(0);
+    if (hw_down)
+        hw_buttons(0);
     ObtainSemaphore(&picture);
     if (want)
         memset(want, 0, cols * rows);
@@ -5499,6 +5551,7 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "hands", 1);  /* 1.8.0: HANDS (58), turns, status 3 for "not your turn" */
     t_pair(&t, "keep", keep != NULL);  /* 1.8.0: flight and kprintf rings survive a warm restart */
     t_pair(&t, "keep_reused", keep_reused);
+    t_pair(&t, "hwbuttons", 1);  /* BUTTON arg bit 8: left and right through the port's pins */
     t_pair(&t, "presence", presence_ms / 1000);
     t_pair(&t, "handsoff", hands_off);
     t_pair(&t, "filewait", file_wait);
@@ -12789,7 +12842,10 @@ static UBYTE do_input(const UBYTE *c)
             mon_say('I', c[1] & 2 ? "mouse right at" : c[1] & 4 ? "mouse middle at" : "click at", at);
         }
         mon_b = c[1] & 7;
-        set_buttons(c[1] & 7);
+        if (c[1] & 8)
+            hw_buttons(c[1] & 3);  /* through the port's pins, see hw_buttons */
+        else
+            set_buttons(c[1] & 7);
         break;
     case CMD_RAWKEY:
         if (c[1] & 1) {
@@ -13857,12 +13913,25 @@ static void rexx_messages(void)
             rc = rexx_key(s + 3);
         else if (is_word(s, "BUSY"))
             rexx_busy(&t);
-        else if (is_word(s, "HANDS") || is_word(s, "TAKE") || is_word(s, "GIVE") ||
+        else if (is_word(s, "MARK")) {  /* a line into the kprintf ring, as from kprintf */
+            const UBYTE *p = s + 4;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (dbg_ring) {
+                Disable();
+                for (; *p; p++)
+                    dbg_ring[dbg_total++ & (DBG_SIZE - 1)] = *p;
+                dbg_ring[dbg_total++ & (DBG_SIZE - 1)] = '\n';
+                Enable();
+                t_num(&t, dbg_total);
+            } else
+                rc = RC_WARN;
+        } else if (is_word(s, "HANDS") || is_word(s, "TAKE") || is_word(s, "GIVE") ||
                  is_word(s, "ENDTURN") || is_word(s, "HANDSOFF") || is_word(s, "HANDSON"))
             rc = rexx_turns(s, &t);
         else if (is_word(s, "HELP"))
             t_str(&t, (const UBYTE *)"STATUS CLIENTS VERSION PAUSE RESUME ACTIVATEWINDOW TYPE KEY BUSY "
-                                     "HANDS TAKE GIVE ENDTURN HANDSOFF HANDSON HELP QUIT", FALSE);
+                                     "HANDS TAKE GIVE ENDTURN HANDSOFF HANDSON MARK HELP QUIT", FALSE);
         else if (is_word(s, "QUIT")) {
             t_str(&t, (const UBYTE *)"bye", FALSE);
             quit = TRUE;  /* the main loop sees it on its next turn */
@@ -14470,6 +14539,7 @@ out:
     traces_off();
     z_free(frame_z);
     cx_close();
+    hw_release();
     if (input_io)
         watch_stop();
     if (LayersBase)
