@@ -3,6 +3,39 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
+## 1.8.0 (unreleased)
+
+- Turns: several AI agents, a person at the remote desktop and the person at the
+  Amiga share one Amiga. Looking stays free for everybody (pictures, screen text,
+  reading files, task lists); what changes something (mouse, keys, commands, writing
+  files) asks whose turn it is. An agent takes a turn for some seconds with a reason
+  (`amiga_turn`); the others wait in line, by priority and then by waiting time, and
+  are told who has the Amiga, for how long and why. A higher priority may take a turn
+  over, and the one it came from is told by whom and why. Turns end by themselves.
+  With nobody taking a turn, everything goes on as before.
+- The person comes first. amigentd tells its own input from the Amiga's real mouse
+  and keyboard; for a moment after the person used them (`PRESENCE`, 3 seconds)
+  agents wait, and the PC tries again by itself. Input from the remote desktop
+  counts as the person too, even when the remote desktop shares its connection
+  with an agent.
+- Hands off: a hotkey on the Amiga (`HANDSKEY`, Ctrl Alt Help), *Pause agents* in
+  the remote desktop, ARexx `HANDSOFF` or Amigent made inactive in Exchange keep
+  every agent's hands off until the person lets them go on; the notice window says
+  so on the Amiga. amigentd is a commodity: Exchange lists it, Remove quits it
+  (`CX_PRIORITY`).
+- ARexx: `HANDS`, `TAKE`, `GIVE`, `ENDTURN`, `HANDSOFF`, `HANDSON`; scripts on the
+  Amiga take a turn with priority 95, so a long job there is not disturbed. STATUS
+  tells `turn`, `waiting`, `handsoff` and `commodity`.
+- `amigent-status` shows whose turn it is and who waits, and switches hands off
+  and on with its button or the H key.
+- amigentd speaks protocol 7: HANDS (58), status `3` for "not your turn", and
+  `h` = 1 on input from a person. Older PCs and older amigentds keep working
+  together as before.
+- A screen connection no longer sends an empty FRAME to find out about planar
+  pictures on protocol 4 and newer, and amigentd does not wake the ZZ9000's
+  encoder for an empty region; on an A4000 with a ZZ9000 that probe reset the
+  Amiga. Thanks to midwan. (#83)
+
 ## 1.7.0 (2026-12-06)
 
 - Flight recorder: amigentd keeps a ring of snapshots (load per task with priorities,

@@ -113,7 +113,9 @@ Tool types of the icon: SETUP (accept the first install from the PC),
 KEY=<file> (default S:amigent.key), PORT=<n> (default 6801), QUIET, TLSONLY,
 ALLOWPOKE (let the agent write memory; off unless given), ALLOWDISKS (let
 the agent read disks block by block, for disk maps and images; off unless
-given).
+given), HANDSKEY=<keys> (the hotkey that keeps every AI agent's hands off,
+default ctrl alt help, NONE for none), PRESENCE=<s> (how long the agents
+wait after you used the Amiga's mouse or keyboard, default 3), CX_PRIORITY=<n>.
 
 amigent-monitor opens a window that shows, line by line, what the agent
 does on this Amiga: the tools it calls, commands, files, clicks and keys,
@@ -121,10 +123,14 @@ next to the data rates and totals. Tool types: NAME=<your name> for the
 greeting, WIDTH, HEIGHT, LEFT, TOP, FONT, SIZE. The window can be sized
 and zoomed. Esc or the close gadget ends it, C clears the log.
 
-amigent-status shows a small window with amigentd's state and its
-connections, refreshed every 2 seconds. amigentd also answers ARexx on the
-port AMIGENT: STATUS, CLIENTS, VERSION, PAUSE, RESUME, ACTIVATEWINDOW,
-TYPE, KEY, BUSY, HELP, QUIT. PAUSE <seconds> stops all screen reading for that
+amigent-status shows a small window with amigentd's state, its
+connections and whose turn it is, refreshed every 2 seconds; its button
+(or the H key) keeps the agents' hands off and lets them go on. amigentd is
+a commodity: Exchange lists it, inactive means hands off, Remove quits it.
+amigentd also answers ARexx on the port AMIGENT: STATUS, CLIENTS, VERSION,
+PAUSE, RESUME, ACTIVATEWINDOW, TYPE, KEY, BUSY, HANDS, TAKE, GIVE, ENDTURN,
+HANDSOFF, HANDSON, HELP, QUIT. TAKE <seconds> <why> keeps the agents off
+while a script of yours runs, GIVE ends that. PAUSE <seconds> stops all screen reading for that
 long, so a test or a benchmark has the CPU to itself; RESUME ends it.
 ACTIVATEWINDOW <pattern> brings a window to the front, TYPE <text> types
 into it through your keymap (keys in angle brackets: <return>, <ctrl c>),
@@ -171,6 +177,10 @@ take an installation back, explains a guru, sees which drivers really run,
 and helps you develop: it builds C programs on the Amiga, reads their debug
 output and sets tracepoints in them.
 
+Several agents can share one Amiga and take turns, and you always come
+first: while you use the Amiga's mouse and keyboard they wait, and Ctrl Alt
+Help keeps all of them off until you press it again.
+
 This archive is the Amiga half: amigentd, the small service that does the
 work on the Amiga, amigent-status, a window that shows who is connected,
 amigent-monitor, a window that shows what the agent is doing,
@@ -186,28 +196,23 @@ the network and sets everything up from the PC.
 
 NEW IN THIS VERSION
 
-- A flight recorder: after a freeze or a restart the AI agent sees what ran,
-  what waited and what ran short in the minutes before.
-- A file system that hangs no longer holds amigentd up: each file call gives
-  up after 20 seconds, and the agent names the stuck handler and requester.
-- A map of every disk with its partitions, and backups of a disk or
-  partition to an image on the PC that fetch only what changed. Read only,
-  and off until amigent-setup --allow-disks switches it on.
-- Disk images on the PC can be browsed, searched and compared with the
-  Amiga; a test twin starts a copy of an Amiga in WinUAE.
-- A benchmark with a history, to see what a change did.
-- Your Amigas: a live overview of several machines, and notices when a job
-  ends, a disk runs full or an Amiga restarts.
-- A copy shows its plan first; copies can be limited in speed and give way
-  while the remote desktop is in use.
-- Updates try the new amigentd before they stop the old one.
-- Keys go into the system's own key store; a problem report collects what a
-  bug report needs, with a preview.
-- Writing files is safer on a failing or full disk.
-- Programs started from Workbench show up in the list of loaded programs.
+- Turns: several AI agents, a remote desktop and you share one Amiga.
+  Looking is always free; what changes something waits its turn. An agent
+  takes a turn for an install or a test run, the others wait in line by
+  priority and are told who has the Amiga, for how long and why.
+- You come first: amigentd tells your own mouse and keyboard from the
+  agents' input, and the agents hold back while you use them, also when
+  you work through the remote desktop.
+- Hands off: Ctrl Alt Help on the Amiga (HANDSKEY), Pause agents in the
+  remote desktop, or Amigent switched off in Exchange stops every agent
+  until you let them go on. amigentd is a commodity now.
+- ARexx HANDS, TAKE, GIVE, ENDTURN, HANDSOFF and HANDSON: a script of yours
+  can keep the agents off while it runs.
+- amigent-status shows whose turn it is and switches hands off and on.
+- A remote desktop no longer asks a newer amigentd for an empty picture
+  when it connects, which reset an A4000 with a ZZ9000.
 
-Thanks to reinauer for the update trial.
-
+Thanks to midwan for the ZZ9000 fix.
 
 TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
 
@@ -233,9 +238,10 @@ INSTALLATION
    puts Amigent into the Start menu (Windows) or Applications (macOS).
 
 A Vampire's 68080 runs the plain amigentd. Tool types and Shell arguments:
-SETUP, KEY=<file>, PORT=<n>, QUIET, TLSONLY, ALLOWPOKE, ALLOWDISKS. amigentd
-answers ARexx on the port AMIGENT (STATUS, CLIENTS, VERSION, PAUSE, RESUME,
-ACTIVATEWINDOW, TYPE, KEY, BUSY, HELP, QUIT).
+SETUP, KEY=<file>, PORT=<n>, QUIET, TLSONLY, ALLOWPOKE, ALLOWDISKS,
+HANDSKEY=<keys>, PRESENCE=<s>, CX_PRIORITY=<n>. amigentd answers ARexx on the
+port AMIGENT (STATUS, CLIENTS, VERSION, PAUSE, RESUME, ACTIVATEWINDOW, TYPE,
+KEY, BUSY, HANDS, TAKE, GIVE, ENDTURN, HANDSOFF, HANDSON, HELP, QUIT).
 
 
 UPDATING FROM AN EARLIER AMIGENT
@@ -298,6 +304,7 @@ that comes from the internet.
   @{" ARexx              " link AREXX}  the port AMIGENT
   @{" amigent-monitor    " link MONITOR}  watch what the agent does
   @{" amigent-status     " link STATUS}  who is connected
+  @{" Turns and hands off" link TURNS}  several agents, and you first
   @{" What the agent does" link AGENT}  and what is new
   @{" If it doesn't work " link TROUBLE}  the usual causes
   @{" Requirements       " link NEEDS}
@@ -377,8 +384,14 @@ Tool types of the icon, and the same words as Shell arguments:
   @{b}TLSONLY@{ub}      only encrypted connections from other computers
   @{b}ALLOWPOKE@{ub}    let the agent write memory (off unless given)
   @{b}ALLOWDISKS@{ub}   let the agent read disks block by block (off unless given)
+  @{b}HANDSKEY=<keys>@{ub}  the hands-off hotkey, default ctrl alt help,
+               NONE for none (see @{"Turns" link TURNS})
+  @{b}PRESENCE=<s>@{ub} how long agents wait after you used the mouse
+               or keyboard, default 3, 0 off
+  @{b}CX_PRIORITY=<n>@{ub}  its priority among the commodities
 
-Ctrl-C ends it, and so does QUIT on its @{"ARexx port" link AREXX}.
+Ctrl-C ends it, and so does QUIT on its @{"ARexx port" link AREXX},
+and Remove in Exchange.
 
 amigentd.000 is the build for a plain 68000. A Vampire's 68080 runs the
 plain amigentd.
@@ -397,6 +410,11 @@ amigentd answers on the port @{b}AMIGENT@{ub}:
                            angle brackets: <return>, <ctrl c>
   KEY <name>               press one key
   BUSY                     whether a menu or a popup holds Intuition up
+  HANDS                    whose turn it is, who waits
+  TAKE <seconds> <why>     keep the agents off while your script runs
+  GIVE                     end that turn
+  ENDTURN                  end whoever's turn it is
+  HANDSOFF, HANDSON        every agent's hands off, and on again
   HELP                     this list
   QUIT                     end amigentd
 
@@ -415,9 +433,38 @@ While the agent measures how windows move, the monitor stays still, so
 it doesn't spoil the measurement.
 """),
     ("STATUS", "amigent-status", """
-A small window with amigentd's state and its connections, refreshed
-every 2 seconds. Tool type: PORT=<name> of the ARexx port to watch,
-default AMIGENT.
+A small window with amigentd's state, its connections and whose turn
+it is, refreshed every 2 seconds. Its button, or the H key, keeps the
+agents' hands off and lets them go on again. Tool type: PORT=<name> of
+the ARexx port to watch, default AMIGENT.
+"""),
+    ("TURNS", "Turns and hands off", """
+Several AI agents, a remote desktop and you can share one Amiga.
+
+@{b}Looking is always free@{ub}: pictures, screen text, reading files,
+the task list. What changes something - mouse, keys, commands,
+writing files - asks whose turn it is.
+
+@{b}An agent takes a turn@{ub} for some seconds when it must not be
+disturbed, an install or a test run, and says why. The others wait in
+line, by priority and then by waiting time, and are told who has the
+Amiga, for how long and why. A turn ends by itself.
+
+@{b}You come first.@{ub} amigentd tells your own mouse and keyboard from
+the agents' input. While you use them, and PRESENCE seconds after,
+the agents wait. The same holds for the remote desktop on the PC.
+
+@{b}Hands off@{ub}: press Ctrl Alt Help (HANDSKEY) and every agent keeps
+off until you press it again. Pause agents in the remote desktop,
+the button in @{"amigent-status" link STATUS}, Amigent made inactive
+in Exchange and ARexx HANDSOFF do the same. A small window on the
+Amiga says so.
+
+@{b}Your own scripts@{ub} can keep the agents off while they run:
+
+  rx "address AMIGENT 'TAKE 600 nightly backup'"
+  ...
+  rx "address AMIGENT 'GIVE'"
 """),
     ("AGENT", "What the agent does", """
 Through the remote desktop you use the Amiga yourself from the PC or
@@ -432,20 +479,16 @@ programs on the Amiga.
 
 @{b}New in this version@{ub}
 
-- A flight recorder tells what happened before a freeze or restart.
-- A hanging file system no longer holds amigentd up; the agent names
-  the stuck handler.
-- A map of every disk, and disk backups to the PC that fetch only what
-  changed. Read only, and off until amigent-setup --allow-disks.
-- Disk images on the PC can be browsed and compared; a test twin runs
-  a copy of the Amiga in WinUAE.
-- A benchmark with a history.
-- An overview of several Amigas, and notices when work ends.
-- Copies show their plan first and can be limited in speed.
-- Updates try the new amigentd before they stop the old one.
-- Writing files is safer on a failing or full disk.
-- Keys go into the system's own key store on the PC; a problem report
-  collects what a bug report needs.
+- @{"Turns" link TURNS}: several agents share one Amiga and wait in
+  line; looking is always free.
+- You come first: the agents hold back while you use the mouse or the
+  keyboard, at the Amiga or in the remote desktop.
+- Hands off with Ctrl Alt Help, Pause agents in the remote desktop or
+  Exchange; amigentd is a commodity now.
+- ARexx HANDS, TAKE, GIVE, ENDTURN, HANDSOFF and HANDSON.
+- amigent-status shows whose turn it is.
+- No more empty picture requests when a remote desktop connects (an
+  A4000 with a ZZ9000 reset on them).
 
 All tools are listed in the guide on the project page.
 """),
@@ -471,6 +514,11 @@ Restart the AI app; it reads the list of tools when it starts.
 @{b}A disk map or backup says it is not allowed@{ub}
 Reading disks block by block is off until you allow it on the PC with
 "amigent-setup --allow-disks". It adds ALLOWDISKS to the start line.
+
+@{b}The agent says it is not its turn, or "hands off"@{ub}
+Another agent has a turn, or someone pressed the hands-off key. ARexx
+HANDS or amigent-status tell who; Ctrl Alt Help again lets the agents
+go on. See @{"Turns" link TURNS}.
 
 @{b}The Amiga froze or restarted@{ub}
 Ask the agent what happened: amigentd keeps a flight recorder of the

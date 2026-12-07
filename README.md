@@ -49,7 +49,8 @@ Once connected, you can:
   [How it stays fast](https://github.com/akustikrausch/amigent#made-for-slow-machines-and-slow-wires).
 
 Both at the same time: you see every click the agent makes and can take over at
-any moment.
+any moment. You always come first: while you use the Amiga's own mouse and keyboard,
+or the remote desktop, the agents wait, and one key on the Amiga stops them all.
 
 ![The remote desktop with a Shell on the Workbench screen and the keyboard panel](https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/viewer.png)
 
@@ -211,6 +212,12 @@ All numbers, how they were taken and how to repeat them are in
   One MCP server can control them all: name the targets in your request.
 - **Watching from the Amiga?** `amigent-monitor` in the Amigent folder opens a
   window there that lists, line by line, what the agent is doing.
+- **Several agents, one Amiga?** They take turns. Looking is always free; for an
+  install or a test run an agent takes a turn, the others wait in line and are
+  told who has the Amiga and why. You go first: the agents hold back while you
+  use the mouse or keyboard, and **Ctrl Alt Help** on the Amiga, *Pause agents*
+  in the remote desktop, or switching Amigent off in Exchange keeps their hands
+  off until you let them go on. `amigent-status` shows whose turn it is.
 - **Trying out software?** The agent can record an installation and take it
   back completely, and fetch programs from Aminet straight from the PC.
 - **Big copies?** The agent shows the plan first, and copies can be limited
