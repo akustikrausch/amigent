@@ -50,6 +50,9 @@
 #include <proto/icon.h>
 #include <proto/bsdsocket.h>
 #include <proto/rexxsyslib.h>
+#include <proto/commodities.h>
+#include <libraries/commodities.h>
+#include <clib/alib_protos.h>
 #include <rexx/storage.h>
 #include <rexx/errors.h>
 #include <netinet/tcp.h>
@@ -103,7 +106,7 @@ static volatile LONG audio_wait;
 static struct Task *volatile audio_task;
 #endif
 
-#define PROTOCOL_VERSION 6
+#define PROTOCOL_VERSION 7
 #define NAMES_MAX 4096  /* SYSINFO ports= and tasks= */
 #define DEFAULT_PORT 6801
 #define TILE 64
@@ -130,6 +133,7 @@ static struct Task *volatile audio_task;
 #define PENDING 4  /* connections that have not said yet what they are */
 #define CHANNELS 4  /* command channels next to the screen client */
 #define CHANNEL_SLOTS (CHANNELS + 1)  /* the last one is kept for finding out what hangs */
+#define TURN_NAME 40  /* a name in HANDS, see "turns" */
 #ifndef INADDR_LOOPBACK
 #define INADDR_LOOPBACK 0x7F000001
 #endif
@@ -169,6 +173,7 @@ enum {
     CMD_STUCK = 56    /* what hangs: handlers, file work, channels; "stuck" in SYSINFO */
 };
 #define CMD_NOTICE 57  /* "notice=1" in SYSINFO: a line for the notice window (1.7.0) */
+#define CMD_HANDS 58   /* whose turn it is; "hands=1" in SYSINFO, protocol 7 (1.8.0) */
 
 const char version[] = "$VER: amigentd 1.7.0 (30.11.2026)";
 
@@ -235,6 +240,8 @@ static struct channel {
     struct dproxy *px;       /* its file helper, see FILEWAIT */
     BOOL hung;               /* a DOS call of this command ran out of time */
     char hung_what[64];      /* which, for the reply */
+    char who[TURN_NAME + 1]; /* the name HANDS gave this channel, see "turns" */
+    UBYTE kind;              /* and what it is: 'A' agent, 'P' person, 0 unnamed */
 } chans[CHANNEL_SLOTS];
 static ULONG client_addr, client_since, start_ms;
 static volatile ULONG net_in, net_out;  /* bytes on all links, for the monitor */
@@ -276,6 +283,8 @@ static UBYTE acks[64];
 static BOOL sneak_input(void);
 static void rexx_messages(void);
 static ULONG rexx_signal(void);
+static void cx_messages(void);
+static ULONG cx_signal(void);
 static UBYTE tile_buf[12 + TILE * TILE * 2];
 
 /* ---- network ---------------------------------------------------------- */
@@ -288,7 +297,7 @@ static BOOL ready(BOOL writing)
     for (;;) {
         fd_set r, w;
         struct timeval tv = {IO_SECONDS, 0};
-        ULONG sigs = SIGBREAKF_CTRL_C | rexx_signal();
+        ULONG sigs = SIGBREAKF_CTRL_C | rexx_signal() | cx_signal();
         LONG n, top;
 
         BOOL sneak = writing && in_have < (LONG)sizeof(in_cmd) && nacks < (LONG)sizeof(acks);
@@ -304,7 +313,9 @@ static BOOL ready(BOOL writing)
             quit = TRUE;
         if (sigs & rexx_signal())  /* a question from ARexx doesn't wait for the frame */
             rexx_messages();
-        if (n == 0 && (sigs & rexx_signal()))
+        if (sigs & cx_signal())  /* nor does the hands-off key */
+            cx_messages();
+        if (n == 0 && (sigs & (rexx_signal() | cx_signal())))
             continue;
         if (n <= 0 || quit || newcomers(&r))
             return FALSE;
@@ -407,6 +418,58 @@ static void be32(UBYTE *p, ULONG v)
 
 /* ---- input ------------------------------------------------------------ */
 
+/* The person at the Amiga (see "turns"): an input handler notes the last key
+ * or mouse movement that did not come from us. Ours are written between
+ * own_events going up and own_until, so the handler skips those; key repeats
+ * of a key we hold down do not count either. */
+static ULONG now_ms(void);
+static volatile ULONG person_ms;
+static volatile LONG own_events;
+static volatile ULONG own_until;
+static BOOL hands_off;  /* see "turns" */
+static ULONG presence_ms;
+static struct Interrupt watch_irq;
+static BOOL watching;
+
+static void own_begin(void)
+{
+    Forbid();
+    own_events++;
+    Permit();
+}
+
+static void own_end(void)
+{
+    Forbid();
+    own_until = now_ms() + 100;  /* input.device may pass it on after DoIO returned */
+    own_events--;
+    Permit();
+}
+
+#ifdef __VBCC__
+static struct InputEvent *watch_input(__reg("a0") struct InputEvent *list, __reg("a1") APTR data)
+#else
+static struct InputEvent *watch_input(register struct InputEvent *list __asm("a0"),
+                                      register APTR data __asm("a1"))
+#endif
+{
+    struct InputEvent *e;
+    ULONG now;
+
+    if (own_events)
+        return list;
+    now = now_ms();
+    if ((LONG)(own_until - now) > 0)
+        return list;
+    for (e = list; e; e = e->ie_NextEvent)
+        if ((e->ie_Class == IECLASS_RAWKEY && !(e->ie_Qualifier & IEQUALIFIER_REPEAT)) ||
+            (e->ie_Class == IECLASS_RAWMOUSE && (e->ie_X || e->ie_Y || e->ie_Code != IECODE_NOBUTTON))) {
+            person_ms = now;
+            break;
+        }
+    return list;
+}
+
 static void write_event(struct InputEvent *ev)
 {
     GetSysTime(&ev->ie_TimeStamp);
@@ -414,7 +477,9 @@ static void write_event(struct InputEvent *ev)
     input_io->io_Data = ev;
     input_io->io_Length = sizeof(*ev);
     input_io->io_Flags = 0;
+    own_begin();
     DoIO((struct IORequest *)input_io);
+    own_end();
 }
 
 static UWORD button_qualifiers(void)
@@ -5427,6 +5492,9 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "flight", 1);  /* 1.7.0: FLIGHT and STUCK, a spare channel, file calls with a time limit */
     t_pair(&t, "stuck", 1);
     t_pair(&t, "notice", 1);  /* NOTICE (57) is understood */
+    t_pair(&t, "hands", 1);  /* 1.8.0: HANDS (58), turns, status 3 for "not your turn" */
+    t_pair(&t, "presence", presence_ms / 1000);
+    t_pair(&t, "handsoff", hands_off);
     t_pair(&t, "filewait", file_wait);
     t_pair(&t, "flight_secs", fl_ring ? flight_secs : 0);
     {
@@ -9525,6 +9593,325 @@ static void quiet_monitor(ULONG secs)
     mon_say('Q', n, NULL);
 }
 
+/* ---- turns (1.8.0) ----------------------------------------------------- */
+
+/* Several AI agents, a person at the remote desktop and the person at the
+ * Amiga can share one Amiga. Looking is always free for everybody: pictures,
+ * screen text, files read, task lists. Only what changes something (mouse,
+ * keys, commands, writing files) asks whose turn it is:
+ *
+ * - A person always goes first. Input that comes from the Amiga's own mouse and
+ *   keyboard, or from a remote desktop that said it is a person, holds the
+ *   agents back for PRESENCE seconds after the last movement (turn_person).
+ * - HANDS OFF (the hotkey, Exchange, ARexx) keeps every agent's hands off
+ *   until it is lifted.
+ * - An agent, or a script on the Amiga, can take a turn for some seconds.
+ *   Meanwhile the others get status 3 and a text that says who has the Amiga,
+ *   for how long and why, and their place in line. The line goes by priority,
+ *   then by waiting time; a place is kept while its owner keeps asking. A
+ *   higher priority may take a turn over, and the one it was taken from is told
+ *   by whom and why on its next try.
+ * With no turn taken, nobody in line, no hands off and no person moving, all
+ * goes on as before 1.8.0. Plain C on purpose, under Forbid in the callers:
+ * tests/test_turns_c.py builds this part for the PC. */
+#ifndef TURN_NAME
+#define TURN_NAME 40
+#endif
+#define TURN_WHY 60
+#define TURN_LINE 8
+#define TURN_LINE_MS 20000  /* a place in line, kept this long after the last try */
+#define TURN_DEFAULT 300    /* seconds of a turn taken without a length */
+#define TURN_MOST 3600      /* longest turn: a holder that died must not lock out the rest */
+#define TURN_PERSON 100     /* a person's priority; agents and scripts get at most 99 */
+#define TURN_WAIT 1         /* HANDS flags: wait in line */
+#define TURN_OVER 2         /*              take over from a lower priority */
+#define TURN_REFUSED 3      /* the status for "not your turn" */
+
+struct turn_who {
+    char name[TURN_NAME + 1];
+    UBYTE kind;  /* 'A' agent, 'P' person, 'S' script on the Amiga, 0 unnamed */
+    UBYTE prio;
+    ULONG since;  /* holder: when the turn began; line: when the wait began */
+    ULONG seen;   /* line: the last try */
+};
+
+static struct turn_who turn_holder;  /* name[0] == 0 and kind == 0: nobody */
+static BOOL turn_held;
+static ULONG turn_until;  /* when the turn ends */
+static char turn_why[TURN_WHY + 1];
+static struct turn_who turn_line[TURN_LINE];
+static LONG turn_waiting;
+static char turn_lost[TURN_NAME + 1], turn_lost_by[TURN_NAME + 1], turn_lost_why[TURN_WHY + 1];
+static ULONG turn_lost_at;
+static BOOL hands_off;          /* the person asked every agent to keep off */
+static volatile ULONG person_ms;  /* the person's last own input, 0 never */
+static ULONG presence_ms = 3000;  /* PRESENCE: how long that holds the agents back */
+
+static void turn_copy(char *to, const char *from, LONG most)
+{
+    LONG i;
+
+    for (i = 0; from && from[i] && i < most; i++)
+        to[i] = from[i] == '\t' || from[i] == '\n' ? ' ' : from[i];
+    to[i] = 0;
+}
+
+static BOOL turn_same(const char *a, const char *b)
+{
+    return strcmp(a, b) == 0;
+}
+
+/* Turns that ran out end; places in line nobody asked about for a while go. */
+static void turn_expire(ULONG now)
+{
+    LONG i, j;
+
+    if (turn_held && (LONG)(now - turn_until) >= 0)
+        turn_held = FALSE;
+    for (i = j = 0; i < turn_waiting; i++)
+        if (now - turn_line[i].seen < TURN_LINE_MS)
+            turn_line[j++] = turn_line[i];
+    turn_waiting = j;
+}
+
+/* Who comes first: the higher priority, then who waits longer. */
+static BOOL turn_before(const struct turn_who *a, const struct turn_who *b)
+{
+    return a->prio != b->prio ? a->prio > b->prio : (LONG)(b->since - a->since) > 0;
+}
+
+/* 1 for the first in line, 0 when name has no place. */
+static LONG turn_place(const char *name)
+{
+    LONG i, k, place = 0;
+
+    for (i = 0; i < turn_waiting; i++)
+        if (turn_same(turn_line[i].name, name)) {
+            for (place = 1, k = 0; k < turn_waiting; k++)
+                if (k != i && turn_before(&turn_line[k], &turn_line[i]))
+                    place++;
+        }
+    return place;
+}
+
+static const struct turn_who *turn_first(void)
+{
+    const struct turn_who *best = NULL;
+    LONG i;
+
+    for (i = 0; i < turn_waiting; i++)
+        if (!best || turn_before(&turn_line[i], best))
+            best = &turn_line[i];
+    return best;
+}
+
+static void turn_leave(const char *name)
+{
+    LONG i, j;
+
+    for (i = j = 0; i < turn_waiting; i++)
+        if (!turn_same(turn_line[i].name, name))
+            turn_line[j++] = turn_line[i];
+    turn_waiting = j;
+}
+
+static void turn_queue(const char *name, UBYTE kind, UBYTE prio, ULONG now)
+{
+    LONG i;
+
+    for (i = 0; i < turn_waiting; i++)
+        if (turn_same(turn_line[i].name, name)) {
+            turn_line[i].prio = prio;
+            turn_line[i].seen = now;
+            return;
+        }
+    if (turn_waiting == TURN_LINE)
+        return;  /* a full line: this one asks again later */
+    turn_copy(turn_line[i].name, name, TURN_NAME);
+    turn_line[i].kind = kind;
+    turn_line[i].prio = prio;
+    turn_line[i].since = turn_line[i].seen = now;
+    turn_waiting++;
+}
+
+/* Text for a refusal, plain ASCII, at most n - 1 characters. */
+struct turn_msg {
+    char *p;
+    LONG left;
+};
+
+static void turn_say(struct turn_msg *m, const char *s)
+{
+    while (*s && m->left > 1) {
+        *m->p++ = *s++;
+        m->left--;
+    }
+    *m->p = 0;
+}
+
+static void turn_say_num(struct turn_msg *m, ULONG v)
+{
+    char d[12];
+    LONG n = 0;
+
+    do
+        d[n++] = '0' + (char)(v % 10);
+    while (v /= 10);
+    while (n && m->left > 1) {
+        *m->p++ = d[--n];
+        m->left--;
+    }
+    *m->p = 0;
+}
+
+/* Why name may not act now, or why it was taken from it: the "busy" part. */
+static void turn_busy(struct turn_msg *m, const char *name, ULONG now)
+{
+    LONG place = turn_place(name);
+    const struct turn_who *first = turn_first();
+
+    if (turn_lost[0] && turn_same(turn_lost, name)) {
+        turn_say(m, "taken: ");
+        turn_say(m, turn_lost_by);
+        turn_say(m, " took over this Amiga ");
+        turn_say_num(m, (now - turn_lost_at) / 1000);
+        turn_say(m, " s ago");
+        if (turn_lost_why[0]) {
+            turn_say(m, " (");
+            turn_say(m, turn_lost_why);
+            turn_say(m, ")");
+        }
+        turn_say(m, ". ");
+        turn_lost[0] = 0;  /* told once */
+    }
+    turn_say(m, "busy: ");
+    if (turn_held) {
+        turn_say(m, turn_holder.name[0] ? turn_holder.name : "someone");
+        turn_say(m, " has this Amiga for ");
+        turn_say_num(m, (turn_until - now + 999) / 1000);
+        turn_say(m, " s more (priority ");
+        turn_say_num(m, turn_holder.prio);
+        turn_say(m, ")");
+        if (turn_why[0]) {
+            turn_say(m, ": ");
+            turn_say(m, turn_why);
+        }
+    } else if (first) {
+        turn_say(m, first->name);
+        turn_say(m, " is next in line");
+    }
+    if (place) {
+        turn_say(m, ". You are #");
+        turn_say_num(m, place);
+        turn_say(m, " in line");
+    } else
+        turn_say(m, ". Ask for a turn to wait in line");
+}
+
+/* May name (kind) change something now? 0, or TURN_REFUSED with the reason in
+ * msg. A person may always; the PC tells by the text's first word what to do:
+ * "person" try again in a moment, "handsoff" wait to be let back, "busy" and
+ * "taken" wait for a turn. */
+static LONG turn_check(const char *name, UBYTE kind, ULONG now, char *msg, LONG n)
+{
+    struct turn_msg m;
+    const struct turn_who *first;
+
+    m.p = msg;
+    m.left = n;
+    *msg = 0;
+    if (kind == 'P')
+        return 0;
+    turn_expire(now);
+    if (hands_off) {
+        turn_say(&m, "handsoff: the person at the Amiga asked the agents to keep their hands off. "
+                     "They give it back with the hotkey, Exchange or ARexx HANDSON");
+        return TURN_REFUSED;
+    }
+    if (kind == 'A' && presence_ms && person_ms && now - person_ms < presence_ms) {
+        turn_say(&m, "person: someone is using the Amiga's mouse or keyboard; try again in ");
+        turn_say_num(&m, (presence_ms - (now - person_ms) + 999) / 1000);
+        turn_say(&m, " s");
+        return TURN_REFUSED;
+    }
+    if (turn_held) {
+        if (turn_same(turn_holder.name, name))
+            return 0;
+    } else if (!(first = turn_first()) || turn_same(first->name, name))
+        return 0;
+    turn_busy(&m, name, now);
+    return TURN_REFUSED;
+}
+
+/* HANDS take: 0 with the turn, TURN_REFUSED without (and a place in line with
+ * TURN_WAIT). secs 0 is TURN_DEFAULT. */
+static LONG turn_take(const char *name, UBYTE kind, UBYTE prio, ULONG secs, UWORD flags,
+                      const char *why, ULONG now, char *msg, LONG n)
+{
+    struct turn_msg m;
+    const struct turn_who *first;
+
+    m.p = msg;
+    m.left = n;
+    *msg = 0;
+    turn_expire(now);
+    prio = kind == 'P' ? TURN_PERSON : prio >= TURN_PERSON ? TURN_PERSON - 1 : prio;
+    secs = !secs ? TURN_DEFAULT : secs > TURN_MOST ? TURN_MOST : secs;
+    if (turn_held && !turn_same(turn_holder.name, name)) {
+        if (!((flags & TURN_OVER) && prio > turn_holder.prio)) {
+            if (flags & TURN_WAIT)
+                turn_queue(name, kind, prio, now);
+            turn_busy(&m, name, now);
+            return TURN_REFUSED;
+        }
+        turn_copy(turn_lost, turn_holder.name, TURN_NAME);  /* told on its next try */
+        turn_copy(turn_lost_by, name, TURN_NAME);
+        turn_copy(turn_lost_why, why, TURN_WHY);
+        turn_lost_at = now;
+        turn_say(&m, "took over from ");
+        turn_say(&m, turn_lost);
+        turn_held = FALSE;
+    } else if (!turn_held && (first = turn_first()) && !turn_same(first->name, name) &&
+               !((flags & TURN_OVER) && prio > first->prio)) {
+        if (flags & TURN_WAIT)
+            turn_queue(name, kind, prio, now);
+        turn_busy(&m, name, now);
+        return TURN_REFUSED;
+    }
+    if (!turn_held) {
+        turn_copy(turn_holder.name, name, TURN_NAME);
+        turn_holder.since = now;
+    }
+    turn_holder.kind = kind;
+    turn_holder.prio = prio;
+    turn_held = TRUE;
+    turn_until = now + secs * 1000;
+    turn_copy(turn_why, why, TURN_WHY);
+    turn_leave(name);
+    return 0;
+}
+
+/* HANDS give back: the turn ends and the place in line goes. TRUE if name had it. */
+static BOOL turn_give(const char *name, ULONG now)
+{
+    BOOL had = turn_held && turn_same(turn_holder.name, name);
+
+    turn_expire(now);
+    if (had)
+        turn_held = FALSE;
+    turn_leave(name);
+    return had;
+}
+
+/* ARexx ENDTURN: the person at the Amiga ends whoever's turn it is. */
+static BOOL turn_end(void)
+{
+    BOOL had = turn_held;
+
+    turn_held = FALSE;
+    return had;
+}
+
 /* ---- notice queue ------------------------------------------------------ */
 
 /* NOTICE (57): the PC sends a line when something ended or went wrong and the
@@ -9935,7 +10322,9 @@ static void drag_event(struct IOStdReq *io, struct InputEvent *ev)
     io->io_Data = ev;
     io->io_Length = sizeof(*ev);
     io->io_Flags = 0;
+    own_begin();
     DoIO((struct IORequest *)io);
+    own_end();
 }
 
 static void drag_to(struct IOStdReq *io, struct Screen *s, WORD x, WORD y, BOOL down)
@@ -11659,6 +12048,382 @@ static BOOL c_devices(struct link *l, UBYTE arg)
     return c_text(l, &t);
 }
 
+/* ---- turns: the glue ---------------------------------------------------- */
+
+static BOOL is_word(const UBYTE *s, const char *w);
+static void t_line(struct text *t, const char *key, LONG v);
+
+static char scr_who[TURN_NAME + 1];  /* the screen client's name from HANDS */
+static UBYTE scr_kind;
+static char hands_key[64] = "ctrl alt help";  /* HANDSKEY, NONE for none */
+static LONG cx_pri;  /* CX_PRIORITY */
+
+/* May this connection change something now? 0, or TURN_REFUSED and why. */
+static LONG turn_gate(const char *who, UBYTE kind, char *msg, LONG n)
+{
+    LONG r;
+
+    Forbid();
+    r = turn_check(who, kind, now_ms(), msg, n);
+    Permit();
+    return r;
+}
+
+/* Commands on a channel that change something and so wait for their turn. */
+static BOOL acts(const UBYTE *c)
+{
+    switch (c[0]) {
+    case CMD_EXEC: case CMD_WRITE_FILE: case CMD_DELETE: case CMD_RENAME: case CMD_MAKEDIR:
+    case CMD_POKE: case CMD_TASKCTL: case CMD_DRAG:
+        return TRUE;
+    case CMD_TRACE:
+        return c[1] == 1 || c[1] == 3;
+    case CMD_EMU68:
+        return c[1] == 1;
+    }
+    return FALSE;
+}
+
+/* A refused request's payload goes, so the next one lines up. */
+static BOOL skip_payload(struct link *l, const UBYTE *c)
+{
+    UWORD x = c[2] << 8 | c[3], y = c[4] << 8 | c[5];
+    ULONG wh = (ULONG)(c[6] << 8 | c[7]) << 16 | (c[8] << 8 | c[9]);
+    ULONG n = x;
+
+    switch (c[0]) {
+    case CMD_EXEC: case CMD_RENAME: n += y; break;
+    case CMD_WRITE_FILE: case CMD_POKE: case CMD_PUT: n += wh; break;
+    case CMD_PAUSE: case CMD_CPU: case CMD_QUIET: n = 0; break;
+    }
+    return !n || l_skip(l, n, IO_SECONDS);
+}
+
+static void set_hands_off(BOOL on, const char *by)
+{
+    char line[NOTICE_TEXT + 1];
+
+    Forbid();
+    hands_off = on;
+    Permit();
+    mon_say('C', on ? "hands off by" : "hands on again by", by);
+    if (!on) {
+        strcpy(line, "The AI agents may go on.");
+    } else {
+        strcpy(line, "Hands off: the AI agents wait. ");
+        if (strcmp(by, "Exchange") == 0)
+            strcat(line, "Make Amigent active in Exchange to go on.");
+        else if (hands_key[0]) {
+            strncat(line, hands_key, 30);
+            strcat(line, " lets them go on.");
+        } else
+            strcat(line, "ARexx HANDSON lets them go on.");
+    }
+    notice_push(line, strlen(line));
+}
+
+/* "name<tab>kind<tab>why": kind A agent (the default), P person, S script. */
+static void hands_parse(char *payload, char **name, UBYTE *kind, char **why)
+{
+    char *p;
+
+    *name = payload;
+    *kind = 'A';
+    *why = "";
+    if ((p = strchr(payload, '\t'))) {
+        *p++ = 0;
+        if (*p == 'P' || *p == 'S' || *p == 'A')
+            *kind = *p;
+        if ((p = strchr(p, '\t')))
+            *why = p + 1;
+    }
+}
+
+/* The answer to every HANDS: who has the turn, the line, hands off, the person. */
+static void turn_report(struct text *t, const char *who, LONG status, const char *msg)
+{
+    ULONG now = now_ms();
+    LONG i, place;
+
+    Forbid();
+    turn_expire(now);
+    place = who[0] ? turn_place(who) : 0;
+    t_str(t, (const UBYTE *)"you\t", FALSE);
+    t_str(t, (const UBYTE *)who, FALSE);
+    t_tab(t);
+    t_str(t, (const UBYTE *)(turn_held && who[0] && turn_same(turn_holder.name, who) ? "turn" :
+                             place ? "line" : status ? "busy" : "free"), FALSE);
+    t_tab(t);
+    t_num(t, place);
+    t_tab(t);
+    t_str(t, (const UBYTE *)msg, FALSE);
+    t_chr(t, '\n');
+    if (turn_held) {
+        t_str(t, (const UBYTE *)"turn\t", FALSE);
+        t_str(t, (const UBYTE *)turn_holder.name, FALSE);
+        t_tab(t);
+        t_chr(t, turn_holder.kind ? turn_holder.kind : '-');
+        t_tab(t);
+        t_num(t, turn_holder.prio);
+        t_tab(t);
+        t_num(t, (turn_until - now + 999) / 1000);
+        t_tab(t);
+        t_num(t, (now - turn_holder.since) / 1000);
+        t_tab(t);
+        t_str(t, (const UBYTE *)turn_why, FALSE);
+        t_chr(t, '\n');
+    }
+    for (i = 0; i < turn_waiting; i++) {
+        t_str(t, (const UBYTE *)"line\t", FALSE);
+        t_num(t, turn_place(turn_line[i].name));
+        t_tab(t);
+        t_str(t, (const UBYTE *)turn_line[i].name, FALSE);
+        t_tab(t);
+        t_chr(t, turn_line[i].kind ? turn_line[i].kind : '-');
+        t_tab(t);
+        t_num(t, turn_line[i].prio);
+        t_tab(t);
+        t_num(t, (now - turn_line[i].since) / 1000);
+        t_chr(t, '\n');
+    }
+    t_line(t, "handsoff", hands_off);
+    t_str(t, (const UBYTE *)"person\t", FALSE);
+    t_num(t, person_ms ? (LONG)((now - person_ms) / 1000) : -1);
+    t_tab(t);
+    t_num(t, presence_ms / 1000);
+    t_chr(t, '\n');
+    t_str(t, (const UBYTE *)"handskey\t", FALSE);
+    t_str(t, (const UBYTE *)hands_key, FALSE);
+    t_chr(t, '\n');
+    Permit();
+}
+
+/* HANDS (58): arg 0 ask, 1 say who this connection is, 2 take a turn (y priority,
+ * w seconds, h flags), 3 give it back, 4 leave the line. The payload names the
+ * connection, see hands_parse; it sticks to the connection. */
+static void hands_do(UBYTE arg, UWORD prio, UWORD secs, UWORD flags, char *payload,
+                     char *who, UBYTE *kind, struct text *t)
+{
+    char msg[200], *name, *why;
+    UBYTE k;
+    LONG status = 0;
+
+    msg[0] = 0;
+    if (payload && payload[0]) {
+        hands_parse(payload, &name, &k, &why);
+        if (name[0]) {
+            turn_copy(who, name, TURN_NAME);
+            *kind = k;
+        }
+    } else
+        why = "";
+    if ((arg == 2 || arg == 3 || arg == 4) && !who[0]) {
+        status = TURN_REFUSED;
+        strcpy(msg, "a turn needs a name: send it with HANDS");
+    } else if (arg == 2) {
+        Forbid();
+        status = turn_take(who, *kind, (UBYTE)(prio > 255 ? 255 : prio), secs, flags, why, now_ms(),
+                           msg, sizeof(msg));
+        Permit();
+        if (!status)
+            mon_say('C', "turn for", who);
+    } else if (arg == 3) {
+        Forbid();
+        turn_give(who, now_ms());
+        Permit();
+        mon_say('C', "turn given back by", who);
+    } else if (arg == 4) {
+        Forbid();
+        turn_leave(who);
+        Permit();
+    } else if (arg == 0 || arg == 1) {
+        Forbid();
+        status = turn_check(who, *kind, now_ms(), msg, sizeof(msg));
+        Permit();
+    }
+    turn_report(t, who, status, msg);
+}
+
+static BOOL c_hands(struct link *l, struct channel *ch, const UBYTE *c)
+{
+    UWORD x = c[2] << 8 | c[3], y = c[4] << 8 | c[5];
+    UWORD w = c[6] << 8 | c[7], h = c[8] << 8 | c[9];
+    struct text t = {0};
+    BOOL alive = TRUE;
+    char *payload = x ? c_name(l, x, &alive) : NULL;
+
+    if (!alive)
+        return FALSE;
+    if (x && !payload)
+        return c_fault(l, ERROR_NO_FREE_STORE);
+    hands_do(c[1], y, w, h, payload, ch->who, &ch->kind, &t);
+    FreeVec(payload);
+    return c_text(l, &t);
+}
+
+/* ARexx: HANDS, TAKE [seconds] [why], GIVE, ENDTURN, HANDSOFF, HANDSON. A script
+ * on the Amiga takes its turn as "Amiga (ARexx)" with priority 95. */
+static LONG rexx_turns(const UBYTE *s, struct text *t)
+{
+    static char rexx_who[TURN_NAME + 1] = "Amiga (ARexx)";
+    static UBYTE rexx_kind = 'S';
+    char msg[200];
+    LONG secs = 0, n;
+
+    msg[0] = 0;
+    if (is_word(s, "HANDSOFF")) {
+        set_hands_off(TRUE, "ARexx");
+        t_num(t, 1);
+    } else if (is_word(s, "HANDSON")) {
+        set_hands_off(FALSE, "ARexx");
+        t_num(t, 0);
+    } else if (is_word(s, "ENDTURN")) {
+        BOOL had;
+        Forbid();
+        had = turn_end();
+        Permit();
+        mon_say('C', "turn ended on the Amiga", NULL);
+        t_num(t, had);
+    } else if (is_word(s, "GIVE")) {
+        Forbid();
+        turn_give(rexx_who, now_ms());
+        Permit();
+        t_num(t, 0);
+    } else if (is_word(s, "TAKE")) {
+        s += 4;
+        while (*s == ' ' || *s == '\t')
+            s++;
+        if ((n = StrToLong((STRPTR)s, &secs)) > 0)
+            s += n;
+        while (*s == ' ' || *s == '\t')
+            s++;
+        Forbid();
+        n = turn_take(rexx_who, rexx_kind, 95, secs < 0 ? 0 : secs, TURN_OVER, (const char *)s,
+                      now_ms(), msg, sizeof(msg));
+        Permit();
+        if (n)
+            return RC_WARN;
+        turn_report(t, rexx_who, 0, msg);
+    } else
+        turn_report(t, rexx_who, 0, "");
+    return 0;
+}
+
+/* Commodities: Exchange lists amigentd as "Amigent". Inactive keeps the agents'
+ * hands off, Remove quits. The hotkey (HANDSKEY) switches hands off and on. */
+struct Library *CxBase;
+static struct MsgPort *cx_port;
+static CxObj *cx_broker;
+#define CX_HANDSKEY 1
+
+static void cx_close(void)
+{
+    struct Message *m;
+
+    if (cx_broker)
+        DeleteCxObjAll(cx_broker);
+    cx_broker = NULL;
+    if (cx_port) {
+        while ((m = GetMsg(cx_port)))
+            ReplyMsg(m);
+        DeleteMsgPort(cx_port);
+        cx_port = NULL;
+    }
+    if (CxBase)
+        CloseLibrary(CxBase);
+    CxBase = NULL;
+}
+
+static void cx_open(void)
+{
+    static char descr[48];
+    struct NewBroker nb;
+    CxObj *hot;
+    LONG err = 0;
+
+    if (!(CxBase = OpenLibrary("commodities.library", 37)) || !(cx_port = CreateMsgPort())) {
+        cx_close();
+        return;
+    }
+    memset(&nb, 0, sizeof(nb));
+    nb.nb_Version = NB_VERSION;
+    nb.nb_Name = (STRPTR)"Amigent";
+    nb.nb_Title = (STRPTR)(version + 6);  /* "amigentd 1.8.0 (date)" */
+    strcpy(descr, "Hands off for AI agents");
+    if (hands_key[0]) {
+        strcat(descr, ": ");
+        strncat(descr, hands_key, sizeof(descr) - 26);
+    }
+    descr[CBD_DESCRLEN - 1] = 0;
+    nb.nb_Descr = (STRPTR)descr;
+    nb.nb_Unique = NBU_UNIQUE | NBU_NOTIFY;
+    nb.nb_Pri = (BYTE)cx_pri;
+    nb.nb_Port = cx_port;
+    if (!(cx_broker = CxBroker(&nb, &err))) {  /* another amigentd (a sibling port) has it */
+        cx_close();
+        return;
+    }
+    if (hands_key[0] && (hot = HotKey((STRPTR)hands_key, cx_port, CX_HANDSKEY))) {
+        AttachCxObj(cx_broker, hot);
+        if (CxObjError(hot)) {
+            mon_say('E', "HANDSKEY not understood:", hands_key);
+            hands_key[0] = 0;
+        }
+    } else
+        hands_key[0] = 0;
+    ActivateCxObj(cx_broker, 1);
+}
+
+static ULONG cx_signal(void)
+{
+    return cx_port ? 1UL << cx_port->mp_SigBit : 0;
+}
+
+static void cx_messages(void)
+{
+    CxMsg *m;
+    ULONG type, id;
+
+    while (cx_port && (m = (CxMsg *)GetMsg(cx_port))) {
+        type = CxMsgType(m);
+        id = CxMsgID(m);
+        ReplyMsg((struct Message *)m);
+        if (type == CXM_IEVENT && id == CX_HANDSKEY)
+            set_hands_off(!hands_off, "hotkey");
+        else if (type == CXM_COMMAND && id == CXCMD_DISABLE) {
+            ActivateCxObj(cx_broker, 0);
+            set_hands_off(TRUE, "Exchange");
+        } else if (type == CXM_COMMAND && id == CXCMD_ENABLE) {
+            ActivateCxObj(cx_broker, 1);
+            set_hands_off(FALSE, "Exchange");
+        } else if (type == CXM_COMMAND && id == CXCMD_KILL)
+            quit = TRUE;
+    }
+}
+
+/* The person's own input: an input handler next to Intuition's. */
+static void watch_start(void)
+{
+    watch_irq.is_Node.ln_Type = NT_INTERRUPT;
+    watch_irq.is_Node.ln_Pri = 52;  /* before Commodities (51) and Intuition (50) */
+    watch_irq.is_Node.ln_Name = (char *)"amigentd person watch";
+    watch_irq.is_Code = (void (*)())watch_input;
+    watch_irq.is_Data = NULL;
+    input_io->io_Command = IND_ADDHANDLER;
+    input_io->io_Data = &watch_irq;
+    watching = DoIO((struct IORequest *)input_io) == 0;
+}
+
+static void watch_stop(void)
+{
+    if (!watching)
+        return;
+    input_io->io_Command = IND_REMHANDLER;
+    input_io->io_Data = &watch_irq;
+    DoIO((struct IORequest *)input_io);
+    watching = FALSE;
+}
+
 static BOOL chan_command(struct link *l, const UBYTE *c)
 {
     UWORD x = c[2] << 8 | c[3], y = c[4] << 8 | c[5];
@@ -11809,7 +12574,7 @@ static BOOL looks_only(const UBYTE *c)
     case CMD_PING: case CMD_CHANNEL: case CMD_SYSINFO: case CMD_TEXT: case CMD_COMPRESS:
     case CMD_NOTE: case CMD_DEBUGLOG: case CMD_LOADED: case CMD_PEEK: case CMD_TASKS:
     case CMD_TASKCTL: case CMD_LOCKS: case CMD_CPU: case CMD_QUIET: case CMD_FLIGHT:
-    case CMD_STUCK: case CMD_PAUSE:
+    case CMD_STUCK: case CMD_PAUSE: case CMD_HANDS:
         return TRUE;
     case CMD_EXEC:  /* with a time limit, so it can't hold the slot */
         return (c[6] << 8 | c[7]) != 0;
@@ -11821,19 +12586,8 @@ static BOOL looks_only(const UBYTE *c)
 
 static BOOL reserve_refuse(struct link *l, const UBYTE *c)
 {
-    UWORD x = c[2] << 8 | c[3], y = c[4] << 8 | c[5];
-    ULONG wh = (ULONG)(c[6] << 8 | c[7]) << 16 | (c[8] << 8 | c[9]);
-    ULONG n = x;
-
-    switch (c[0]) {  /* the payload goes, so the next request lines up */
-    case CMD_EXEC: case CMD_RENAME: n += y; break;
-    case CMD_WRITE_FILE: case CMD_POKE: case CMD_PUT: n += wh; break;
-    }
-    if (c[0] == CMD_PAUSE)
-        n = 0;
-    if (n && !l_skip(l, n, IO_SECONDS))
-        return FALSE;
-    return c_fail(l, 1, "all four command channels are busy; this spare one only takes "
+    return skip_payload(l, c) &&
+           c_fail(l, 1, "all four command channels are busy; this spare one only takes "
                         "commands that look (STUCK, FLIGHT, TASKS, SYSINFO...)");
 }
 
@@ -11842,6 +12596,7 @@ static void AMIGENT_SAVEDS channel_main(void)
     struct channel *c;
     struct link l;
     UBYTE cmd[10];
+    char why[200];
     BOOL ok;
 
     Wait(SIGBREAKF_CTRL_F);
@@ -11863,7 +12618,14 @@ static void AMIGENT_SAVEDS channel_main(void)
                 c->started = now_ms();
                 c->hung = FALSE;
                 c->busy = TRUE;
-                ok = c->reserve && !looks_only(cmd) ? reserve_refuse(&l, cmd) : chan_command(&l, cmd);
+                if (c->reserve && !looks_only(cmd))
+                    ok = reserve_refuse(&l, cmd);
+                else if (cmd[0] == CMD_HANDS)
+                    ok = c_hands(&l, c, cmd);
+                else if (acts(cmd) && turn_gate(c->who, c->kind, why, sizeof(why)))
+                    ok = skip_payload(&l, cmd) && c_fail(&l, TURN_REFUSED, why);
+                else
+                    ok = chan_command(&l, cmd);
                 d_end(c, FALSE);
                 c->last = now_ms();
                 c->busy = FALSE;
@@ -11924,6 +12686,8 @@ static void start_channel(LONG i)
         c->busy = FALSE;
         c->last = c->since = now_ms();
         c->addr = p->addr;
+        c->who[0] = 0;  /* a new connection has no name until it sends HANDS */
+        c->kind = 0;
         Forbid();
         children++;
         Permit();
@@ -11963,9 +12727,15 @@ static UBYTE do_input(const UBYTE *c)
 
     static WORD mon_x, mon_y;
     static UBYTE mon_b;
-    char at[24], ch[2];
+    char at[24], ch[2], why[200];
 
+    /* Letting go of buttons is always allowed, so nothing stays pressed. */
+    if (!(c[0] == CMD_BUTTON && !(c[1] & 7)) && !(c[0] == CMD_RAWKEY && !(c[1] & 1)) &&
+        turn_gate(scr_who, scr_kind, why, sizeof(why)))
+        return TURN_REFUSED;
     input_ms = now_ms();
+    if (scr_kind == 'P')
+        person_ms = input_ms;  /* a person at the remote desktop holds the agents back too */
     switch (c[0]) {
     case CMD_MOVE:
         move_to(x, y);
@@ -12095,6 +12865,11 @@ static BOOL command(const UBYTE *c)
             }
             return reply(0);
         }
+        {
+            char why[200];
+            if (turn_gate(scr_who, scr_kind, why, sizeof(why)))
+                return reply(TURN_REFUSED);
+        }
         return screen_front((ULONG)x << 16 | y);
     case CMD_FRAME_RGB:
         return frame_rgb(c[1] & 1, x, y, w, h);
@@ -12105,6 +12880,23 @@ static BOOL command(const UBYTE *c)
     case CMD_CLIENT:
         client_id = (ULONG)x << 16 | y;
         return reply(client_id && owner == client_id ? 0 : 1);
+    case CMD_HANDS: {  /* as on a channel; the answer is text */
+        struct text t = {0};
+        char *payload = x ? AllocVec(x + 1, MEMF_ANY) : NULL;
+
+        if (x && !payload)
+            return FALSE;
+        if (payload) {
+            if (!receive(payload, x)) {
+                FreeVec(payload);
+                return FALSE;
+            }
+            payload[x] = 0;
+        }
+        hands_do(c[1], y, w, h, payload, scr_who, &scr_kind, &t);
+        FreeVec(payload);
+        return send_text(&t);
+    }
     }
     return reply(1);
 }
@@ -12117,7 +12909,7 @@ static void serve(void)
     while (!quit) {
         fd_set r;
         struct timeval tv = {1, 0};
-        ULONG sigs = SIGBREAKF_CTRL_C | rexx_signal();
+        ULONG sigs = SIGBREAKF_CTRL_C | rexx_signal() | cx_signal();
 
         if (trial[0]) {
             if (now_ms() - start_ms >= 90000)
@@ -12137,6 +12929,8 @@ static void serve(void)
             authed = TRUE;
             mon_say('S', "screen link up", NULL);
             client_id = 0;
+            scr_who[0] = 0;  /* unnamed until it sends HANDS */
+            scr_kind = 0;
             conn_serial++;  /* a new face: pref is not its picture yet */
             heard = now_ms();
             if (!command(pend[i].cmd) || !send_acks())
@@ -12160,6 +12954,8 @@ static void serve(void)
             return;
         if (sigs & rexx_signal())
             rexx_messages();
+        if (sigs & cx_signal())
+            cx_messages();
         if (n <= 0)
             continue;
         newcomers(&r);
@@ -12735,6 +13531,12 @@ static void rexx_status(struct text *t)
             n++;
     t_line(t, "pending", n);
     t_line(t, "paused", pause_left());
+    Forbid();
+    t_line(t, "turn", turn_held);
+    t_line(t, "waiting", turn_waiting);
+    Permit();
+    t_flag(t, "handsoff", hands_off);
+    t_flag(t, "commodity", cx_broker != NULL);
 }
 
 static void rexx_clients(struct text *t)
@@ -13014,8 +13816,12 @@ static void rexx_messages(void)
             rc = rexx_key(s + 3);
         else if (is_word(s, "BUSY"))
             rexx_busy(&t);
+        else if (is_word(s, "HANDS") || is_word(s, "TAKE") || is_word(s, "GIVE") ||
+                 is_word(s, "ENDTURN") || is_word(s, "HANDSOFF") || is_word(s, "HANDSON"))
+            rc = rexx_turns(s, &t);
         else if (is_word(s, "HELP"))
-            t_str(&t, (const UBYTE *)"STATUS CLIENTS VERSION PAUSE RESUME ACTIVATEWINDOW TYPE KEY BUSY HELP QUIT", FALSE);
+            t_str(&t, (const UBYTE *)"STATUS CLIENTS VERSION PAUSE RESUME ACTIVATEWINDOW TYPE KEY BUSY "
+                                     "HANDS TAKE GIVE ENDTURN HANDSOFF HANDSON HELP QUIT", FALSE);
         else if (is_word(s, "QUIT")) {
             t_str(&t, (const UBYTE *)"bye", FALSE);
             quit = TRUE;  /* the main loop sees it on its next turn */
@@ -13119,6 +13925,16 @@ static void set_flight_file(const char *name)
     flight_file[sizeof(flight_file) - 6] = 0;
 }
 
+/* HANDSKEY: a Commodities key description; NONE (or nothing) for no hotkey. */
+static void set_hands_key(const char *desc)
+{
+    strncpy(hands_key, desc, sizeof(hands_key) - 1);
+    hands_key[sizeof(hands_key) - 1] = 0;
+    if (!hands_key[0] || ((hands_key[0] & 0xDF) == 'N' && (hands_key[1] & 0xDF) == 'O' &&
+                          (hands_key[2] & 0xDF) == 'N' && (hands_key[3] & 0xDF) == 'E' && !hands_key[4]))
+        hands_key[0] = 0;
+}
+
 static void set_key_file(const char *name)
 {
     strncpy(secret_file, name, sizeof(secret_file) - 1);
@@ -13167,6 +13983,12 @@ static void tool_types(struct WBStartup *wb, UWORD *port)
                 flight_save = n < 0 ? 0 : n;
             if ((v = FindToolType((CONST_STRPTR *)tt, "FLIGHTFILE")))
                 set_flight_file((const char *)v);
+            if ((v = FindToolType((CONST_STRPTR *)tt, "HANDSKEY")))
+                set_hands_key((const char *)v);
+            if ((v = FindToolType((CONST_STRPTR *)tt, "PRESENCE")) && StrToLong(v, &n) >= 0)
+                presence_ms = n <= 0 ? 0 : (ULONG)n * 1000;
+            if ((v = FindToolType((CONST_STRPTR *)tt, "CX_PRIORITY")) && StrToLong(v, &n) >= 0)
+                cx_pri = n;
             FreeDiskObject(icon);
         }
         CurrentDir(old);
@@ -13239,7 +14061,7 @@ static int follow(const char *from, const char *to)
 
 int main(int argc, char **argv)
 {
-    LONG args[20] = {0};
+    LONG args[23] = {0};
     struct RDArgs *rda;
     UWORD port = DEFAULT_PORT;
     BOOL twin;
@@ -13252,7 +14074,8 @@ int main(int argc, char **argv)
     } else {
         rda = ReadArgs("PORT/K/N,SETUP/S,KEY/K,QUIET/S,TLSONLY/S,NOTEXT/S,NODEBUG/S,FOLLOW/K,TO/K,"
                        "ALLOWPOKE/S,EMU68JIT/K,SELFTEST/K,TRIAL/K,TRIALPORT/K/N,TRIALTLS/S,ALLOWDISKS/S,"
-                       "FILEWAIT/K/N,FLIGHT/K/N,FLIGHTFILE/K,FLIGHTSAVE/K/N", args, NULL);
+                       "FILEWAIT/K/N,FLIGHT/K/N,FLIGHTFILE/K,FLIGHTSAVE/K/N,HANDSKEY/K,PRESENCE/K/N,"
+                       "CX_PRIORITY/K/N", args, NULL);
         if (!rda) {
             PrintFault(IoErr(), "amigentd");
             return RETURN_FAIL;
@@ -13308,6 +14131,12 @@ int main(int argc, char **argv)
             set_flight_file((const char *)args[18]);
         if (args[19])
             flight_save = *(LONG *)args[19] < 0 ? 0 : *(LONG *)args[19];
+        if (args[20])
+            set_hands_key((const char *)args[20]);
+        if (args[21])
+            presence_ms = *(LONG *)args[21] <= 0 ? 0 : (ULONG)*(LONG *)args[21] * 1000;
+        if (args[22])
+            cx_pri = *(LONG *)args[22];
         FreeArgs(rda);
     }
 
@@ -13390,6 +14219,8 @@ int main(int argc, char **argv)
         if (!(LayersBase = OpenLibrary("layers.library", 37)))
             no_text = TRUE;
         hooks_start();
+        cx_open();
+        watch_start();
     }
     Forbid();
     children++;
@@ -13464,6 +14295,9 @@ out:
     Permit();
     traces_off();
     z_free(frame_z);
+    cx_close();
+    if (input_io)
+        watch_stop();
     if (LayersBase)
         CloseLibrary(LayersBase);
     rexx_close();
