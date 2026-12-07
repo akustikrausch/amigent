@@ -68,6 +68,22 @@ def test_planar_is_found_out_and_pictures_agree(kind):
     reference.close()
 
 
+@pytest.mark.parametrize("protocol, kind", [(4, "yes"), (4, "rtg"), (6, "yes"), (6, "rtg"), (2, "old")])
+def test_connect_asks_info_not_frame_and_the_first_frame_still_decodes(protocol, kind):
+    amiga = FakeAmiga(200, 130, profile="fast", planar=kind, protocol=protocol)
+    screen = Amigentd("127.0.0.1", amiga.port, timeout=5)
+    try:
+        screen.connect()
+        assert amiga.frames == 0
+        assert screen.planar == (kind != "old")
+        assert (screen.width, screen.height) == (200, 130)
+        picture = screen.capture()
+        assert picture.size == (200, 130) and picture.tobytes() == _expected(amiga)
+    finally:
+        screen.close()
+        amiga.close()
+
+
 def test_planar_changes_come_as_xor_and_input_is_not_held_back():
     amiga = FakeAmiga(256, 128, profile="fast")
     screen = Amigentd("127.0.0.1", amiga.port, timeout=5)
