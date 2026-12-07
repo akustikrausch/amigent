@@ -25,7 +25,7 @@ from . import aminet, files, install, inventory, locks, machines, notes, others,
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
 from . import capture, copyplan, display, emu68net, flight, hangs, noos, notices, pace, serial_log
-from . import diskimage, disks, turns
+from . import blackbox, diskimage, disks, turns
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
 from .errors import AmigaError
@@ -2497,6 +2497,149 @@ def amiga_trace(action: str = "list", address: str = "") -> str:
             namer = None
         return memory.describe_traces(lines, namer)
     raise AmigaError("action: set, list or clear")
+
+
+@mcp.tool()
+def amiga_watchdog(action: str = "start", every: float = 2, keep: int = 30, silent: float = 20) -> list:
+    """The last pictures before a hang, kept on the PC.
+
+    start: a picture every `every` seconds (0.5-60), the newest `keep` (1-300)
+    kept in memory on the PC. When the Amiga does not answer for `silent`
+    seconds (2-600), the pictures go to disk with the time of the last answer,
+    what failed and the power state (AMIGENT_POWER_STATE_CMD, or
+    AMIGENT_POWER_CMD with "state"), and a notice says so; it also notes when
+    the Amiga is back and how long it was gone. It runs until "stop" or until
+    the MCP server ends, and works when amigentd cannot answer any more.
+    status: whether it runs and the pictures it holds. show: the recorded hangs,
+    newest first, with the last picture before the newest one.
+    The pictures come through this agent's screen connection: while a remote
+    desktop in another program watches the same Amiga, take every >= 5.
+    """
+    action = action.strip().lower()
+    session = _session()
+    dog = getattr(session, "watchdog", None)
+    if action == "start":
+        if dog and dog.running:
+            dog.stop()
+        name = machines.name_of(session.host) or str(session.host)
+
+        def grab():
+            with bound(session):
+                return _with_screen(lambda: session.screen.capture())
+
+        def hang(where):
+            notices.post(_amiga_name_of(session), "offline",
+                         f"{name} has not answered for {int(dog.silent)} s; the last pictures are in {where}",
+                         name=name)
+
+        def back(where, gone):
+            notices.post(_amiga_name_of(session), "restart", f"{name} answers again after {int(gone)} s", name=name)
+
+        dog = blackbox.Watchdog(str(session.host), grab, every=max(0.5, min(every, 60)),
+                                keep=max(1, min(int(keep), 300)), silent=max(2, min(silent, 600)),
+                                on_hang=hang, on_back=back)
+        session.watchdog = dog
+        dog.start()
+        return [f"watching {name}: a picture every {dog.every:g} s, the last {dog.frames.maxlen} kept; "
+                f"after {dog.silent:g} s without an answer they go to {blackbox.folder(str(session.host))}"]
+    if action == "stop":
+        if dog:
+            dog.stop()
+        return ["stopped" if dog else "it was not running"]
+    if action == "status":
+        if not dog:
+            return ["not running; amiga_watchdog('start') starts it"]
+        age = f"{time.time() - dog.last_ok:.0f} s ago" if dog.last_ok else "not yet"
+        return [f"{'running' if dog.running else 'stopped'}: {len(dog.frames)} of {dog.frames.maxlen} pictures, "
+                f"every {dog.every:g} s; last answer {age}"
+                + (f"; NOT ANSWERING since {time.strftime('%H:%M:%S', time.localtime(dog.down_since))}"
+                   if dog.down else "") + (f"; last error: {dog.last_error}" if dog.last_error and dog.down else "")]
+    if action == "show":
+        found = blackbox.recorded(str(session.host))
+        if not found:
+            return ["no hang recorded for this Amiga"]
+        lines = []
+        for info in found:
+            gone = f", back after {info['gone_seconds']} s" if "gone_seconds" in info else ", not back yet"
+            power = f", power {info['power']}" if info.get("power") else ""
+            lines.append(f"{info.get('noticed', '?')}: last answer {info.get('last_answer', '?')}{gone}{power}; "
+                         f"{len(info.get('pictures', []))} pictures in {info['folder']}"
+                         + (f"; error: {info['error']}" if info.get("error") else ""))
+        out: list = ["\n".join(lines)]
+        newest = found[0]
+        if newest.get("pictures"):
+            last = Path(newest["folder"]) / newest["pictures"][-1]
+            out.append(f"the last picture before it, {last.name}:")
+            out.append(McpImage(data=last.read_bytes(), format="jpeg"))
+        return out
+    raise AmigaError('action is "start", "stop", "status" or "show"')
+
+
+def _amiga_name_of(session) -> str:
+    return machines.identity(session.host) or str(session.host)
+
+
+def _kb(v) -> str:
+    return f"{int(v) // 1024} KB" if str(v).isdigit() else "?"
+
+
+@mcp.tool()
+def amiga_snapshot(name: str = "", every: float = 0, count: int = 1) -> str:
+    """Tasks and memory in one call: each task with state, priority and stack used of
+    its size, plus Chip and Fast free with their largest block.
+
+    name filters the tasks. count > 1 takes that many snapshots every seconds
+    apart (at most 60), for watching a program while it loads: the lowest free
+    memory and largest block, tasks that came or went, and stacks that grew are
+    listed at the end. Called again later, it also says what changed since the
+    last snapshot of this session.
+    """
+    count = max(1, min(int(count), 60))
+    every = max(0.0, min(float(every), 60.0))
+    shots = []
+    for k in range(count):
+        if k:
+            time.sleep(every)
+        info = _with_ctl(lambda: _session().ctl.sysinfo())
+        tasks = _tasks()
+        shots.append((time.strftime("%H:%M:%S"), info, tasks))
+    stamp, info, tasks = shots[-1]
+    lines = [f"{stamp}  Chip {_kb(info.get('chip_free'))} free (largest {_kb(info.get('chip_largest'))}), "
+             f"Fast {_kb(info.get('fast_free'))} free (largest {_kb(info.get('fast_largest'))}), "
+             f"{len(tasks)} tasks",
+             memory.task_table(tasks, name)]
+    if count > 1:
+        def low(key):
+            values = [int(i.get(key, 0) or 0) for _, i, _ in shots if str(i.get(key, "")).isdigit()]
+            return min(values) if values else None
+        lines.append(f"over {count} snapshots every {every:g} s: lowest free Chip "
+                     f"{_kb(low('chip_free'))} (largest block down to {_kb(low('chip_largest'))}), "
+                     f"Fast {_kb(low('fast_free'))} (largest down to {_kb(low('fast_largest'))})")
+        lines += _snapshot_changes(shots[0][2], tasks)
+    before = getattr(_session(), "last_snapshot", None)
+    if before and count == 1:
+        old_stamp, old_info, old_tasks = before
+        delta = []
+        for key, label in (("chip_free", "Chip"), ("fast_free", "Fast")):
+            if str(old_info.get(key, "")).isdigit() and str(info.get(key, "")).isdigit():
+                d = (int(info[key]) - int(old_info[key])) // 1024
+                if d:
+                    delta.append(f"{label} {d:+d} KB")
+        lines.append(f"since {old_stamp}: " + (", ".join(delta) if delta else "free memory the same"))
+        lines += _snapshot_changes(old_tasks, tasks)
+    _session().last_snapshot = shots[-1]
+    return "\n".join(lines)
+
+
+def _snapshot_changes(old: list, new: list) -> list[str]:
+    was = {(t.address, t.name): t for t in old}
+    now = {(t.address, t.name): t for t in new}
+    out = [f"  new task: {t.label} (pri {t.pri})" for k, t in now.items() if k not in was]
+    out += [f"  gone: {t.label}" for k, t in was.items() if k not in now]
+    for k, t in now.items():
+        if k in was and t.stack_used > was[k].stack_used + 256:
+            out.append(f"  stack grew: {t.label} {was[k].stack_used} -> {t.stack_used} of {t.stack_size}")
+    return out
 
 
 @mcp.tool()

@@ -1,0 +1,159 @@
+"""The last pictures before a hang: a ring of screen pictures kept on the PC.
+
+amiga_watchdog starts a thread that takes a picture every few seconds and keeps
+the newest ones in memory. When the Amiga stops answering for a while, the
+ring goes to disk with the time of the last answer, what failed, and the
+power state when a command for it is set. It notices when the Amiga is back
+and how long it was gone. Everything stays on the PC, so it works when
+amigentd cannot answer any more, which is the point.
+
+Records go to ~/.config/amigent/hangs/<machine>/<YYYYmmdd-HHMMSS>/.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from . import paths
+
+EVERY = 2.0      # seconds between pictures
+KEEP = 30        # pictures in the ring
+SILENT = 20.0    # seconds without an answer before it counts as a hang
+WIDTH = 960      # pictures are scaled down to this width, as JPEG
+
+
+def folder(host: str) -> Path:
+    return paths.FOLDER / "hangs" / re.sub(r"[^A-Za-z0-9._-]+", "_", str(host) or "amiga")
+
+
+def power_state() -> str:
+    """What AMIGENT_POWER_STATE_CMD (or AMIGENT_POWER_CMD with "state") says; "" when unknown."""
+    command = os.environ.get("AMIGENT_POWER_STATE_CMD")
+    args = shlex.split(command) if command else []
+    if not args and os.environ.get("AMIGENT_POWER_CMD"):
+        args = [*shlex.split(os.environ["AMIGENT_POWER_CMD"]), "state"]
+    if not args:
+        return ""
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (done.stdout or "").strip().splitlines()[-1][:80] if done.returncode == 0 and done.stdout.strip() else ""
+
+
+def jpeg(picture, width: int = WIDTH) -> bytes:
+    if picture.width > width:
+        picture = picture.resize((width, max(1, picture.height * width // picture.width)))
+    out = io.BytesIO()
+    picture.convert("RGB").save(out, "JPEG", quality=70)
+    return out.getvalue()
+
+
+class Watchdog:
+    """grab() returns a PIL picture or raises; on_hang(record) and on_back(record, seconds) tell."""
+
+    def __init__(self, host: str, grab, every: float = EVERY, keep: int = KEEP, silent: float = SILENT,
+                 on_hang=None, on_back=None, clock=time.time):
+        self.host, self.grab = host, grab
+        self.every, self.silent = max(0.5, every), max(2.0, silent)
+        self.frames: deque = deque(maxlen=max(1, keep))
+        self.on_hang, self.on_back, self.clock = on_hang, on_back, clock
+        self.last_ok = 0.0
+        self.last_error = ""
+        self.down: Path | None = None
+        self.down_since = 0.0
+        self.records: list[Path] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name=f"amigent watchdog {self.host}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    @property
+    def running(self) -> bool:
+        return bool(self._thread and self._thread.is_alive() and not self._stop.is_set())
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self.step()
+            self._stop.wait(self.every)
+
+    def step(self) -> None:
+        now = self.clock()
+        try:
+            picture = self.grab()
+        except Exception as e:  # noqa: BLE001 - whatever failed, the Amiga did not answer
+            self.last_error = str(e)[:300] or type(e).__name__
+            if self.last_ok and not self.down and now - self.last_ok >= self.silent:
+                self.down_since = self.last_ok
+                self.down = self.record(now)
+                if self.on_hang:
+                    self.on_hang(self.down)
+            return
+        if picture is not None:
+            self.frames.append((now, jpeg(picture)))
+        if self.down:
+            gone = now - self.down_since
+            self._note(self.down, {"back": _iso(now), "gone_seconds": round(gone)})
+            if self.on_back:
+                self.on_back(self.down, gone)
+            self.down = None
+        self.last_ok = now
+
+    def record(self, now: float) -> Path:
+        where = folder(self.host) / time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+        where.mkdir(parents=True, exist_ok=True)
+        names = []
+        for i, (at, data) in enumerate(self.frames):
+            name = f"{i:02d}-{time.strftime('%H%M%S', time.localtime(at))}.jpg"
+            (where / name).write_bytes(data)
+            names.append(name)
+        self._note(where, {"machine": self.host, "last_answer": _iso(self.last_ok), "noticed": _iso(now),
+                           "silent_seconds": round(now - self.last_ok), "error": self.last_error,
+                           "power": power_state(), "pictures": names})
+        self.records.append(where)
+        return where
+
+    @staticmethod
+    def _note(where: Path, values: dict) -> None:
+        info = where / "info.json"
+        try:
+            old = json.loads(info.read_text(encoding="utf-8")) if info.exists() else {}
+        except (OSError, ValueError):
+            old = {}
+        old.update(values)
+        info.write_text(json.dumps(old, indent=1), encoding="utf-8")
+
+
+def _iso(t: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else ""
+
+
+def recorded(host: str, most: int = 10) -> list[dict]:
+    """The newest hang records of a machine, newest first."""
+    base = folder(host)
+    out = []
+    for where in sorted((p for p in base.iterdir() if p.is_dir()), reverse=True)[:most] if base.is_dir() else []:
+        try:
+            info = json.loads((where / "info.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            info = {}
+        info["folder"] = str(where)
+        out.append(info)
+    return out
