@@ -244,6 +244,7 @@ starts the old one again.
 | `amiga_wait_file`, `amiga_wait_up` | wait until a file is there, gone or complete (CRC-32), or until the Amiga answers again |
 | `amiga_do` | several clicks, keys, waits and commands in one call, then one look |
 | `amiga_pause_screen` | stop all screen reading for a while, so a test or benchmark has the CPU |
+| `amiga_turn` | on a shared Amiga: whose turn it is, take a turn (`wait=True` stands in line), give it back; see [Several agents, one Amiga](#several-agents-one-amiga) |
 | `amiga_screens`, `amiga_screen_front` | list all screens and which one the chipset output shows, bring one to the front; `amiga_screenshot(screen=...)` pictures one behind without moving it |
 | `amiga_ui_tree`, `amiga_ui_click` | windows and gadgets as text, click a gadget by its label or number |
 | `amiga_windows`, `amiga_window_close` | the windows alone, with the program's task; close one by its id |
@@ -1078,6 +1079,41 @@ the pass phrase, SHAKE-256 makes the keystream, and HMAC-SHA256 over the whole
 file is checked before anything is decrypted. The pinned certificates stay
 files: they are public, and nothing secret is in them.
 
+## Several agents, one Amiga
+
+From 1.8.0 several AI agents (say Claude Code and Codex, or two sessions), a
+remote desktop and you can share one Amiga. amigentd keeps the turns.
+
+- **Looking is always free.** Screenshots, screen text, reading files, task lists,
+  the flight recorder: nobody waits for those.
+- **What changes something asks.** Mouse, keys, commands, writing, renaming and
+  deleting files go ahead as before while nobody has taken a turn. When an agent
+  must not be disturbed, for an install or a test run, it takes a turn:
+  `amiga_turn(action="take", seconds=600, why="installing WHDLoad")`. The others
+  are told who has the Amiga, for how long and why, and
+  `amiga_turn(action="take", wait=True)` stands in line until the turn comes. The
+  line goes by priority (0-99, default 50), then by waiting time;
+  `take_over=True` takes a turn from a lower priority, and the one it came from is
+  told by whom and why. `amiga_turn(action="give")` gives it back; a turn also ends
+  by itself after its time.
+- **You come first.** amigentd tells its own input from the Amiga's real mouse and
+  keyboard. For three seconds after you used them (`PRESENCE`) the agents wait,
+  and the PC tries again by itself, so an agent never types into the middle of
+  your typing. What you do in the remote desktop counts as you too.
+- **Hands off.** Press **Ctrl Alt Help** on the Amiga (`HANDSKEY` changes the
+  key), click *Pause agents* in the remote desktop or the button in
+  `amigent-status`, or make Amigent inactive in Exchange: every agent keeps its
+  hands off until you do it again. A small window on the Amiga says so. Only a
+  person can do this; agents cannot lift it.
+- **Your own scripts** on the Amiga can take a turn too, with priority 95:
+  `rx "address AMIGENT 'TAKE 600 nightly backup'"`, and `'GIVE'` when they are done.
+  `ENDTURN` ends whoever's turn it is.
+
+Each agent's connections carry its name, `AI agent on <PC> (<number>)` unless
+`AMIGENT_NAME` says otherwise. An older amigentd, or an older Amigent on the PC,
+simply has no turns and works as before. The details are in
+[the protocol](PROTOCOL.md#turns).
+
 ## How it works
 
 ```
@@ -1137,6 +1173,7 @@ settings and menu entries; see
 | `AMIGENT_GDB` | | `host:port` of WinUAE's GDB server, when not set as `"gdb"` in `amigas.json` |
 | `AMIGENT_WINUAE` | | WinUAE's program, when not set as `"winuae"` in `amigas.json` |
 | `AMIGENT_NO_UPDATE_CHECK` | | `1` stops looking for new releases (also `python -m amigent.update off`) |
+| `AMIGENT_NAME` | `AI agent on <PC> (<number>)` | the name this agent's connections give amigentd, shown to others waiting for a turn |
 
 An Amiga's entry in `amigas.json` can also hold `"gdb"`, `"winuae"`,
 `"winuae_config"` (its `.uae` file, for `amiga_emulator("launch")`), `"pi"`
@@ -1144,11 +1181,14 @@ An Amiga's entry in `amigas.json` can also hold `"gdb"`, `"winuae"`,
 `"devpack"` (the folder with vbcc and the NDK, for `amiga_build`).
 
 On the Amiga, `amigentd` takes `SETUP`, `KEY=file`, `PORT=number`, `QUIET`,
-`TLSONLY`, `ALLOWPOKE` (writing memory) and `ALLOWDISKS` (reading disks block by block) from the command line or, started from Workbench, from the tool types
-of its icon. It answers ARexx on the port `AMIGENT` (`STATUS`, `CLIENTS`,
-`VERSION`, `PAUSE`, `RESUME`, `ACTIVATEWINDOW`, `TYPE`, `KEY`, `BUSY`, `HELP`, `QUIT`;
-see [the protocol](PROTOCOL.md#arexx)), and `amigent-status` shows the same in a small
-window. `amigent-monitor` opens a window that lists what the agent does: each tool
+`TLSONLY`, `ALLOWPOKE` (writing memory), `ALLOWDISKS` (reading disks block by block),
+`HANDSKEY=keys` (the hands-off hotkey, default `ctrl alt help`), `PRESENCE=seconds`
+(default 3) and `CX_PRIORITY=number` from the command line or, started from Workbench,
+from the tool types of its icon. It answers ARexx on the port `AMIGENT` (`STATUS`,
+`CLIENTS`, `VERSION`, `PAUSE`, `RESUME`, `ACTIVATEWINDOW`, `TYPE`, `KEY`, `BUSY`,
+`HANDS`, `TAKE`, `GIVE`, `ENDTURN`, `HANDSOFF`, `HANDSON`, `HELP`, `QUIT`; see
+[the protocol](PROTOCOL.md#arexx)), and `amigent-status` shows the same in a small
+window, with whose turn it is and a hands-off button. `amigent-monitor` opens a window that lists what the agent does: each tool
 it calls and the commands, files, clicks and keys that reach `amigentd`. Its tool
 types: `NAME` (for the greeting), `WIDTH`, `HEIGHT`, `LEFT`, `TOP`, `FONT`, `SIZE`
 (a fixed-width font). The window can be sized, and its zoom gadget switches
