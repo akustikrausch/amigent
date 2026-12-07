@@ -189,13 +189,27 @@ class Run:
         assert last and any("job" in e["did"] for e in last), last
         return f"{len(last)} last calls kept on the PC, e.g. {last[-1]['did']!r}"
 
+    def _new_wait(self, before: set) -> str:
+        """The address of the Wait task the test just started: other Waits may run (a
+        network start script, say), so the name alone is not enough."""
+        for line in self.s.amiga_tasks("Wait").splitlines():
+            address = line.split()[0] if line.strip() else ""
+            if address and address not in before and ")  Wait" in line:
+                return "$" + address
+        return "Wait"
+
+    def _waits(self) -> set:
+        listed = self.s.amiga_tasks("Wait")
+        return {line.split()[0] for line in listed.splitlines() if line.strip() and "Wait" in line}
+
     def tasks(self):
         listed = self.s.amiga_tasks("amigentd")
         assert "amigentd" in listed and "stack" in listed, listed
+        before = self._waits()
         said = self.s.amiga_job("Wait 20", wait=1)
         number = int(said.split()[1])
         time.sleep(1)
-        changed = self.s.amiga_task("Wait", priority=-2)
+        changed = self.s.amiga_task(self._new_wait(before), priority=-2)
         assert "-> -2" in changed, changed
         self.s.amiga_break(job=number)
         return f"{listed.count(chr(10)) + 1} amigentd tasks; priority of a job changed, then stopped"
@@ -223,11 +237,12 @@ class Run:
         assert "hunk 0" in hunks, hunks
         vec = self.s.amiga_memory("$00000004", 4)
         assert vec.startswith("$00000004"), vec
+        before = self._waits()
         said = self.s.amiga_job("Wait 60", wait=1)  # outlasts the slow look below on a 68000
         number = int(said.split()[1])
         for _ in range(8):  # a 68000 may take a few seconds to start the job's task
             time.sleep(1)
-            stack = self.s.amiga_task("Wait", stack=6)
+            stack = self.s.amiga_task(self._new_wait(before), stack=6)
             if "waits for" in stack:
                 break
         twice = self.s.amiga_start("Wait 1", unique=True)

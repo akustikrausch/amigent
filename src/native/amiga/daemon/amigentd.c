@@ -7224,7 +7224,7 @@ static void h_freebm(ULONG *r)
 #define DBG_SIZE 65536L
 static UBYTE *dbg_ring;
 static volatile ULONG dbg_own_total;
-static volatile ULONG *dbg_count = &dbg_own_total;  /* in the kept block when there is one */
+static volatile ULONG *dbg_count;  /* the count: in the kept block, else dbg_own_total (hooks_start) */
 static UBYTE *keep_dbg;  /* the kept block's ring, see "keep" */
 #define dbg_total (*dbg_count)
 
@@ -7281,6 +7281,8 @@ static void hooks_start(void)
             text_on = TRUE;
         }
     }
+    if (!dbg_count)
+        dbg_count = &dbg_own_total;
     if (!no_debug && (dbg_ring = keep_dbg ? keep_dbg : AllocVec(DBG_SIZE, MEMF_PUBLIC))) {
         set_hook(H_RAWPUT, h_rawput);
         debug_on = TRUE;
