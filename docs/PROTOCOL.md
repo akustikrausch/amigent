@@ -9,6 +9,7 @@ keyboard; up to four more run commands and move files, see
 
     amigentd [PORT <n>] [SETUP] [KEY <file>] [QUIET] [TLSONLY] [NOTEXT] [NODEBUG]
              [FILEWAIT <s>] [FLIGHT <s>] [FLIGHTFILE <file>] [FLIGHTSAVE <min>]
+             [HANDSKEY <keys>] [PRESENCE <s>] [CX_PRIORITY <n>]
     amigentd FOLLOW <pipe> TO <file>         (job helper, see below)
     amigentd EMU68JIT <reg:value:mask,...>   (JIT settings, see emu68)
 
@@ -24,12 +25,17 @@ sets the seconds a DOS call of a file command may take (default 20, `0` no limit
 [file time limit](#file-time-limit)); `FLIGHT` the seconds between flight recorder
 snapshots (default 10, `0` off), `FLIGHTFILE` where its copy goes (default
 `T:amigent-flight`) and `FLIGHTSAVE` every how many minutes (default 5, `0` only after
-something odd), see [flight](#flight). The service runs at priority 2, waits at boot until
-`bsdsocket.library` is there, and quits on Ctrl-C.
+something odd), see [flight](#flight). From 1.8.0 `HANDSKEY` is the hotkey that keeps
+every AI agent's hands off and lets them go on again (a Commodities key description,
+default `ctrl alt help`, `NONE` for none), `PRESENCE` the seconds the agents wait after
+the person at the Amiga last used its mouse or keyboard (default 3, `0` off), and
+`CX_PRIORITY` amigentd's priority among the commodities; see [turns](#turns). The service
+runs at priority 2, waits at boot until `bsdsocket.library` is there, and quits on Ctrl-C
+or when it is removed in Exchange.
 
 Started from Workbench, the same come from the icon's tool types: `PORT=<n>`,
 `SETUP`, `KEY=<file>`, `QUIET`, `TLSONLY`, `NOTEXT`, `NODEBUG`, `FILEWAIT=<s>`, `FLIGHT=<s>`,
-`FLIGHTFILE=<file>`, `FLIGHTSAVE=<min>`. Tool types in brackets, like `(SETUP)`, are
+`FLIGHTFILE=<file>`, `FLIGHTSAVE=<min>`, `HANDSKEY=<keys>`, `PRESENCE=<s>`, `CX_PRIORITY=<n>`. Tool types in brackets, like `(SETUP)`, are
 off. When it can't start (no OS 2.04, port taken, out of memory) it says so in a
 requester, unless `QUIET` is set. A port that is taken is tried for a minute
 first, as at boot.
@@ -83,7 +89,7 @@ with it: the hello waits behind the frame data already queued.
 ## hello
 
 Service to client, 8 bytes: `AMGT`, `u16 version`, `u16 flags`. The version is
-the protocol version, currently `6`. Flags, added up: `1` when a key is required
+the protocol version, currently `7`. Flags, added up: `1` when a key is required
 (see [key](#key)), `2` when AmiSSL is open, so [TLS](#tls) works as soon as a
 certificate is there, `4` when the plain port is closed to other machines
 (`TLSONLY`): a plain connection from another machine is closed right after the
@@ -133,9 +139,10 @@ Always 10 bytes: `u8 command`, `u8 arg`, `u16 x`, `u16 y`, `u16 w`, `u16 h`.
 | 19 | PAUSE | | x = seconds, 0 ends the pause | ok |
 | 20 | CHANNEL | | | ok |
 | 21-36 | | | | see [command channels](#command-channels) |
+| 58 | HANDS | see [turns](#turns) | as on a channel | text (no status byte) |
 
 ok is a single byte, `0` for success and `1` for failure. Unknown commands get a
-`1` as well. PUT sends the path and then the data right after the command, RUN
+`1` as well. From protocol 7, `3` means "not your turn": see [turns](#turns). PUT sends the path and then the data right after the command, RUN
 sends the command line. Both work only in `SETUP` mode.
 
 ## info
@@ -452,7 +459,9 @@ MENUS describes the menu strip of the active window:
 ## input
 
 All input goes to the front screen, through `input.device`, as if it came from a
-real mouse and keyboard.
+real mouse and keyboard. From protocol 7, `h` = `1` on MOVE, BUTTON, RAWKEY, CHAR,
+MOVE_REL and SCREEN_FRONT says a person at a remote desktop did it; see
+[turns](#turns). Others send `0` there.
 
 - MOVE places the pointer at screen pixels x, y.
 - BUTTON sends the whole mask, not a change. The service presses and releases
@@ -533,6 +542,7 @@ else.
 | 55 | FLIGHT | | w/h = only snapshots after this number, high/low | | text, see [flight](#flight) (1.7.0, `flight=1` in SYSINFO) |
 | 56 | STUCK | | | | text, see [stuck](#stuck) (1.7.0, `stuck=1` in SYSINFO) |
 | 57 | NOTICE | | x = text length | text, Latin-1, one line | no data (the status alone); amigentd shows the line in its notice window (amigentd 1.7.0, `notice=1` in SYSINFO), see [notice](#notice) |
+| 58 | HANDS | 0 ask, 1 name, 2 take, 3 give back, 4 leave the line, 5 hands off, 6 hands on | x = payload length, y = priority, w = seconds, h = flags | `name`, tab, kind, tab, why | text, see [turns](#turns) (protocol 7, `hands=1` in SYSINFO) |
 
 PING and [PAUSE](#pause) work on a channel too. Other screen commands (1-18) get status `1`
 and the text `not on a command channel`; for PUT, RUN and AUTH the service first
@@ -840,6 +850,72 @@ since the window opened. It closes after 10 seconds plus 2 a line, a new line
 starts the time again, and its close gadget closes it at once. Without the
 OS (WHDLoad and the like) amigentd does not run at all, and the lines wait.
 
+### turns
+
+From protocol 7 (amigentd 1.8.0) several AI agents, a person at a remote desktop
+and the person at the Amiga can share one Amiga. Looking is free for everybody, as
+before: frames, SCREENS, UITREE, MENUS, TEXT, READ, DIR, STAT, CHECKSUM, TREE,
+SYSINFO, TASKS and the other requests that change nothing. What changes something
+asks whose turn it is: on a channel EXEC, WRITE, DELETE, RENAME, MAKEDIR, POKE,
+TASKCTL, DRAG, TRACE set and clear, EMU68 set; on the screen connection MOVE,
+BUTTON and RAWKEY presses, CHAR, MOVE_REL and SCREEN_FRONT. Letting go of a button
+or a key always works, so nothing stays pressed. When the answer is no, a channel
+gets status `3` and a text (the payload was taken, so the next request lines up),
+the screen connection the byte `3`; it can ask HANDS why.
+
+The rules, in this order:
+
+1. A person always may. A connection that named itself with kind `P`, and input
+   with `h` = `1`, count as a person.
+2. Hands off: while the person at the Amiga asked for it (the hotkey, Amigent
+   made inactive in Exchange, ARexx HANDSOFF, or HANDS 5 from a person) no one
+   else may. The text starts `handsoff:`.
+3. The person at the Amiga: for `PRESENCE` seconds after its own mouse movement,
+   click or key (not ours: amigentd tells its own input apart), connections that
+   named themselves as an agent wait. The text starts `person:` and ends with
+   the seconds to wait, `try again in 2 s`. Unnamed connections are not held
+   back by this, as before 1.8.0.
+4. A turn: while someone has taken one, only connections with that name may.
+   With nobody holding a turn but someone in line, the first in line goes
+   next. The text starts `busy:` and says who, for how long, with which priority
+   and why, and the asker's place in line; `taken:` first when this name's turn
+   was taken over since it last asked.
+
+With nobody holding a turn, nobody in line, no hands off and nobody at the Amiga,
+everything goes on as before 1.8.0.
+
+HANDS works on a channel and on the screen connection. Its payload is the
+connection's name (at most 40 characters), a tab, its kind (`A` agent, the
+default, `P` person, `S` script), a tab, and why (at most 60 characters); the name
+sticks to the connection, so a PC names each connection once, right after
+CHANNEL or AUTH, and an agent's turn then covers all its connections. arg:
+
+- `0` ask, `1` name the connection (both answer the same report)
+- `2` take a turn: y = priority 0-99 (a person gets 100), w = seconds (0 is 300,
+  at most 3600), h = flags: `1` wait in line when someone else has it, `2` take
+  it over from a lower priority. The one it was taken from is told on its next
+  try.
+- `3` give the turn back (and leave the line), `4` leave the line
+- `5` hands off, `6` hands on again: a person only
+
+The line goes by priority, then by waiting time. A place in line is kept 20
+seconds after the last HANDS 2 of its owner, so whoever waits asks again every
+few seconds. A turn ends by itself when its time runs out.
+
+The answer is text, one line per fact, fields separated by tabs:
+
+    you       name  state  place  message      state: turn, line, free or busy
+    turn      name  kind  priority  seconds left  seconds held  why     (if someone has it)
+    line      place  name  kind  priority  seconds waiting               (each in line)
+    handsoff  0 or 1
+    person    seconds since the person's own input (-1 never)  PRESENCE
+    handskey  the hotkey, empty when there is none
+
+amigentd is a commodity named `Amigent` from 1.8.0: inactive in Exchange means
+hands off until it is active again, Remove quits it as Ctrl-C does. Its hotkey
+switches hands off and on, and the notice window (see [notice](#notice)) says so
+on the Amiga. A copy on another port, while the first is running, is no commodity.
+
 ### emu68
 
 EMU68 looks for Emu68 first: `devicetree.resource` with an `/emu68` node that
@@ -1123,6 +1199,11 @@ the first has the name, gets `AMIGENT.<port>`, say `AMIGENT.6811`. No
 | TYPE text | types the text through the Amiga's keymap, keys in angle brackets; return code 5 at the first unknown key or character |
 | KEY name | presses one key, written as inside the brackets of TYPE |
 | BUSY | `menu` while a menu is open, `held` while Intuition holds back new windows (a pop-up left open), empty when neither; the `held` field of [UITREE](#text) |
+| HANDS | the [turns](#turns) report, as HANDS 0 answers it |
+| TAKE [seconds] [why] | a script on the Amiga takes a turn as `Amiga (ARexx)` with priority 95, taking it over from lower ones (1.8.0); return code 5 if it could not |
+| GIVE | gives that turn back |
+| ENDTURN | ends whoever's turn it is; `1` if someone had one |
+| HANDSOFF, HANDSON | hands off for every AI agent, and on again; the same as the hotkey |
 | HELP | the command names |
 | QUIT | `bye`, then amigentd ends as on Ctrl-C |
 
@@ -1130,7 +1211,9 @@ STATUS: `version`, `protocol`, `port`, `uptime` in seconds, `tls`, `tls_only`,
 `setup` and `key` as `on` or `off` (`tls` is on while the TLS port listens,
 `key` while a key file is in force), `screen` (0 or 1), `channels`,
 `tls_clients`, `pending` (connections that haven't said yet what they are),
-`paused` (seconds of screen pause left).
+`paused` (seconds of screen pause left); from 1.8.0 `turn` (1 while someone has a
+turn), `waiting` (how many are in line), `handsoff` and `commodity` (`on` while it
+is listed in Exchange).
 
 CLIENTS kinds: `screen`, `channel`, `pending`, and `tls` for each TLS connection
 with the address it came from. A TLS connection reaches the plain port through
@@ -1163,7 +1246,8 @@ of a frame going out.
 `amigent-status` shows the same in a window and asks again every two seconds:
 GadTools, OS 2.04 or newer, any 68000. It needs `rexxsyslib.library` but not
 RexxMast. `amigent-status PORT AMIGENT.6811`, or the tool type `PORT=`, watches
-a second copy. Esc or the close gadget ends it.
+a second copy. Esc or the close gadget ends it. With amigentd 1.8.0 it shows whose
+turn it is and who waits, and its button (or the H key) switches hands off and on.
 
 ## setup
 

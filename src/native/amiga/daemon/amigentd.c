@@ -12190,7 +12190,10 @@ static void turn_report(struct text *t, const char *who, LONG status, const char
         t_num(t, (now - turn_line[i].since) / 1000);
         t_chr(t, '\n');
     }
-    t_line(t, "handsoff", hands_off);
+    t_str(t, (const UBYTE *)"handsoff", FALSE);
+    t_tab(t);
+    t_num(t, hands_off);
+    t_chr(t, '\n');
     t_str(t, (const UBYTE *)"person", FALSE);
     t_tab(t);
     t_num(t, person_ms ? (LONG)((now - person_ms) / 1000) : -1);
@@ -12316,8 +12319,12 @@ static LONG rexx_turns(const UBYTE *s, struct text *t)
         if (n)
             return RC_WARN;
         turn_report(t, rexx_who, 0, msg);
-    } else
-        turn_report(t, rexx_who, 0, "");
+    } else {
+        Forbid();
+        n = turn_check(rexx_who, rexx_kind, now_ms(), msg, sizeof(msg));
+        Permit();
+        turn_report(t, rexx_who, n, msg);
+    }
     return 0;
 }
 
