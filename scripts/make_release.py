@@ -50,6 +50,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from amigent import __version__, lzh  # noqa: E402
 
 import aminet_check  # noqa: E402
+import binaries_current  # noqa: E402
 
 README = f"""Amigent {__version__}
 
@@ -626,6 +627,10 @@ def release_entries(date: tuple, bin_dir: Path = BIN, amiga: Path = AMIGA, root:
     data = {name: path.read_bytes() for name, path in files.items()}
     data["ReadMe"] = README.encode("iso-8859-1")
     data["Amigent.guide"] = amiga_guide("%02d.%02d.%04d" % (date[2], date[1], date[0])).encode("iso-8859-1")
+    stale = binaries_current.problems(bin_dir) if bin_dir == BIN else []
+    if stale:
+        raise SystemExit("Not packed: a prebuilt program is not built from its current source.\n  "
+                         + "\n  ".join(stale))
     entries = [lzh.Entry(f"{DRAWER}.info", (bin_dir / "Amigent.info").read_bytes(), date)]
     for name in sorted(data, key=str.lower):
         entries.append(lzh.Entry(f"{DRAWER}/{name}", data[name], date, PROTECT.get(name, 0), COMMENTS.get(name, "")))
