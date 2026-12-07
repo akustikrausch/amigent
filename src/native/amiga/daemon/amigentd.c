@@ -1621,11 +1621,14 @@ static BOOL grab(BOOL force, LONG x0, LONG y0, LONG x1, LONG y1, LONG *w, LONG *
 
     if (!(scr = front(&lock)))
         return FALSE;
-    zz_sync(scr, force);
     *w = ref_w;
     *h = ref_h;
     if (x1 > ref_w) x1 = ref_w;
     if (y1 > ref_h) y1 = ref_h;
+    /* An empty region (an old client's probe at 0x7FFF,0x7FFF, a paused screen)
+     * reads nothing, so it must not start the ZZ9000 encoder either (#83). */
+    if (x0 < x1 && y0 < y1)
+        zz_sync(scr, force);
     for (ty = y0 / TILE; ty * TILE < y1; ty++) {
         run = -1;
         for (tx = x0 / TILE; tx * TILE < x1; tx++) {
