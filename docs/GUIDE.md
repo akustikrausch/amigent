@@ -1101,7 +1101,7 @@ remote desktop and you can share one Amiga. amigentd keeps the turns.
   keyboard. For three seconds after you used them (`PRESENCE`) the agents wait,
   and the PC tries again by itself, so an agent never types into the middle of
   your typing. What you do in the remote desktop counts as you too.
-- **Hands off.** Press **Ctrl Alt Help** on the Amiga (`HANDSKEY` changes the
+- **Hands off.** Press **Ctrl Alt H** on the Amiga (`HANDSKEY` changes the
   key), click *Pause agents* in the remote desktop or the button in
   `amigent-status`, or make Amigent inactive in Exchange: every agent keeps its
   hands off until you do it again. A small window on the Amiga says so. Only a
@@ -1183,7 +1183,7 @@ An Amiga's entry in `amigas.json` can also hold `"gdb"`, `"winuae"`,
 
 On the Amiga, `amigentd` takes `SETUP`, `KEY=file`, `PORT=number`, `QUIET`,
 `TLSONLY`, `ALLOWPOKE` (writing memory), `ALLOWDISKS` (reading disks block by block),
-`HANDSKEY=keys` (the hands-off hotkey, default `ctrl alt help`), `PRESENCE=seconds`
+`HANDSKEY=keys` (the hands-off hotkey, default `ctrl alt h`), `PRESENCE=seconds`
 (default 3) and `CX_PRIORITY=number` from the command line or, started from Workbench,
 from the tool types of its icon. It answers ARexx on the port `AMIGENT` (`STATUS`,
 `CLIENTS`, `VERSION`, `PAUSE`, `RESUME`, `ACTIVATEWINDOW`, `TYPE`, `KEY`, `BUSY`,

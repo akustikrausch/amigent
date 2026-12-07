@@ -20,7 +20,7 @@ Versions follow [semver](https://semver.org). The number lives in
   agents wait, and the PC tries again by itself. Input from the remote desktop
   counts as the person too, even when the remote desktop shares its connection
   with an agent.
-- Hands off: a hotkey on the Amiga (`HANDSKEY`, Ctrl Alt Help), *Pause agents* in
+- Hands off: a hotkey on the Amiga (`HANDSKEY`, Ctrl Alt H), *Pause agents* in
   the remote desktop, ARexx `HANDSOFF` or Amigent made inactive in Exchange keep
   every agent's hands off until the person lets them go on; the notice window says
   so on the Amiga. amigentd is a commodity: Exchange lists it, Remove quits it

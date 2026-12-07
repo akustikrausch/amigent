@@ -4051,7 +4051,7 @@ def amiga_turn(action: str = "status", seconds: int = 300, priority: int = 50, w
 
     A person always goes first: while someone uses the Amiga's own mouse or
     keyboard, or the remote desktop, agents wait a few seconds by themselves.
-    The hotkey on the Amiga (Ctrl Alt Help unless set otherwise), or Amigent made
+    The hotkey on the Amiga (Ctrl Alt H unless set otherwise), or Amigent made
     inactive in Exchange, keeps every agent's hands off until it is lifted.
     """
     action = action.strip().lower()

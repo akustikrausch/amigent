@@ -27,7 +27,7 @@ snapshots (default 10, `0` off), `FLIGHTFILE` where its copy goes (default
 `T:amigent-flight`) and `FLIGHTSAVE` every how many minutes (default 5, `0` only after
 something odd), see [flight](#flight). From 1.8.0 `HANDSKEY` is the hotkey that keeps
 every AI agent's hands off and lets them go on again (a Commodities key description,
-default `ctrl alt help`, `NONE` for none), `PRESENCE` the seconds the agents wait after
+default `ctrl alt h`, `NONE` for none), `PRESENCE` the seconds the agents wait after
 the person at the Amiga last used its mouse or keyboard (default 3, `0` off), and
 `CX_PRIORITY` amigentd's priority among the commodities; see [turns](#turns). The service
 runs at priority 2, waits at boot until `bsdsocket.library` is there, and quits on Ctrl-C

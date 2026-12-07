@@ -140,7 +140,7 @@ def test_a_report_reads_as_sentences():
     report = turns.parse(["you\tBeta\tline\t1\tbusy: Alpha has this Amiga",
                           "turn\tAlpha\tA\t50\t40\t20\tinstalling WHDLoad",
                           "line\t1\tBeta\tA\t50\t3",
-                          "handsoff\t0", "person\t2\t3", "handskey\tctrl alt help"])
+                          "handsoff\t0", "person\t2\t3", "handskey\tctrl alt h"])
     text = "\n".join(report.lines())
     assert "Turn: Alpha, agent, priority 50, 40 s left, held 20 s: installing WHDLoad" in text
     assert "In line #1: Beta" in text

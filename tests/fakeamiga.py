@@ -271,7 +271,7 @@ class FakeAmiga:
             for e in self.turn_line:
                 out.append(f"line\t{self._place(e['name'])}\t{e['name']}\t{e['kind']}\t{e['prio']}\t"
                            f"{int(now - e['since'])}")
-            out += [f"handsoff\t{int(self.hands_off)}", "person\t-1\t3", "handskey\tctrl alt help"]
+            out += [f"handsoff\t{int(self.hands_off)}", "person\t-1\t3", "handskey\tctrl alt h"]
         return "".join(line + "\n" for line in out)
 
     # command channel

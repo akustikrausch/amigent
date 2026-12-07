@@ -12055,7 +12055,7 @@ static void t_line(struct text *t, const char *key, LONG v);
 
 static char scr_who[TURN_NAME + 1];  /* the screen client's name from HANDS */
 static UBYTE scr_kind;
-static char hands_key[64] = "ctrl alt help";  /* HANDSKEY, NONE for none */
+static char hands_key[64] = "ctrl alt h";  /* HANDSKEY, NONE for none */
 static LONG cx_pri;  /* CX_PRIORITY */
 
 /* May this connection change something now? 0, or TURN_REFUSED and why. */

@@ -114,7 +114,7 @@ KEY=<file> (default S:amigent.key), PORT=<n> (default 6801), QUIET, TLSONLY,
 ALLOWPOKE (let the agent write memory; off unless given), ALLOWDISKS (let
 the agent read disks block by block, for disk maps and images; off unless
 given), HANDSKEY=<keys> (the hotkey that keeps every AI agent's hands off,
-default ctrl alt help, NONE for none), PRESENCE=<s> (how long the agents
+default ctrl alt h, NONE for none), PRESENCE=<s> (how long the agents
 wait after you used the Amiga's mouse or keyboard, default 3), CX_PRIORITY=<n>.
 
 amigent-monitor opens a window that shows, line by line, what the agent
@@ -179,7 +179,7 @@ output and sets tracepoints in them.
 
 Several agents can share one Amiga and take turns, and you always come
 first: while you use the Amiga's mouse and keyboard they wait, and Ctrl Alt
-Help keeps all of them off until you press it again.
+H keeps all of them off until you press it again.
 
 This archive is the Amiga half: amigentd, the small service that does the
 work on the Amiga, amigent-status, a window that shows who is connected,
@@ -203,7 +203,7 @@ NEW IN THIS VERSION
 - You come first: amigentd tells your own mouse and keyboard from the
   agents' input, and the agents hold back while you use them, also when
   you work through the remote desktop.
-- Hands off: Ctrl Alt Help on the Amiga (HANDSKEY), Pause agents in the
+- Hands off: Ctrl Alt H on the Amiga (HANDSKEY), Pause agents in the
   remote desktop, or Amigent switched off in Exchange stops every agent
   until you let them go on. amigentd is a commodity now.
 - ARexx HANDS, TAKE, GIVE, ENDTURN, HANDSOFF and HANDSON: a script of yours
@@ -384,7 +384,7 @@ Tool types of the icon, and the same words as Shell arguments:
   @{b}TLSONLY@{ub}      only encrypted connections from other computers
   @{b}ALLOWPOKE@{ub}    let the agent write memory (off unless given)
   @{b}ALLOWDISKS@{ub}   let the agent read disks block by block (off unless given)
-  @{b}HANDSKEY=<keys>@{ub}  the hands-off hotkey, default ctrl alt help,
+  @{b}HANDSKEY=<keys>@{ub}  the hands-off hotkey, default ctrl alt h,
                NONE for none (see @{"Turns" link TURNS})
   @{b}PRESENCE=<s>@{ub} how long agents wait after you used the mouse
                or keyboard, default 3, 0 off
@@ -454,7 +454,7 @@ Amiga, for how long and why. A turn ends by itself.
 the agents' input. While you use them, and PRESENCE seconds after,
 the agents wait. The same holds for the remote desktop on the PC.
 
-@{b}Hands off@{ub}: press Ctrl Alt Help (HANDSKEY) and every agent keeps
+@{b}Hands off@{ub}: press Ctrl Alt H (HANDSKEY) and every agent keeps
 off until you press it again. Pause agents in the remote desktop,
 the button in @{"amigent-status" link STATUS}, Amigent made inactive
 in Exchange and ARexx HANDSOFF do the same. A small window on the
@@ -483,7 +483,7 @@ programs on the Amiga.
   line; looking is always free.
 - You come first: the agents hold back while you use the mouse or the
   keyboard, at the Amiga or in the remote desktop.
-- Hands off with Ctrl Alt Help, Pause agents in the remote desktop or
+- Hands off with Ctrl Alt H, Pause agents in the remote desktop or
   Exchange; amigentd is a commodity now.
 - ARexx HANDS, TAKE, GIVE, ENDTURN, HANDSOFF and HANDSON.
 - amigent-status shows whose turn it is.
@@ -517,7 +517,7 @@ Reading disks block by block is off until you allow it on the PC with
 
 @{b}The agent says it is not its turn, or "hands off"@{ub}
 Another agent has a turn, or someone pressed the hands-off key. ARexx
-HANDS or amigent-status tell who; Ctrl Alt Help again lets the agents
+HANDS or amigent-status tell who; Ctrl Alt H again lets the agents
 go on. See @{"Turns" link TURNS}.
 
 @{b}The Amiga froze or restarted@{ub}

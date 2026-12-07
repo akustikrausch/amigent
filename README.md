@@ -215,7 +215,7 @@ All numbers, how they were taken and how to repeat them are in
 - **Several agents, one Amiga?** They take turns. Looking is always free; for an
   install or a test run an agent takes a turn, the others wait in line and are
   told who has the Amiga and why. You go first: the agents hold back while you
-  use the mouse or keyboard, and **Ctrl Alt Help** on the Amiga, *Pause agents*
+  use the mouse or keyboard, and **Ctrl Alt H** on the Amiga, *Pause agents*
   in the remote desktop, or switching Amigent off in Exchange keeps their hands
   off until you let them go on. `amigent-status` shows whose turn it is.
 - **Trying out software?** The agent can record an installation and take it
