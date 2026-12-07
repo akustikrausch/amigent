@@ -1095,7 +1095,8 @@ remote desktop and you can share one Amiga. amigentd keeps the turns.
   line goes by priority (0-99, default 50), then by waiting time;
   `take_over=True` takes a turn from a lower priority, and the one it came from is
   told by whom and why. `amiga_turn(action="give")` gives it back; a turn also ends
-  by itself after its time.
+  by itself after its time. `amiga_do` takes a short turn for its steps by itself,
+  so no other agent clicks into the middle of a sequence.
 - **You come first.** amigentd tells its own input from the Amiga's real mouse and
   keyboard. For three seconds after you used them (`PRESENCE`) the agents wait,
   and the PC tries again by itself, so an agent never types into the middle of

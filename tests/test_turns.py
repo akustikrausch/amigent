@@ -152,3 +152,31 @@ def test_refusal_reasons_and_wait_hints():
     e = turns.TurnRefused("person: someone is using the Amiga's mouse or keyboard; try again in 2 s", 3)
     assert e.reason == "person" and e.wait_hint() == 2.0
     assert turns.TurnRefused("taken: X took over this Amiga 3 s ago. busy: X has", 3).reason == "taken"
+
+
+def test_a_sequence_of_steps_holds_a_short_turn_and_gives_it_back(amiga, monkeypatch, machine_session):
+    from amigent import server
+    from amigent.channel import Commands
+    monkeypatch.setenv("AMIGENT_NAME", "Alpha")
+    machine_session.ctl = Commands("127.0.0.1", screen_port=amiga.port)
+    during = []
+    monkeypatch.setattr(server, "amiga_key", lambda k: during.append(amiga.turn and amiga.turn["name"]) or "pressed")
+    out = server.amiga_do([{"key": "return"}, {"key": "esc"}])
+    assert "1. pressed" in out[0] and "2. pressed" in out[0]
+    assert during == ["Alpha", "Alpha"]
+    assert amiga.turn is None  # given back
+
+
+def test_a_sequence_waits_for_another_agents_turn(amiga, monkeypatch, machine_session):
+    from amigent import server
+    from amigent.channel import Commands
+    monkeypatch.setenv("AMIGENT_NAME", "Beta")
+    other = AmigaChannel("127.0.0.1", amiga.port, timeout=5)
+    turns.take(other, seconds=60, why="installing")
+    monkeypatch.setenv("AMIGENT_NAME", "Alpha")
+    machine_session.ctl = Commands("127.0.0.1", screen_port=amiga.port)
+    monkeypatch.setattr(turns, "take", lambda ch, **kw: ch.hands(turns.TAKE, priority=50, seconds=30,
+                                                                  flags=turns.WAIT))
+    monkeypatch.setattr(server, "amiga_key", lambda k: "pressed")
+    with pytest.raises(turns.TurnRefused, match="Beta has this Amiga"):
+        server.amiga_do([{"key": "return"}])

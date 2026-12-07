@@ -12,7 +12,9 @@ Versions follow [semver](https://semver.org). The number lives in
   (`amiga_turn`); the others wait in line, by priority and then by waiting time, and
   are told who has the Amiga, for how long and why. A higher priority may take a turn
   over, and the one it came from is told by whom and why. Turns end by themselves.
-  With nobody taking a turn, everything goes on as before.
+  With nobody taking a turn, everything goes on as before. `amiga_do` holds a short
+  turn for its steps by itself, so another agent's clicks cannot land in the middle
+  of a sequence; it waits in line for that when someone else has the Amiga.
 - The person comes first. amigentd tells its own input from the Amiga's real mouse
   and keyboard; for a moment after the person used them (`PRESENCE`, 3 seconds)
   agents wait, and the PC tries again by itself. Input from the remote desktop

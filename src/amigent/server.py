@@ -5017,18 +5017,26 @@ def amiga_do(steps: list[dict], look: str = "none") -> list:
         raise AmigaError("steps is a list of actions, e.g. [{\"click\": [10, 20]}]")
     if len(steps) > 50:
         raise AmigaError("at most 50 steps in one call")
-    log = []
-    for i, step in enumerate(steps, 1):
-        try:
-            result = _step(step if isinstance(step, dict) else {})
-        except (AmigaError, OSError, ValueError, TypeError, IndexError) as e:
-            log.append(f"step {i} failed: {e}")
-            left = len(steps) - i
-            log.append("stopped" if not left else f"stopped; step {i + 1} not done" if left == 1
-                       else f"stopped; steps {i + 1} to {len(steps)} not done")
-            break
-        text = result if isinstance(result, str) else " ".join(r for r in result if isinstance(r, str))
-        log.append(f"{i}. {text}")
+    log: list = []
+    held = _turn_for(steps)
+    try:
+        for i, step in enumerate(steps, 1):
+            try:
+                result = _step(step if isinstance(step, dict) else {})
+            except (AmigaError, OSError, ValueError, TypeError, IndexError) as e:
+                log.append(f"step {i} failed: {e}")
+                left = len(steps) - i
+                log.append("stopped" if not left else f"stopped; step {i + 1} not done" if left == 1
+                           else f"stopped; steps {i + 1} to {len(steps)} not done")
+                break
+            text = result if isinstance(result, str) else " ".join(r for r in result if isinstance(r, str))
+            log.append(f"{i}. {text}")
+    finally:
+        if held:
+            try:
+                _with_ctl(lambda: _session().ctl.hands(turns.GIVE))
+            except AmigaError:
+                pass  # it ends by itself
     out: list = ["\n".join(log)]
     look = look.strip().lower()
     if look == "text":
@@ -5040,6 +5048,33 @@ def amiga_do(steps: list[dict], look: str = "none") -> list:
     elif look not in ("", "none"):
         out.append(f"note: look {look!r} unknown; none, text, changed or screen")
     return out
+
+
+def _turn_for(steps: list) -> bool:
+    """On a shared Amiga (amigentd 1.8.0) a sequence holds a short turn, so another
+    agent's clicks cannot land in the middle of it. True if one was taken here."""
+    ctl = _session().ctl
+    try:
+        if not ctl.connected:
+            _with_ctl(lambda: None)
+        if getattr(ctl.backend, "protocol", 0) < turns.HANDS_PROTOCOL:
+            return False
+        if _with_ctl(lambda: ctl.hands(turns.ASK)).state == "turn":
+            return False  # the agent has one already and gives it back itself
+    except (AmigaError, AttributeError):
+        return False
+    budget = 10.0
+    for step in steps:
+        if isinstance(step, dict):
+            try:
+                budget += 5 + float(step.get("timeout") or step.get("wait") or 0)
+            except (TypeError, ValueError):
+                budget += 5
+    report = _with_ctl(lambda: turns.take(ctl, seconds=int(min(budget, 600)), why="a sequence of steps",
+                                          wait=True, timeout=60))
+    if report.state != "turn":
+        raise turns.TurnRefused(turns.explain(turns.TurnRefused(report.message or "busy: no turn came", 3)), 3)
+    return True
 
 
 # ---- packing
