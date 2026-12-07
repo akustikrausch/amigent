@@ -265,6 +265,10 @@ static struct Task *volatile flight_task;  /* the sampler, while it runs */
 static void flight_note(const char *what, const char *arg);
 struct fl_ring;
 static struct fl_ring *fl_ring;  /* the flight recorder's snapshots, NULL when off */
+struct keep;
+static struct keep *keep;  /* what survives a warm restart, see "keep" */
+static BOOL keep_reused;   /* found from before a warm restart */
+static void keep_close(void);
 static LONG hung_now(char *what, LONG size, ULONG *secs);
 
 static LONG watch(fd_set *r, LONG top);
@@ -5493,6 +5497,8 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "stuck", 1);
     t_pair(&t, "notice", 1);  /* NOTICE (57) is understood */
     t_pair(&t, "hands", 1);  /* 1.8.0: HANDS (58), turns, status 3 for "not your turn" */
+    t_pair(&t, "keep", keep != NULL);  /* 1.8.0: flight and kprintf rings survive a warm restart */
+    t_pair(&t, "keep_reused", keep_reused);
     t_pair(&t, "presence", presence_ms / 1000);
     t_pair(&t, "handsoff", hands_off);
     t_pair(&t, "filewait", file_wait);
@@ -7164,7 +7170,10 @@ static void h_freebm(ULONG *r)
  * into the ring under Disable, nothing else. */
 #define DBG_SIZE 65536L
 static UBYTE *dbg_ring;
-static volatile ULONG dbg_total;
+static volatile ULONG dbg_own_total;
+static volatile ULONG *dbg_count = &dbg_own_total;  /* in the kept block when there is one */
+static UBYTE *keep_dbg;  /* the kept block's ring, see "keep" */
+#define dbg_total (*dbg_count)
 
 static void h_rawput(ULONG *r)
 {
@@ -7219,7 +7228,7 @@ static void hooks_start(void)
             text_on = TRUE;
         }
     }
-    if (!no_debug && (dbg_ring = AllocVec(DBG_SIZE, MEMF_PUBLIC))) {
+    if (!no_debug && (dbg_ring = keep_dbg ? keep_dbg : AllocVec(DBG_SIZE, MEMF_PUBLIC))) {
         set_hook(H_RAWPUT, h_rawput);
         debug_on = TRUE;
     }
@@ -7230,7 +7239,8 @@ static void hooks_stop(void)
     unhook_all();  /* waits until no task runs our hooks any more */
     FreeVec(tx_pool);
     tx_pool = NULL;
-    FreeVec(dbg_ring);
+    if (dbg_ring != keep_dbg)
+        FreeVec(dbg_ring);
     dbg_ring = NULL;
 }
 
@@ -9118,7 +9128,7 @@ static void AMIGENT_SAVEDS flight_main(void)
     Wait(SIGBREAKF_CTRL_F);
     if (tr && slot && !OpenDevice((CONST_STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)tr, 0))
         opened = TRUE;
-    if (opened)
+    if (opened && !fl_before)  /* kept across a warm restart: newer than the file */
         fl_disk(TRUE);
     while (opened && !quit) {
         ULONG start = now_ms(), last = start, window, gap = 0, late;
@@ -13878,6 +13888,134 @@ static BOOL broken(void)
     return (SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) != 0;
 }
 
+/* ---- keep: what survives a warm restart (1.8.0) -------------------------- */
+
+/* The flight recorder's ring and the kprintf ring live in one block that exec
+ * gives back to us after a warm restart: it is on exec's KickMem list, whose
+ * blocks exec allocates again before anything else at boot (as reset-proof RAM
+ * disks do). A cold start or power off clears it, as it should. amigentd finds
+ * the block again when it starts: the snapshots from before become the flight
+ * recorder's "before" part, and the kprintf ring goes on where it stopped, with
+ * a line that marks the restart. On a normal quit the block is taken off the
+ * list and freed. Not in a trial or a second copy on another port. */
+#define KEEP_MAGIC 0x414D4B50UL  /* "AMKP" */
+#define KEEP_VERSION 1
+
+struct keep {
+    struct MemList ml;  /* one entry: this block */
+    ULONG magic, version, size;
+    char name[16];      /* the MemList's name, in the block: our program may be gone */
+    ULONG starts;       /* how often an amigentd started with it */
+    ULONG clock;        /* when the last one started, clock_now() */
+    ULONG dbg_bytes;    /* the kprintf ring's count, as dbg_total */
+    struct fl_ring ring;
+    UBYTE dbg[DBG_SIZE];
+};
+
+static void keep_sum(void)
+{
+    SysBase->KickCheckSum = (APTR)SumKickData();
+}
+
+static void keep_open(void)
+{
+    struct MemList *ml;
+    struct keep *k = NULL;
+    static const char mark[] = "\n--- amigentd started again; what is above came before the restart ---\n";
+    LONG i;
+
+    if (SysBase->LibNode.lib_Version < 36)
+        return;
+    Forbid();
+    /* At most 64 entries, each in real memory: a list that a crash left
+     * broken must not take the Amiga with it. */
+    for (ml = (struct MemList *)SysBase->KickMemPtr, i = 0; ml && i < 64;
+         ml = (struct MemList *)ml->ml_Node.ln_Succ, i++) {
+        if (((ULONG)ml & 1) || !TypeOfMem(ml))
+            break;
+        if (ml->ml_NumEntries == 1 && ml->ml_ME[0].me_Addr == (APTR)ml &&
+            ml->ml_ME[0].me_Length >= sizeof(struct MemList) + 16 &&
+            ((struct keep *)ml)->magic == KEEP_MAGIC) {
+            k = (struct keep *)ml;
+            break;
+        }
+    }
+    Permit();
+    if (k && (k->magic != KEEP_MAGIC || k->version != KEEP_VERSION || k->size != sizeof(*k))) {
+        keep = k;   /* an older amigentd's: let it go, then make our own */
+        keep_close();
+        k = NULL;
+    }
+    if (k) {
+        keep = k;
+        keep_reused = TRUE;
+        k->starts++;
+        if (k->ring.count) {  /* the snapshots from before, as the file would have them */
+            struct text t = {0};
+
+            t_chr(&t, 'R');
+            t_tab(&t);
+            t_num(&t, fl_at(&k->ring, k->ring.count - 1)->clock);
+            t_tab(&t);
+            t_num(&t, 0);
+            t_chr(&t, '\n');
+            for (i = 0; i < k->ring.count; i++)
+                fl_lines(&t, fl_at(&k->ring, i));
+            if (!t.broke) {
+                fl_before = (char *)t.buf;
+                fl_before_len = t.len;
+            } else
+                FreeVec(t.buf);
+            memset(&k->ring, 0, sizeof(k->ring));
+        }
+        for (i = 0; mark[i]; i++)
+            k->dbg[k->dbg_bytes++ & (DBG_SIZE - 1)] = (UBYTE)mark[i];
+    } else {
+        if (!(k = AllocMem(sizeof(*k), MEMF_PUBLIC | MEMF_CLEAR)))
+            return;
+        k->ml.ml_Node.ln_Type = NT_MEMORY;
+        strcpy(k->name, "amigentd keep");
+        k->ml.ml_Node.ln_Name = k->name;
+        k->ml.ml_NumEntries = 1;
+        k->ml.ml_ME[0].me_Addr = (APTR)k;
+        k->ml.ml_ME[0].me_Length = sizeof(*k);
+        k->magic = KEEP_MAGIC;
+        k->version = KEEP_VERSION;
+        k->size = sizeof(*k);
+        k->starts = 1;
+        keep = k;
+        Forbid();
+        k->ml.ml_Node.ln_Succ = (struct Node *)SysBase->KickMemPtr;
+        SysBase->KickMemPtr = (APTR)k;
+        keep_sum();
+        Permit();
+    }
+    k->clock = clock_now();  /* when this amigentd started */
+    keep_dbg = k->dbg;
+    dbg_count = &k->dbg_bytes;
+}
+
+/* Off exec's list, and freed: nothing of ours runs any more. */
+static void keep_close(void)
+{
+    struct MemList **at;
+
+    if (!keep)
+        return;
+    Forbid();
+    for (at = (struct MemList **)&SysBase->KickMemPtr; *at; at = (struct MemList **)&(*at)->ml_Node.ln_Succ)
+        if (*at == &keep->ml) {
+            *at = (struct MemList *)keep->ml.ml_Node.ln_Succ;
+            break;
+        }
+    keep_sum();
+    Permit();
+    FreeMem(keep, keep->size ? keep->size : sizeof(*keep));
+    keep = NULL;
+    keep_dbg = NULL;
+    dbg_count = &dbg_own_total;
+}
+
 /* At boot the network may come up after us, so keep asking. */
 static struct Library *wait_for(const char *name, ULONG version)
 {
@@ -14249,6 +14387,8 @@ int main(int argc, char **argv)
         rexx_open(port);
         if (!(LayersBase = OpenLibrary("layers.library", 37)))
             no_text = TRUE;
+        if (!rexx_name[0] || !strcmp(rexx_name, "AMIGENT"))  /* the first amigentd, not a second copy */
+            keep_open();
         hooks_start();
         cx_open();
         watch_start();
@@ -14270,7 +14410,7 @@ int main(int argc, char **argv)
 
         if (flight_secs > 3600)
             flight_secs = 3600;
-        if ((fl_ring = AllocVec(sizeof(*fl_ring), MEMF_ANY | MEMF_CLEAR))) {
+        if ((fl_ring = keep ? &keep->ring : AllocVec(sizeof(*fl_ring), MEMF_ANY | MEMF_CLEAR))) {
             Forbid();
             children++;
             Permit();
@@ -14283,7 +14423,8 @@ int main(int argc, char **argv)
                 Forbid();
                 children--;
                 Permit();
-                FreeVec(fl_ring);
+                if (!keep)
+                    FreeVec(fl_ring);
                 fl_ring = NULL;
             }
         }
@@ -14319,11 +14460,13 @@ out:
     if (!trial[0])
         hooks_stop();  /* no channel looks at the text any more */
     Forbid();
-    FreeVec(fl_ring);  /* the sampler and its file helper are gone */
+    if (!keep)
+        FreeVec(fl_ring);  /* the sampler and its file helper are gone */
     fl_ring = NULL;
     FreeVec(fl_before);
     fl_before = NULL;
     Permit();
+    keep_close();  /* hooks and the flight recorder are gone; see above */
     traces_off();
     z_free(frame_z);
     cx_close();
