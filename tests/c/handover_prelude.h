@@ -21,6 +21,8 @@ static struct newcomer {
 
 static LONG client = -1;
 static ULONG client_addr, client_since, client_id, conn_serial, heard;
+static char scr_who[41];  /* turns (1.8.0): the screen client's name */
+static UBYTE scr_kind;
 static BOOL authed;
 static int picture;
 static ULONG owner, powner, cconn, pconn;

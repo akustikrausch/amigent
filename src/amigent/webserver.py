@@ -185,6 +185,11 @@ class _Handler(TokenHandler):
                 return self._json(200, self.viewer.folders(query.get("path", [""])[0]))
             except (AmigaError, OSError, ValueError) as e:
                 return self._json(502, {"error": str(e)})
+        if url.path == "/api/turns":
+            try:
+                return self._json(200, self.viewer.turns())
+            except (AmigaError, OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
         if url.path == "/api/disks":
             try:
                 return self._json(200, self.viewer.disks())
@@ -254,7 +259,8 @@ class _Handler(TokenHandler):
         query = parse_qs(url.query)
         if not self._allowed(query) or url.path not in ("/api/upload", "/api/clipboard", "/api/address",
                                                        "/api/machines", "/api/connect", "/api/update",
-                                                       "/api/capture", "/api/report", "/api/preview", "/api/image/restore"):
+                                                       "/api/capture", "/api/report", "/api/preview", "/api/image/restore",
+                                                       "/api/turns"):
             return self._reply(403, b"forbidden", "text/plain")
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -289,6 +295,11 @@ class _Handler(TokenHandler):
                 return self._json(400, {"error": str(e)})
         if url.path == "/api/report":
             return self._report(data)
+        if url.path == "/api/turns":  # "off" pauses every AI agent, "on" lets them go on
+            try:
+                return self._json(200, self.viewer.set_hands_off(data.strip() == b"off"))
+            except (AmigaError, OSError, ValueError) as e:
+                return self._json(502, {"error": str(e)})
         if url.path == "/api/image/restore":
             try:
                 body = json.loads(data or b"{}")

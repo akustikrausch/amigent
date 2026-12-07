@@ -508,5 +508,13 @@
  "nt_ev_memory": "Λίγη μνήμη",
  "nt_ev_offline": "Δεν απαντά",
  "nt_ev_agent": "Από τον πράκτορα ΤΝ",
- "dk_mbr_amiga": "Το {name} περιέχει δικό του δίσκο Amiga (PiStorm)· το {device} τον δείχνει ως άλλη μονάδα."
+ "dk_mbr_amiga": "Το {name} περιέχει δικό του δίσκο Amiga (PiStorm)· το {device} τον δείχνει ως άλλη μονάδα.",
+ "agents_pause": "Παύση πρακτόρων",
+ "agents_paused": "Οι πράκτορες σε παύση",
+ "agents_tip": "Παύση όλων των πρακτόρων AI μαζί· το ποντίκι και τα πλήκτρα μένουν σε εσάς. Ξανά κλικ για να συνεχίσουν.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} σε αναμονή",
+ "agents_paused_toast": "Οι πράκτορες AI περιμένουν.",
+ "agents_go_toast": "Οι πράκτορες AI μπορούν να συνεχίσουν.",
+ "agents_failed": "Η παύση δεν έγινε: {error}"
 }

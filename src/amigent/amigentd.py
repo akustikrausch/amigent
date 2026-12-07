@@ -15,7 +15,7 @@ from collections import deque
 
 from PIL import Image
 
-from . import pack, safety, tls
+from . import pack, safety, tls, turns
 from .planar import HAM, HAS_PALETTE, Chunky, Planes, PlanarError
 from .planar import header as planar_header
 from .secret import KeyStoreError, load_key
@@ -180,6 +180,8 @@ class Amigentd:
                 self._send(CMD_CLIENT, 0, self.client_id >> 16, self.client_id & 0xFFFF)
                 if self._exact(1) != b"\0":
                     self.drop_picture()  # frames went to someone else meanwhile
+            if self.protocol >= turns.HANDS_PROTOCOL:
+                self._hands(turns.NAME)  # so a turn this agent took covers its mouse and keys
             self.planar = self.protocol >= PLANAR_PROTOCOL
             size = self._probe_planar() if self.protocol == 3 else self._info()
         except OSError as e:
@@ -520,13 +522,34 @@ class Amigentd:
         self._last_used = time.monotonic()
         return result
 
+    def _hands(self, arg: int = turns.ASK) -> turns.Report:
+        """HANDS on this connection (amigentd 1.8.0): name it, or ask whose turn it is."""
+        raw = turns.payload()
+        self._send(turns.HANDS, arg, len(raw))
+        assert self._sock
+        self._sock.sendall(raw)
+        size = struct.unpack(">I", self._exact(4))[0]
+        return turns.parse(self._exact(size).decode("latin-1").splitlines())
+
+    def _refused(self) -> turns.TurnRefused:
+        """Mouse and keys answered 3: ask amigentd why, in words."""
+        try:
+            report = self._hands(turns.ASK)
+            text = report.message or "busy: not this connection's turn"
+        except (OSError, AmigentdError):
+            text = "busy: not this connection's turn"
+        return turns.TurnRefused(text, turns.REFUSED)
+
     def _ok(self, *args) -> None:
         def call():
             self._send(*args)
-            if self._exact(1) != b"\0":
+            answer = self._exact(1)
+            if answer == bytes([turns.REFUSED]) and self.protocol >= turns.HANDS_PROTOCOL:
+                raise self._refused()
+            if answer != b"\0":
                 raise AmigentdRefused(f"command {args[0]} refused")
 
-        self._retry(call)
+        turns.patient(lambda: self._retry(call))  # the person at the Amiga goes first
 
     def ping(self) -> None:
         self._ok(CMD_PING)
@@ -664,7 +687,7 @@ class Amigentd:
             self._ok(CMD_CHAR, 0, ord(ch), qualifier)
         except AmigentdRefused:
             return False
-        return True
+        return True  # a turn refused raises turns.TurnRefused
 
     def click(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
         self.move(x, y)
@@ -775,9 +798,12 @@ class Amigentd:
 
         def call():
             self._send(CMD_SCREEN_FRONT, 0, handle >> 16 & 0xFFFF, handle & 0xFFFF)
-            return self._exact(1) == b"\0"
+            answer = self._exact(1)
+            if answer == bytes([turns.REFUSED]) and self.protocol >= turns.HANDS_PROTOCOL:
+                raise self._refused()
+            return answer == b"\0"
 
-        return self._retry(call)
+        return turns.patient(lambda: self._retry(call))
 
     def capture_screen(self, screen: dict, region: tuple | None = None) -> Image.Image:
         """The whole of a screen from screens(), in front or not, in full colour.
@@ -956,15 +982,29 @@ class Amigentd:
                 commands += [(CMD_RAWKEY, 1, code, 0), (CMD_RAWKEY, 0, code, 0)]
             elif ord(ch) < 256:
                 commands.append((CMD_CHAR, 0, ord(ch), 0))
-        for start in range(0, len(commands), 64):
+        start = 0
+        patience = time.monotonic() + turns.PERSON_PATIENCE
+        while start < len(commands):
             batch = commands[start:start + 64]
 
             def call():
                 self._sock.sendall(b"".join(struct.pack(">BBHHHH", c, a, x, y, 0, 0)
                                             for c, a, x, y in batch))
-                self._exact(len(batch))  # characters the keymap lacks just answer 1
+                answers = self._exact(len(batch))  # characters the keymap lacks just answer 1
+                if turns.REFUSED in answers and self.protocol >= turns.HANDS_PROTOCOL:
+                    done = answers.index(turns.REFUSED)
+                    err = self._refused()
+                    err.done = done
+                    raise err
+                return len(batch)
 
-            self._retry(call)
+            try:
+                start += self._retry(call)
+            except turns.TurnRefused as e:  # the person came in halfway: wait, then go on from there
+                if e.reason != "person" or time.monotonic() > patience:
+                    raise
+                start += getattr(e, "done", 0)
+                time.sleep(min(max(e.wait_hint(), 1.0), 5.0))
 
     def press(self, combo: str) -> None:
         """Press a combination such as 'lamiga+n', 'return' or 'shift+f1'."""
@@ -1022,8 +1062,12 @@ class Pipeline:
             self.inputs += 1
             self.moves += kind == "move"
 
-    def command(self, cmd: int, arg: int = 0, x: int = 0, y: int = 0, on_reply=None) -> None:
-        """Input and other one-byte answers; on_reply(ok, seconds) once it's back."""
+    def command(self, cmd: int, arg: int = 0, x: int = 0, y: int = 0, on_reply=None,
+                person: bool = False) -> None:
+        """Input and other one-byte answers; on_reply(ok, seconds) once it's back.
+
+        person: a person at the remote desktop did this. amigentd 1.8.0 lets a
+        person always act, and holds the agents back a moment after (see turns)."""
         sent = time.perf_counter()
 
         def parse():
@@ -1031,7 +1075,8 @@ class Pipeline:
             if on_reply:
                 on_reply(ok, time.perf_counter() - sent)
 
-        self._ask("move" if cmd in (CMD_MOVE, CMD_MOVE_REL) else "input", parse(), cmd, arg, x, y)
+        self._ask("move" if cmd in (CMD_MOVE, CMD_MOVE_REL) else "input", parse(), cmd, arg, x, y, 0,
+                  turns.INPUT_PERSON if person else 0)
 
     def info(self) -> None:
         def parse():

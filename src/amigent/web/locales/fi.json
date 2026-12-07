@@ -508,5 +508,13 @@
  "nt_ev_memory": "Muisti vähissä",
  "nt_ev_offline": "Ei vastaa",
  "nt_ev_agent": "Tekoälyagentilta",
- "dk_mbr_amiga": "{name} sisältää oman Amiga-levyn (PiStorm); {device} näyttää sen toisena yksikkönä."
+ "dk_mbr_amiga": "{name} sisältää oman Amiga-levyn (PiStorm); {device} näyttää sen toisena yksikkönä.",
+ "agents_pause": "Pysäytä agentit",
+ "agents_paused": "Agentit pysäytetty",
+ "agents_tip": "Pysäyttää kaikki tekoälyagentit kerralla; hiiri ja näppäimet pysyvät sinulla. Napsauta uudelleen, niin ne jatkavat.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} odottaa",
+ "agents_paused_toast": "Tekoälyagentit odottavat.",
+ "agents_go_toast": "Tekoälyagentit saavat jatkaa.",
+ "agents_failed": "Agenttien pysäytys ei onnistunut: {error}"
 }

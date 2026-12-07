@@ -18,7 +18,7 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import pace, pack, safety, tls
+from . import pace, pack, safety, tls, turns
 from .amigactl import AmigaCtl
 from .client import ExecResult, VolumeFlush, join_path
 from .errors import AmigaError
@@ -51,7 +51,7 @@ PACK_WRITE_MIN = 512  # bytes; below this packing a WRITE is not worth the bothe
 PAUSE = 19  # also on the screen connection: x = seconds, 0 ends it
 PAUSE_PROTOCOL = 4
 LOADED_PROTOCOL = 6
-NEWEST_PROTOCOL = LOADED_PROTOCOL  # the newest amigentd this Amigent knows
+NEWEST_PROTOCOL = 7  # the newest amigentd this Amigent knows: 1.8.0, turns
 
 
 def pc_outdated(protocol: int) -> str:
@@ -82,6 +82,8 @@ class ReadOnlyRefused(AmigaError):
 def read_only_allows(protocol: int, cmd: int) -> bool:
     if cmd in READ_ONLY_COMMANDS:
         return True
+    if protocol >= turns.HANDS_PROTOCOL and cmd == turns.HANDS:
+        return True  # naming a connection and asking whose turn it is change nothing
     return protocol >= LOADED_PROTOCOL and cmd in READ_ONLY_COMMANDS_6
 
 
@@ -406,6 +408,7 @@ class AmigaChannel(VolumeFlush):
         self._asked = 0.0  # when the request whose answer comes next went out
         self._audio_opcode = 0
         self.pacer = None  # a pace.Pacer while a copy runs with a speed limit
+        self.person = False  # the remote desktop's own channel: a person, see turns
 
     # link
 
@@ -453,6 +456,8 @@ class AmigaChannel(VolumeFlush):
             self._notes = self._read_from = self._v17 = None  # a new amigentd may answer now
             self._audio_opcode = 0
             self._disks = None
+            if self.protocol >= turns.HANDS_PROTOCOL and self.trial_nonce is None:
+                self._name_connection()
             if self.protocol >= PACK_PROTOCOL:
                 if self.policy is None:
                     self.policy = pack.policy_for(self.host)
@@ -571,6 +576,8 @@ class AmigaChannel(VolumeFlush):
             suffix = re.search(r"\[(\d+)\]$", message)
             if status == 2 and "file system" in message:  # amigentd 1.7.0 let go of a hung DOS call
                 message += "; amiga_stuck shows what hangs"
+            if status == turns.REFUSED:  # amigentd 1.8.0: not this connection's turn
+                raise turns.TurnRefused(message, status)
             raise AmigaError(dos_text(message) or f"error {status}", status,
                              int(suffix[1]) if suffix else None)
 
@@ -579,10 +586,13 @@ class AmigaChannel(VolumeFlush):
         """Send a request; raise AmigaError with code for a refusal."""
         if not self._sock:
             self.connect()
-        self._sync_packing()
-        self._sock.settimeout(timeout if timeout is not None else self.timeout)
-        self._put(Request(cmd, path, arg, y, w, h, payload))
-        self._status()
+
+        def once():
+            self._sync_packing()
+            self._sock.settimeout(timeout if timeout is not None else self.timeout)
+            self._put(Request(cmd, path, arg, y, w, h, payload))
+            self._status()
+        turns.patient(once)  # the person at the Amiga goes first
 
     def _text(self, cmd: int, path: str = "") -> list[str]:
         self._request(cmd, path)
@@ -691,16 +701,42 @@ class AmigaChannel(VolumeFlush):
         """A single request with its own patience. No answer means the link is gone."""
         if not self._sock:
             self.connect()
-        try:
+
+        def once():
             self._sync_packing()
             self._sock.settimeout(self.timeout)
             self._put(req)
             self._sock.settimeout(max(req.wait, self.timeout))
             self._status()
             return req.read(self)
+        try:
+            return turns.patient(once)  # the person at the Amiga goes first
         except OSError:
             self.close()  # a late answer must not be taken for the next request's
             raise
+
+    # turns (amigentd 1.8.0)
+
+    def _name_connection(self) -> None:
+        """Tell amigentd who this channel is, so a turn taken by this agent covers it."""
+        raw = turns.payload(person=self.person)
+        self._header(turns.HANDS, turns.NAME, len(raw))
+        self._sock.sendall(raw)
+        self._status()
+        _read_text(self)
+
+    def hands(self, arg: int = 0, priority: int = 0, seconds: int = 0, flags: int = 0,
+              why: str = "") -> turns.Report:
+        """HANDS: ask (0), name (1), take (2), give back (3) or leave the line (4)."""
+        if not self._sock:
+            self.connect()
+        if self.protocol < turns.HANDS_PROTOCOL:
+            raise AmigaError(f"amigentd on the Amiga speaks protocol {self.protocol}; turns need "
+                             f"amigentd 1.8.0 (protocol {turns.HANDS_PROTOCOL}): run amigent-setup --update")
+        name = turns.payload(why, self.person).decode("latin-1")  # goes where a path would: x is its length
+        lines = self._one(Request(turns.HANDS, name, arg, min(priority, 255), min(seconds, 65535), flags,
+                                  read=_read_text))
+        return turns.parse(lines)
 
     def delete(self, path: str) -> None:
         self._request(DELETE, path)
@@ -1066,10 +1102,12 @@ class Commands:
         self.host, self.ctl_port, self.screen_port, self.timeout = identity(host), ctl_port, screen_port, timeout
         self.read_only = safety.read_only() if read_only is None else read_only
         self.backend: AmigaChannel | AmigaCtl | None = None
+        self.person = False  # the remote desktop's: its commands are a person's, see turns
 
     def _channel(self) -> AmigaChannel:
         channel = AmigaChannel(self.host, self.screen_port, self.timeout)
         channel.read_only = self.read_only
+        channel.person = self.person
         return channel
 
     def connect_audio(self, *, tls: bool) -> None:

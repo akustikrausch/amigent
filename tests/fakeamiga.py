@@ -86,6 +86,13 @@ class FakeAmiga:
         self.clock = time.monotonic if clock is None else clock  # pause only; sleeps stay real
         self.pause_for = 0  # seconds asked for, not mixed into the clock
         self.pause_started = 0.0
+        # Turns (HANDS, protocol 7): the holder as a dict, the line, hands off, and
+        # until when the person at the Amiga holds named agents back (clock time).
+        self.turn: dict | None = None
+        self.turn_line: list[dict] = []
+        self.hands_off = False
+        self.person_until = 0.0
+        self.hands_seen: list[tuple[str, str, int]] = []  # (name, kind, arg) of every HANDS
         self.lock = threading.Lock()
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -152,6 +159,16 @@ class FakeAmiga:
                 if cmd == 20:
                     channel = True
                     conn.sendall(b"\0")
+                elif cmd == 58 and self.protocol >= 7:
+                    body = self._hands(me, rd.read(x).decode("iso-8859-1"), arg, y, w, h)
+                    conn.sendall(self.text(body) if channel else self.text(body)[1:])
+                elif self.protocol >= 7 and not (not channel and h == 1) and (why := self._refuse(me, channel, cmd, arg)):
+                    if channel:
+                        n = x + (y if cmd in (21, 27) else 0) + ((w << 16 | h) if cmd in (23, 42) else 0)
+                        rd.read(n)
+                        conn.sendall(self.fail(why, 3))
+                    else:
+                        conn.sendall(b"\3")
                 elif channel:
                     conn.sendall(self._channel(rd, cmd, arg, x, y, w, h))
                 else:
@@ -160,6 +177,102 @@ class FakeAmiga:
             pass
         finally:
             conn.close()
+
+    # turns (protocol 7)
+
+    def _acts(self, channel: bool, cmd: int, arg: int) -> bool:
+        if channel:
+            return cmd in (21, 23, 26, 27, 28, 41, 42, 46) or (cmd == 43 and arg in (1, 3)) or (cmd == 48 and arg == 1)
+        return cmd in (3, 7, 14) or (cmd == 4 and arg & 7) or (cmd == 5 and arg & 1) or (cmd == 12 and not arg & 1)
+
+    def _turn_check(self, who: str, kind: str) -> str:
+        now = self.clock()
+        if self.turn and now >= self.turn["until"]:
+            self.turn = None
+        self.turn_line = [e for e in self.turn_line if now - e["seen"] < 20]
+        if kind == "P":
+            return ""
+        if self.hands_off:
+            return "handsoff: the person at the Amiga asked the agents to keep their hands off"
+        if kind == "A" and now < self.person_until:
+            return f"person: someone is using the Amiga's mouse or keyboard; try again in {int(self.person_until - now) + 1} s"
+        if self.turn:
+            if self.turn["name"] == who:
+                return ""
+            place = self._place(who)
+            where = f"You are #{place} in line" if place else "Ask for a turn to wait in line"
+            return (f"busy: {self.turn['name']} has this Amiga for {int(self.turn['until'] - now)} s more "
+                    f"(priority {self.turn['prio']}): {self.turn['why']}. {where}")
+        first = self._first()
+        if first and first["name"] != who:
+            return f"busy: {first['name']} is next in line. Ask for a turn to wait in line"
+        return ""
+
+    def _first(self):
+        return min(self.turn_line, key=lambda e: (-e["prio"], e["since"]), default=None)
+
+    def _place(self, who: str) -> int:
+        order = sorted(self.turn_line, key=lambda e: (-e["prio"], e["since"]))
+        return next((i + 1 for i, e in enumerate(order) if e["name"] == who), 0)
+
+    def _refuse(self, me, channel: bool, cmd: int, arg: int) -> str:
+        if not self._acts(channel, cmd, arg):
+            return ""
+        with self.lock:
+            return self._turn_check(me.get("who", ""), me.get("kind", ""))
+
+    def _hands(self, me, payload: str, arg: int, prio: int, secs: int, flags: int) -> str:
+        if payload:
+            name, kind, why = (payload.split("\t") + ["A", ""])[:3]
+            if name:
+                me["who"], me["kind"] = name, kind or "A"
+        else:
+            why = ""
+        who, kind = me.get("who", ""), me.get("kind", "")
+        self.hands_seen.append((who, kind, arg))
+        msg, status = "", 0
+        with self.lock:
+            now = self.clock()
+            msg = self._turn_check(who, kind)  # also lets old turns run out
+            status = 3 if msg else 0
+            if arg == 2 and who:
+                prio = 100 if kind == "P" else min(prio, 99)
+                held = self.turn and self.turn["name"] != who
+                first = self._first()
+                if held and not (flags & 2 and prio > self.turn["prio"]) or (
+                        not held and first and first["name"] != who and not (flags & 2 and prio > first["prio"])):
+                    if flags & 1 and not any(e["name"] == who for e in self.turn_line):
+                        self.turn_line.append({"name": who, "kind": kind, "prio": prio, "since": now, "seen": now})
+                    for e in self.turn_line:
+                        if e["name"] == who:
+                            e["seen"] = now
+                    msg, status = self._turn_check(who, kind) or msg, 3
+                else:
+                    since = self.turn["since"] if self.turn and self.turn["name"] == who else now
+                    self.turn = {"name": who, "kind": kind, "prio": prio, "since": since,
+                                 "until": now + (secs or 300), "why": why}
+                    self.turn_line = [e for e in self.turn_line if e["name"] != who]
+                    msg, status = "", 0
+            elif arg == 3 and who:
+                if self.turn and self.turn["name"] == who:
+                    self.turn = None
+                self.turn_line = [e for e in self.turn_line if e["name"] != who]
+                msg, status = "", 0
+            elif arg == 4:
+                self.turn_line = [e for e in self.turn_line if e["name"] != who]
+            place = self._place(who)
+            state = ("turn" if self.turn and self.turn["name"] == who else "line" if place
+                     else "busy" if status else "free")
+            out = [f"you\t{who}\t{state}\t{place}\t{msg}"]
+            if self.turn:
+                t = self.turn
+                out.append(f"turn\t{t['name']}\t{t['kind']}\t{t['prio']}\t{int(t['until'] - now)}\t"
+                           f"{int(now - t['since'])}\t{t['why']}")
+            for e in self.turn_line:
+                out.append(f"line\t{self._place(e['name'])}\t{e['name']}\t{e['kind']}\t{e['prio']}\t"
+                           f"{int(now - e['since'])}")
+            out += [f"handsoff\t{int(self.hands_off)}", "person\t-1\t3", "handskey\tctrl alt help"]
+        return "".join(line + "\n" for line in out)
 
     # command channel
 

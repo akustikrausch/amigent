@@ -508,5 +508,13 @@
  "nt_ev_memory": "Poca memoria",
  "nt_ev_offline": "No responde",
  "nt_ev_agent": "Del agente de IA",
- "dk_mbr_amiga": "{name} contiene un disco Amiga propio (PiStorm); {device} lo muestra como otra unidad."
+ "dk_mbr_amiga": "{name} contiene un disco Amiga propio (PiStorm); {device} lo muestra como otra unidad.",
+ "agents_pause": "Pausar agentes",
+ "agents_paused": "Agentes en pausa",
+ "agents_tip": "Pausa a todos los agentes de IA a la vez; el ratón y el teclado siguen siendo tuyos. Vuelve a pulsar para que sigan.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} esperando",
+ "agents_paused_toast": "Los agentes de IA esperan.",
+ "agents_go_toast": "Los agentes de IA pueden seguir.",
+ "agents_failed": "No se pudo pausar a los agentes: {error}"
 }

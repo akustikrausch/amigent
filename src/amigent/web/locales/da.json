@@ -508,5 +508,13 @@
  "nt_ev_memory": "Lav hukommelse",
  "nt_ev_offline": "Svarer ikke",
  "nt_ev_agent": "Fra AI-agenten",
- "dk_mbr_amiga": "{name} rummer sin egen Amiga-disk (PiStorm); {device} viser den som en anden enhed."
+ "dk_mbr_amiga": "{name} rummer sin egen Amiga-disk (PiStorm); {device} viser den som en anden enhed.",
+ "agents_pause": "Sæt agenter på pause",
+ "agents_paused": "Agenter på pause",
+ "agents_tip": "Sæt alle AI-agenter på pause på én gang; mus og taster er dine. Klik igen for at lade dem fortsætte.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} venter",
+ "agents_paused_toast": "AI-agenterne venter.",
+ "agents_go_toast": "AI-agenterne må fortsætte.",
+ "agents_failed": "Pausen virkede ikke: {error}"
 }

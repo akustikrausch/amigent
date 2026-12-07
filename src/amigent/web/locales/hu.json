@@ -508,5 +508,13 @@
  "nt_ev_memory": "Kevés memória",
  "nt_ev_offline": "Nem válaszol",
  "nt_ev_agent": "Az MI-ügynöktől",
- "dk_mbr_amiga": "{name} saját Amiga-lemezt tartalmaz (PiStorm); a {device} külön egységként mutatja."
+ "dk_mbr_amiga": "{name} saját Amiga-lemezt tartalmaz (PiStorm); a {device} külön egységként mutatja.",
+ "agents_pause": "Ügynökök szüneteltetése",
+ "agents_paused": "Ügynökök szünetelnek",
+ "agents_tip": "Az összes MI-ügynököt egyszerre megállítja; az egér és a billentyűk nálad maradnak. Újabb kattintásra folytatják.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} vár",
+ "agents_paused_toast": "Az MI-ügynökök várnak.",
+ "agents_go_toast": "Az MI-ügynökök folytathatják.",
+ "agents_failed": "Az ügynökök megállítása nem sikerült: {error}"
 }

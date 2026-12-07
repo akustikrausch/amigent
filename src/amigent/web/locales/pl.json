@@ -508,5 +508,13 @@
  "nt_ev_memory": "Mało pamięci",
  "nt_ev_offline": "Nie odpowiada",
  "nt_ev_agent": "Od agenta AI",
- "dk_mbr_amiga": "{name} zawiera własny dysk Amigi (PiStorm); {device} pokazuje go jako osobną jednostkę."
+ "dk_mbr_amiga": "{name} zawiera własny dysk Amigi (PiStorm); {device} pokazuje go jako osobną jednostkę.",
+ "agents_pause": "Wstrzymaj agentów",
+ "agents_paused": "Agenci wstrzymani",
+ "agents_tip": "Wstrzymuje wszystkich agentów AI naraz; mysz i klawisze zostają u ciebie. Kliknij ponownie, aby kontynuowali.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · czeka {n}",
+ "agents_paused_toast": "Agenci AI czekają.",
+ "agents_go_toast": "Agenci AI mogą kontynuować.",
+ "agents_failed": "Wstrzymanie agentów nie powiodło się: {error}"
 }

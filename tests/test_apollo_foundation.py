@@ -210,7 +210,7 @@ def test_protocol_6_audio_and_probe_is_68000_only():
         assert re.search(rf"{later} = (\d+)", daemon) and int(re.search(rf"{later} = (\d+)", daemon)[1]) > 49
     assert names.index("CMD_EMU68") + 37 == 48  # CMD_NOTE is 37 -> CMD_EMU68 is 48
     assert names.index("CMD_AUDIO") + 37 == 49  # CMD_AUDIO is unique at 49
-    assert "PROTOCOL_VERSION 6" in daemon
+    assert "PROTOCOL_VERSION 7" in daemon  # 1.8.0: HANDS
     assert "CMD_AUDIO" in daemon and "CMD_PIP" not in daemon
     assert "AMIGENT_APOLLO" in daemon
 

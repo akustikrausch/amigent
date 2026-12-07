@@ -174,6 +174,7 @@ enum {
 };
 #define CMD_NOTICE 57  /* "notice=1" in SYSINFO: a line for the notice window (1.7.0) */
 #define CMD_HANDS 58   /* whose turn it is; "hands=1" in SYSINFO, protocol 7 (1.8.0) */
+#define INPUT_PERSON 1 /* h of an input command: a person at the remote desktop did it (1.8.0) */
 
 const char version[] = "$VER: amigentd 1.7.0 (30.11.2026)";
 
@@ -12148,7 +12149,8 @@ static void turn_report(struct text *t, const char *who, LONG status, const char
     Forbid();
     turn_expire(now);
     place = who[0] ? turn_place(who) : 0;
-    t_str(t, (const UBYTE *)"you\t", FALSE);
+    t_str(t, (const UBYTE *)"you", FALSE);
+    t_tab(t);
     t_str(t, (const UBYTE *)who, FALSE);
     t_tab(t);
     t_str(t, (const UBYTE *)(turn_held && who[0] && turn_same(turn_holder.name, who) ? "turn" :
@@ -12159,7 +12161,8 @@ static void turn_report(struct text *t, const char *who, LONG status, const char
     t_str(t, (const UBYTE *)msg, FALSE);
     t_chr(t, '\n');
     if (turn_held) {
-        t_str(t, (const UBYTE *)"turn\t", FALSE);
+        t_str(t, (const UBYTE *)"turn", FALSE);
+        t_tab(t);
         t_str(t, (const UBYTE *)turn_holder.name, FALSE);
         t_tab(t);
         t_chr(t, turn_holder.kind ? turn_holder.kind : '-');
@@ -12174,7 +12177,8 @@ static void turn_report(struct text *t, const char *who, LONG status, const char
         t_chr(t, '\n');
     }
     for (i = 0; i < turn_waiting; i++) {
-        t_str(t, (const UBYTE *)"line\t", FALSE);
+        t_str(t, (const UBYTE *)"line", FALSE);
+        t_tab(t);
         t_num(t, turn_place(turn_line[i].name));
         t_tab(t);
         t_str(t, (const UBYTE *)turn_line[i].name, FALSE);
@@ -12187,20 +12191,23 @@ static void turn_report(struct text *t, const char *who, LONG status, const char
         t_chr(t, '\n');
     }
     t_line(t, "handsoff", hands_off);
-    t_str(t, (const UBYTE *)"person\t", FALSE);
+    t_str(t, (const UBYTE *)"person", FALSE);
+    t_tab(t);
     t_num(t, person_ms ? (LONG)((now - person_ms) / 1000) : -1);
     t_tab(t);
     t_num(t, presence_ms / 1000);
     t_chr(t, '\n');
-    t_str(t, (const UBYTE *)"handskey\t", FALSE);
+    t_str(t, (const UBYTE *)"handskey", FALSE);
+    t_tab(t);
     t_str(t, (const UBYTE *)hands_key, FALSE);
     t_chr(t, '\n');
     Permit();
 }
 
 /* HANDS (58): arg 0 ask, 1 say who this connection is, 2 take a turn (y priority,
- * w seconds, h flags), 3 give it back, 4 leave the line. The payload names the
- * connection, see hands_parse; it sticks to the connection. */
+ * w seconds, h flags), 3 give it back, 4 leave the line, 5 and 6 hands off and
+ * on again (a person only). The payload names the connection, see hands_parse;
+ * it sticks to the connection. */
 static void hands_do(UBYTE arg, UWORD prio, UWORD secs, UWORD flags, char *payload,
                      char *who, UBYTE *kind, struct text *t)
 {
@@ -12236,6 +12243,11 @@ static void hands_do(UBYTE arg, UWORD prio, UWORD secs, UWORD flags, char *paylo
         Forbid();
         turn_leave(who);
         Permit();
+    } else if ((arg == 5 || arg == 6) && *kind == 'P') {  /* a person at the remote desktop */
+        set_hands_off(arg == 5, "remote desktop");
+    } else if (arg == 5 || arg == 6) {
+        status = TURN_REFUSED;
+        strcpy(msg, "only a person may switch hands off");
     } else if (arg == 0 || arg == 1) {
         Forbid();
         status = turn_check(who, *kind, now_ms(), msg, sizeof(msg));
@@ -12729,12 +12741,16 @@ static UBYTE do_input(const UBYTE *c)
     static UBYTE mon_b;
     char at[24], ch[2], why[200];
 
-    /* Letting go of buttons is always allowed, so nothing stays pressed. */
-    if (!(c[0] == CMD_BUTTON && !(c[1] & 7)) && !(c[0] == CMD_RAWKEY && !(c[1] & 1)) &&
+    /* A person at the remote desktop marks its input with h = 1 (INPUT_PERSON),
+     * as the viewer may share one connection with an agent. Letting go of
+     * buttons and keys is always allowed, so nothing stays pressed. */
+    BOOL person = scr_kind == 'P' || (c[8] << 8 | c[9]) == INPUT_PERSON;
+
+    if (!person && !(c[0] == CMD_BUTTON && !(c[1] & 7)) && !(c[0] == CMD_RAWKEY && !(c[1] & 1)) &&
         turn_gate(scr_who, scr_kind, why, sizeof(why)))
         return TURN_REFUSED;
     input_ms = now_ms();
-    if (scr_kind == 'P')
+    if (person)
         person_ms = input_ms;  /* a person at the remote desktop holds the agents back too */
     switch (c[0]) {
     case CMD_MOVE:
@@ -12867,7 +12883,7 @@ static BOOL command(const UBYTE *c)
         }
         {
             char why[200];
-            if (turn_gate(scr_who, scr_kind, why, sizeof(why)))
+            if (scr_kind != 'P' && h != INPUT_PERSON && turn_gate(scr_who, scr_kind, why, sizeof(why)))
                 return reply(TURN_REFUSED);
         }
         return screen_front((ULONG)x << 16 | y);

@@ -508,5 +508,13 @@
  "nt_ev_memory": "Lite minne",
  "nt_ev_offline": "Svarar inte",
  "nt_ev_agent": "Från AI-agenten",
- "dk_mbr_amiga": "{name} rymmer en egen Amiga-disk (PiStorm); {device} visar den som en annan enhet."
+ "dk_mbr_amiga": "{name} rymmer en egen Amiga-disk (PiStorm); {device} visar den som en annan enhet.",
+ "agents_pause": "Pausa agenter",
+ "agents_paused": "Agenter pausade",
+ "agents_tip": "Pausar alla AI-agenter på en gång; mus och tangenter är dina. Klicka igen så fortsätter de.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} väntar",
+ "agents_paused_toast": "AI-agenterna väntar.",
+ "agents_go_toast": "AI-agenterna får fortsätta.",
+ "agents_failed": "Det gick inte att pausa agenterna: {error}"
 }

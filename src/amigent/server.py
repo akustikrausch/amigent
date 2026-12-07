@@ -25,7 +25,7 @@ from . import aminet, files, install, inventory, locks, machines, notes, others,
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
 from . import capture, copyplan, display, emu68net, flight, hangs, noos, notices, pace, serial_log
-from . import diskimage, disks
+from . import diskimage, disks, turns
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
 from .errors import AmigaError
@@ -390,6 +390,8 @@ def _with_ctl(fn):
     While a program without the OS runs (#2), a lost link says so instead."""
     try:
         result = _with_ctl_once(fn)
+    except turns.TurnRefused as e:
+        raise turns.TurnRefused(turns.explain(e), e.code) from None
     except AmigaError as e:
         if e.code is None and (note := noos.gone(_session().host)):
             raise AmigaError(noos.explain(note)) from e
@@ -428,6 +430,8 @@ def _with_screen(fn):
     with _screen_lock():
         try:
             return fn()
+        except turns.TurnRefused as e:
+            raise turns.TurnRefused(turns.explain(e), e.code) from None
         except (OSError, AmigaError, AmigentdError) as e:
             if getattr(e, "code", None) is None and (note := noos.gone(_session().host)):
                 raise AmigaError(noos.explain(note)) from e
@@ -4025,6 +4029,46 @@ def amiga_pause_screen(seconds: int = 300) -> str:
         raise AmigaError("pausing the screen needs amigentd's command channel; run amigent-setup --update") from None
     _session().screen.note_pause(left)
     return f"screen paused for {left} s; amiga_pause_screen(0) ends it" if left else "screen pause ended"
+
+
+@mcp.tool()
+def amiga_turn(action: str = "status", seconds: int = 300, priority: int = 50, why: str = "",
+               wait: bool = False, take_over: bool = False, timeout: int = 600) -> str:
+    """Whose turn it is on a shared Amiga, and taking or giving back a turn (amigentd 1.8.0).
+
+    Several agents, a person at the remote desktop and the person at the Amiga
+    can share one Amiga. Looking is always free: screenshots, screen text,
+    reading files, task lists. Mouse, keys, commands and writing files ask
+    whose turn it is. Without a turn taken they simply go ahead.
+
+    action: "status" tells who has the turn, who waits and whether the person
+    asked for hands off. "take" takes a turn for seconds (at most 3600), so other
+    agents wait meanwhile; take one before a longer job that must not be
+    disturbed (an install, a test run) and say why. wait=True stands in line
+    until the turn comes (up to timeout seconds); take_over=True takes it from a
+    lower priority (0-99), and that one is told by whom and why. "give" gives
+    it back: do that as soon as the work is done. "leave" leaves the line.
+
+    A person always goes first: while someone uses the Amiga's own mouse or
+    keyboard, or the remote desktop, agents wait a few seconds by themselves.
+    The hotkey on the Amiga (Ctrl Alt Help unless set otherwise), or Amigent made
+    inactive in Exchange, keeps every agent's hands off until it is lifted.
+    """
+    action = action.strip().lower()
+    ctl = _session().ctl
+    if action == "status":
+        report = _with_ctl(lambda: ctl.hands(turns.ASK))
+    elif action == "take":
+        report = _with_ctl(lambda: turns.take(ctl, seconds=max(1, min(seconds, 3600)),
+                                              priority=max(0, min(priority, 99)), why=why, wait=wait,
+                                              take_over=take_over, timeout=max(0, timeout)))
+    elif action == "give":
+        report = _with_ctl(lambda: ctl.hands(turns.GIVE))
+    elif action == "leave":
+        report = _with_ctl(lambda: ctl.hands(turns.LEAVE))
+    else:
+        raise AmigaError('action is "status", "take", "give" or "leave"')
+    return "\n".join(report.lines())
 
 
 def _paused_note() -> str:

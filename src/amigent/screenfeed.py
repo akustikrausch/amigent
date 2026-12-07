@@ -452,7 +452,8 @@ class Feed:
                 continue
             self.keys_out[press] += 1
             alone = not pipe.busy()
-            pipe.command(*cmd, on_reply=lambda ok, took, press=press, alone=alone: self._answered(press, took, alone))
+            pipe.command(*cmd, on_reply=lambda ok, took, press=press, alone=alone: self._answered(press, took, alone),
+                             person=True)
 
     def _answered(self, press, took: float, alone: bool) -> None:
         self.keys_out[press] -= 1

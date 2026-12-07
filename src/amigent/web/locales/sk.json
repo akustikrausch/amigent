@@ -508,5 +508,13 @@
  "nt_ev_memory": "Málo pamäte",
  "nt_ev_offline": "Neodpovedá",
  "nt_ev_agent": "Od AI agenta",
- "dk_mbr_amiga": "{name} obsahuje vlastný disk Amigy (PiStorm); {device} ho zobrazuje ako ďalšiu jednotku."
+ "dk_mbr_amiga": "{name} obsahuje vlastný disk Amigy (PiStorm); {device} ho zobrazuje ako ďalšiu jednotku.",
+ "agents_pause": "Pozastaviť agentov",
+ "agents_paused": "Agenti pozastavení",
+ "agents_tip": "Pozastaví všetkých AI agentov naraz; myš a klávesy zostávajú vám. Ďalším kliknutím môžu pokračovať.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · čaká {n}",
+ "agents_paused_toast": "AI agenti čakajú.",
+ "agents_go_toast": "AI agenti môžu pokračovať.",
+ "agents_failed": "Pozastavenie agentov sa nepodarilo: {error}"
 }

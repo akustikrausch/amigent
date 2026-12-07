@@ -297,6 +297,7 @@ class Viewer:
         self._thread_lock = threading.Lock()
         self.lock = lock or (lambda: self._thread_lock)
         self.ctl = Commands(host, ctl_port, screen_port)
+        self.ctl.person = True  # what the page does, a person does (amigentd 1.8.0 turns)
         self.ctl_lock = threading.Lock()
         self.restart = restart
         self.flush_volumes = list(flush_volumes)
@@ -903,6 +904,29 @@ class Viewer:
         return {"port": getattr(screen, "port", 0), "protocol": protocol,
                 "tls": hasattr(getattr(screen, "_sock", None), "version"),
                 "amiga_outdated": 0 < protocol < NEWEST_PROTOCOL}
+
+    def turns(self) -> dict:
+        """Whose turn it is, for the page (amigentd 1.8.0); {"supported": False} before."""
+        from . import turns as turn_words
+        backend = self._ctl(lambda: (self.ctl.connect() if self.ctl.backend is None else None,
+                                     self.ctl.backend)[1])
+        if getattr(backend, "protocol", 0) < turn_words.HANDS_PROTOCOL:
+            return {"supported": False}
+        return self._turn_json(self._ctl(lambda: self.ctl.hands(turn_words.ASK)))
+
+    def set_hands_off(self, off: bool) -> dict:
+        """The page's "pause the agents": hands off for every agent, or on again."""
+        from . import turns as turn_words
+        report = self._ctl(lambda: self.ctl.hands(turn_words.HANDS_OFF if off else turn_words.HANDS_ON))
+        return self._turn_json(report)
+
+    @staticmethod
+    def _turn_json(report) -> dict:
+        turn = report.turn
+        return {"supported": True, "hands_off": report.hands_off, "hands_key": report.hands_key,
+                "turn": None if not turn else {"name": turn.name, "kind": turn.kind,
+                                               "left": turn.seconds_left, "why": turn.why},
+                "waiting": len(report.line)}
 
     def _answers(self) -> bool:
         """Is the Amiga there? Asked on the command line, which leaves the screen alone."""

@@ -508,5 +508,13 @@
  "nt_ev_memory": "Bellek az",
  "nt_ev_offline": "Yanıt vermiyor",
  "nt_ev_agent": "Yapay zekâ ajanından",
- "dk_mbr_amiga": "{name} kendi Amiga diskini içerir (PiStorm); {device} onu ayrı bir birim olarak gösterir."
+ "dk_mbr_amiga": "{name} kendi Amiga diskini içerir (PiStorm); {device} onu ayrı bir birim olarak gösterir.",
+ "agents_pause": "Ajanları duraklat",
+ "agents_paused": "Ajanlar duraklatıldı",
+ "agents_tip": "Tüm yapay zekâ ajanlarını bir kerede duraklatır; fare ve tuşlar sizde kalır. Devam etmeleri için yeniden tıklayın.",
+ "turn_chip": "{name} · {left} sn",
+ "turn_chip_line": "{name} · {left} sn · {n} bekliyor",
+ "agents_paused_toast": "Yapay zekâ ajanları bekliyor.",
+ "agents_go_toast": "Yapay zekâ ajanları devam edebilir.",
+ "agents_failed": "Ajanlar duraklatılamadı: {error}"
 }

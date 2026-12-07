@@ -508,5 +508,13 @@
  "nt_ev_memory": "Memory low",
  "nt_ev_offline": "Not answering",
  "nt_ev_agent": "From the AI agent",
- "dk_mbr_amiga": "{name} holds an Amiga disk of its own (PiStorm); {device} shows it as another unit."
+ "dk_mbr_amiga": "{name} holds an Amiga disk of its own (PiStorm); {device} shows it as another unit.",
+ "agents_pause": "Pause agents",
+ "agents_paused": "Agents paused",
+ "agents_tip": "Pause every AI agent at once; you keep the mouse and keys. Click again to let them go on.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} waiting",
+ "agents_paused_toast": "The AI agents wait.",
+ "agents_go_toast": "The AI agents may go on.",
+ "agents_failed": "Pausing the agents did not work: {error}"
 }

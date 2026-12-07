@@ -356,6 +356,7 @@
     showHear(amiga);
     showLink();
     showState();
+    turnsPoll();
   }
 
   // the Connection tab: what the PC knows about the line to this Amiga
@@ -1994,6 +1995,62 @@ registerProcessor("amigent-pcm", AmigentPcm);
   $("image-save").addEventListener("click", imageSave);
   $("image-back").addEventListener("click", imageBack);
   $("images-dialog").addEventListener("close", () => canvas.focus());
+
+  // ---------------------------------------------------------------- turns (amigentd 1.8.0)
+
+  // Who has the turn on a shared Amiga, and a button that pauses every AI agent.
+  // Asked every ten seconds while the page is seen; a person always may act.
+  let turnState = null;
+
+  async function turnsPoll() {
+    const link = amiga.link || {};
+    if (!socketOpen || !amigaOnline || document.hidden || (link.protocol || 0) < 7) {
+      if (turnState) { turnState = null; showTurns(); }
+      return;
+    }
+    try {
+      const reply = await fetch(api("/api/turns"));
+      turnState = reply.ok ? await reply.json() : null;
+    } catch {
+      turnState = null;
+    }
+    showTurns();
+  }
+
+  function showTurns() {
+    const on = !!(turnState && turnState.supported);
+    const button = $("agents");
+    const chip = $("turn-chip");
+    button.hidden = !on;
+    const off = on && turnState.hands_off;
+    button.setAttribute("aria-pressed", String(off));
+    $("agents-label").textContent = t(off ? "agents_paused" : "agents_pause");
+    const turn = on && turnState.turn;
+    chip.hidden = !turn;
+    if (turn) {
+      chip.textContent = t(turnState.waiting ? "turn_chip_line" : "turn_chip",
+                           { name: turn.name, left: turn.left, n: turnState.waiting });
+      chip.title = turn.why || "";
+    }
+  }
+
+  $("agents").addEventListener("click", async () => {
+    const pause = !(turnState && turnState.hands_off);
+    try {
+      const reply = await fetch(api("/api/turns"), { method: "POST", body: pause ? "off" : "on" });
+      const data = await reply.json();
+      if (!reply.ok) throw new Error(data.error);
+      turnState = data;
+      showTurns();
+      toast(t(pause ? "agents_paused_toast" : "agents_go_toast"));
+    } catch (error) {
+      toast(t("agents_failed", { error: error.message }), true);
+    } finally {
+      canvas.focus();
+    }
+  });
+  setInterval(turnsPoll, 10000);
+  document.addEventListener("visibilitychange", turnsPoll);
 
   // ---------------------------------------------------------------- clipboard
 

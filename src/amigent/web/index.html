@@ -66,6 +66,11 @@
     <button id="type" class="narrow-hide" data-i18n-aria="type_text" data-i18n-title="type_tip">
       <svg><use href="#i-type"/></svg><span class="label" data-i18n="type_text">Type text</span>
     </button>
+    <!-- Shown when amigentd 1.8.0 keeps turns: pause every AI agent, see who has the turn. -->
+    <button id="agents" class="narrow-hide" type="button" hidden aria-pressed="false" data-i18n-title="agents_tip">
+      <span class="hand" aria-hidden="true">&#9995;</span><span class="label" id="agents-label" data-i18n="agents_pause">Pause agents</span>
+    </button>
+    <span id="turn-chip" class="turn-chip narrow-hide" hidden></span>
     <span class="sep narrow-hide"></span>
     <button id="fit" class="icon narrow-hide" aria-pressed="true" data-i18n-label="fit"><svg><use href="#i-fit"/></svg></button>
     <!-- Hear stays hidden until an active Apollo connection reports audio=49 (protocol >= 6). -->

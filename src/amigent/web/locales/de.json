@@ -508,5 +508,13 @@
  "nt_ev_memory": "Wenig Speicher",
  "nt_ev_offline": "Antwortet nicht",
  "nt_ev_agent": "Vom KI-Agenten",
- "dk_mbr_amiga": "{name} enthält eine eigene Amiga-Platte (PiStorm); {device} zeigt sie als weitere Einheit."
+ "dk_mbr_amiga": "{name} enthält eine eigene Amiga-Platte (PiStorm); {device} zeigt sie als weitere Einheit.",
+ "agents_pause": "Agenten anhalten",
+ "agents_paused": "Agenten angehalten",
+ "agents_tip": "Alle KI-Agenten auf einmal anhalten; Maus und Tasten bleiben bei dir. Noch einmal klicken, dann machen sie weiter.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} warten",
+ "agents_paused_toast": "Die KI-Agenten warten.",
+ "agents_go_toast": "Die KI-Agenten dürfen weitermachen.",
+ "agents_failed": "Anhalten der Agenten hat nicht geklappt: {error}"
 }

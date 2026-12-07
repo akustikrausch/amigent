@@ -508,5 +508,13 @@
  "nt_ev_memory": "Mémoire faible",
  "nt_ev_offline": "Ne répond pas",
  "nt_ev_agent": "De l'agent IA",
- "dk_mbr_amiga": "{name} contient un disque Amiga à part entière (PiStorm) ; {device} le montre comme une autre unité."
+ "dk_mbr_amiga": "{name} contient un disque Amiga à part entière (PiStorm) ; {device} le montre comme une autre unité.",
+ "agents_pause": "Mettre les agents en pause",
+ "agents_paused": "Agents en pause",
+ "agents_tip": "Met tous les agents IA en pause d'un coup ; la souris et le clavier restent à vous. Cliquez à nouveau pour qu'ils reprennent.",
+ "turn_chip": "{name} · {left} s",
+ "turn_chip_line": "{name} · {left} s · {n} en attente",
+ "agents_paused_toast": "Les agents IA attendent.",
+ "agents_go_toast": "Les agents IA peuvent reprendre.",
+ "agents_failed": "La pause des agents a échoué : {error}"
 }
