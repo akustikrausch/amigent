@@ -298,7 +298,7 @@ class Viewer:
         self.lock = lock or (lambda: self._thread_lock)
         self.ctl = Commands(host, ctl_port, screen_port)
         self.ctl.person = True  # what the page does, a person does (amigentd 1.8.0 turns)
-        self.ctl_lock = threading.Lock()
+        self.ctl_lock = threading.RLock()  # turns() holds it around _ctl()
         self.restart = restart
         self.flush_volumes = list(flush_volumes)
         self.remember = remember
@@ -908,15 +908,23 @@ class Viewer:
     def turns(self) -> dict:
         """Whose turn it is, for the page (amigentd 1.8.0); {"supported": False} before."""
         from . import turns as turn_words
-        backend = self._ctl(lambda: (self.ctl.connect() if self.ctl.backend is None else None,
-                                     self.ctl.backend)[1])
-        if getattr(backend, "protocol", 0) < turn_words.HANDS_PROTOCOL:
-            return {"supported": False}
-        return self._turn_json(self._ctl(lambda: self.ctl.hands(turn_words.ASK)))
+        # A file copy can hold the line for minutes; the page asks again later.
+        if not self.ctl_lock.acquire(timeout=2):
+            return {"busy": True}
+        try:
+            backend = self._ctl(lambda: (self.ctl.connect() if self.ctl.backend is None else None,
+                                         self.ctl.backend)[1])
+            if getattr(backend, "protocol", 0) < turn_words.HANDS_PROTOCOL or not hasattr(self.ctl, "hands"):
+                return {"supported": False}
+            return self._turn_json(self._ctl(lambda: self.ctl.hands(turn_words.ASK)))
+        finally:
+            self.ctl_lock.release()
 
     def set_hands_off(self, off: bool) -> dict:
         """The page's "pause the agents": hands off for every agent, or on again."""
         from . import turns as turn_words
+        if not hasattr(self.ctl, "hands"):
+            raise AmigaError("This Amiga's daemon has no turns (amigentd 1.8.0 and newer).")
         report = self._ctl(lambda: self.ctl.hands(turn_words.HANDS_OFF if off else turn_words.HANDS_ON))
         return self._turn_json(report)
 

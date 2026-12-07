@@ -474,3 +474,33 @@ def test_page_shows_only_known_link_reasons():
     assert '$("overlay-text").textContent = message' in show
     assert 't("offline")' in show
     assert "innerHTML" not in show
+
+
+def test_turns_do_not_wait_behind_a_long_file_copy():
+    import threading
+    viewer = Viewer("127.0.0.1", screen_port=1)
+    held, done = threading.Event(), threading.Event()
+
+    def copy():
+        with viewer.ctl_lock:
+            held.set()
+            done.wait(10)
+
+    worker = threading.Thread(target=copy)
+    worker.start()
+    held.wait(5)
+    try:
+        assert viewer.turns() == {"busy": True}
+    finally:
+        done.set()
+        worker.join()
+
+
+def test_turns_on_a_daemon_without_them():
+    class Old:
+        backend = type("B", (), {"protocol": 6})()
+        connected = True
+
+    viewer = Viewer("127.0.0.1", screen_port=1)
+    viewer.ctl = Old()
+    assert viewer.turns() == {"supported": False}

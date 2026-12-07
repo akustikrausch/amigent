@@ -68,9 +68,9 @@
     </button>
     <!-- Shown when amigentd 1.8.0 keeps turns: pause every AI agent, see who has the turn. -->
     <button id="agents" class="narrow-hide" type="button" hidden aria-pressed="false" data-i18n-title="agents_tip">
-      <span class="hand" aria-hidden="true">&#9995;</span><span class="label" id="agents-label" data-i18n="agents_pause">Pause agents</span>
+      <span class="hand" aria-hidden="true">&#9995;</span><span class="label" id="agents-label">Pause agents</span>
     </button>
-    <span id="turn-chip" class="turn-chip narrow-hide" hidden></span>
+    <span id="turn-chip" class="turn-chip narrow-hide" role="status" aria-live="polite" hidden></span>
     <span class="sep narrow-hide"></span>
     <button id="fit" class="icon narrow-hide" aria-pressed="true" data-i18n-label="fit"><svg><use href="#i-fit"/></svg></button>
     <!-- Hear stays hidden until an active Apollo connection reports audio=49 (protocol >= 6). -->
@@ -256,6 +256,7 @@
   <button role="menuitem" id="m-get" class="narrow-only"><svg><use href="#i-download"/></svg><span data-i18n="get_file">Get file</span></button>
   <button role="menuitem" id="m-type" class="narrow-only"><svg><use href="#i-type"/></svg><span data-i18n="type_text">Type text</span></button>
   <button role="menuitemcheckbox" id="m-fit" class="narrow-only" aria-checked="true"><svg><use href="#i-fit"/></svg><span data-i18n="fit">Fit to window</span></button>
+  <button role="menuitemcheckbox" id="m-agents" class="narrow-only" aria-checked="false" hidden><span class="hand" aria-hidden="true">&#9995;</span><span id="m-agents-text">Pause agents</span></button>
   <button role="menuitem" id="m-shot" class="narrow-only"><svg><use href="#i-shot"/></svg><span data-i18n="screenshot">Save screenshot</span></button>
   <div class="sep narrow-only" role="separator"></div>
   <div class="lbl" role="presentation" data-i18n="about_amiga">Amiga</div>

@@ -165,6 +165,7 @@
     ws.onopen = () => { socketOpen = true; showState(); showHear(amiga); };
     ws.onclose = () => {
       socketOpen = false;
+      if (turnState) turnsReset();
       stopHear(false);
       invalidateHearCapabilities();
       showState();
@@ -440,6 +441,7 @@
         if (m.update) showUpdate(m.update);
         paintUpdate();
         amigaOnline = m.online;
+        if (turnState) turnsReset();
         showScreens(m.screens || []);
         if (m.online && m.amiga && m.amiga.os !== undefined) showAmiga(m.amiga);
         else invalidateHearCapabilities();
@@ -481,6 +483,7 @@
       case "online":
         amigaOnline = m.online;
         reason = m.reason || "";
+        if (turnState) turnsReset();
         if (!m.online) {
           stopHear(false);
           invalidateHearCapabilities();
@@ -2001,19 +2004,38 @@ registerProcessor("amigent-pcm", AmigentPcm);
   // Who has the turn on a shared Amiga, and a button that pauses every AI agent.
   // Asked every ten seconds while the page is seen; a person always may act.
   let turnState = null;
+  let turnsBusy = false;  // one poll at a time: a long file copy holds the line to the Amiga
+  let turnsGen = 0;       // a click makes answers of polls started before it stale
+
+  function turnsReset() {
+    turnState = null;
+    showTurns();
+  }
 
   async function turnsPoll() {
     const link = amiga.link || {};
     if (!socketOpen || !amigaOnline || document.hidden || (link.protocol || 0) < 7) {
-      if (turnState) { turnState = null; showTurns(); }
+      if (turnState) turnsReset();
       return;
     }
+    if (turnsBusy) return;
+    turnsBusy = true;
+    const gen = turnsGen;
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 8000);
+    let state = null;
     try {
-      const reply = await fetch(api("/api/turns"));
-      turnState = reply.ok ? await reply.json() : null;
+      const reply = await fetch(api("/api/turns"), { signal: stop.signal });
+      state = reply.ok ? await reply.json() : null;
     } catch {
-      turnState = null;
+      state = null;
+    } finally {
+      clearTimeout(timer);
+      turnsBusy = false;
     }
+    if (gen !== turnsGen) return;
+    if (state && state.busy) return;  // the line was taken: keep what is shown
+    turnState = state;
     showTurns();
   }
 
@@ -2021,25 +2043,32 @@ registerProcessor("amigent-pcm", AmigentPcm);
     const on = !!(turnState && turnState.supported);
     const button = $("agents");
     const chip = $("turn-chip");
+    const menu = $("m-agents");
     button.hidden = !on;
+    menu.hidden = !on;
     const off = on && turnState.hands_off;
     button.setAttribute("aria-pressed", String(off));
+    menu.setAttribute("aria-checked", String(off));
     $("agents-label").textContent = t(off ? "agents_paused" : "agents_pause");
+    $("m-agents-text").textContent = t(off ? "agents_paused" : "agents_pause");
     const turn = on && turnState.turn;
     chip.hidden = !turn;
     if (turn) {
       chip.textContent = t(turnState.waiting ? "turn_chip_line" : "turn_chip",
                            { name: turn.name, left: turn.left, n: turnState.waiting });
-      chip.title = turn.why || "";
+      chip.title = turn.why ? chip.textContent + ": " + turn.why : chip.textContent;
     }
   }
 
-  $("agents").addEventListener("click", async () => {
+  async function agentsToggle() {
     const pause = !(turnState && turnState.hands_off);
+    turnsGen++;
     try {
       const reply = await fetch(api("/api/turns"), { method: "POST", body: pause ? "off" : "on" });
-      const data = await reply.json();
-      if (!reply.ok) throw new Error(data.error);
+      let data = null;
+      try { data = await reply.json(); } catch { data = null; }
+      if (!reply.ok || !data) throw new Error((data && data.error) || reply.statusText || String(reply.status));
+      turnsGen++;
       turnState = data;
       showTurns();
       toast(t(pause ? "agents_paused_toast" : "agents_go_toast"));
@@ -2048,7 +2077,9 @@ registerProcessor("amigent-pcm", AmigentPcm);
     } finally {
       canvas.focus();
     }
-  });
+  }
+  $("agents").addEventListener("click", agentsToggle);
+  $("m-agents").addEventListener("click", agentsToggle);
   setInterval(turnsPoll, 10000);
   document.addEventListener("visibilitychange", turnsPoll);
 

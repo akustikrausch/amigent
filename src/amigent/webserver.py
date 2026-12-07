@@ -297,7 +297,10 @@ class _Handler(TokenHandler):
             return self._report(data)
         if url.path == "/api/turns":  # "off" pauses every AI agent, "on" lets them go on
             try:
-                return self._json(200, self.viewer.set_hands_off(data.strip() == b"off"))
+                word = data.strip()
+                if word not in (b"off", b"on"):
+                    return self._json(400, {"error": "send off or on"})
+                return self._json(200, self.viewer.set_hands_off(word == b"off"))
             except (AmigaError, OSError, ValueError) as e:
                 return self._json(502, {"error": str(e)})
         if url.path == "/api/image/restore":

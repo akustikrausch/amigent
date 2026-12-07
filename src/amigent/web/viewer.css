@@ -862,6 +862,6 @@ body.fleet #tiles {
 #hear[hidden] { display: none !important; }
 #agents[hidden], #turn-chip[hidden] { display: none !important; }
 #agents .hand { font-size: 15px; line-height: 1; }
-#agents[aria-pressed="true"] { background: var(--warn-bg, #fff4d6); border-color: var(--warn, #c78a00); }
+#agents[aria-pressed="true"] { background: var(--banner); border-color: var(--banner-line); color: var(--text); }
 .turn-chip { align-self: center; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line, #ccc); opacity: .85; }
