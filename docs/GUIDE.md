@@ -244,12 +244,14 @@ starts the old one again.
 | `amiga_wait_file`, `amiga_wait_up` | wait until a file is there, gone or complete (CRC-32), or until the Amiga answers again |
 | `amiga_do` | several clicks, keys, waits and commands in one call, then one look |
 | `amiga_pause_screen` | stop all screen reading for a while, so a test or benchmark has the CPU |
+| `amiga_snapshot` | every task with state, priority and stack, and free Chip and Fast memory with the largest blocks, in one call; `count` and `every` for several in a row while a program loads |
+| `amiga_watchdog` | the last pictures before a hang, kept on the PC: start, stop, status, show; a hang goes to disk with the time of the last answer and the power state |
 | `amiga_turn` | on a shared Amiga: whose turn it is, take a turn (`wait=True` stands in line), give it back; see [Several agents, one Amiga](#several-agents-one-amiga) |
 | `amiga_screens`, `amiga_screen_front` | list all screens and which one the chipset output shows, bring one to the front; `amiga_screenshot(screen=...)` pictures one behind without moving it |
 | `amiga_ui_tree`, `amiga_ui_click` | windows and gadgets as text, click a gadget by its label or number |
 | `amiga_windows`, `amiga_window_close` | the windows alone, with the program's task; close one by its id |
 | `amiga_menus`, `amiga_menu_select` | menus as text, pick an item by name |
-| `amiga_click`, `amiga_drag`, `amiga_mouse_move`, `amiga_button` | mouse, including menus and icons |
+| `amiga_click`, `amiga_drag`, `amiga_mouse_move`, `amiga_button` | mouse, including menus and icons; `hardware=True` presses left or right through the mouse port's pins, for programs that read the hardware (ProTracker, games) |
 | `amiga_type`, `amiga_key` | keyboard, through the Amiga's keymap |
 | `amiga_mouse_relative` | mouse movement for games that ignore the pointer position |
 | `amiga_arexx`, `amiga_rexx_ports` | ARexx commands to any program with an ARexx port |
@@ -1174,6 +1176,7 @@ settings and menu entries; see
 | `AMIGENT_GDB` | | `host:port` of WinUAE's GDB server, when not set as `"gdb"` in `amigas.json` |
 | `AMIGENT_WINUAE` | | WinUAE's program, when not set as `"winuae"` in `amigas.json` |
 | `AMIGENT_NO_UPDATE_CHECK` | | `1` stops looking for new releases (also `python -m amigent.update off`) |
+| `AMIGENT_POWER_STATE_CMD` | `AMIGENT_POWER_CMD` with `state` | a command whose last line says the power state, noted with a hang by `amiga_watchdog` |
 | `AMIGENT_NAME` | `AI agent on <PC> (<number>)` | the name this agent's connections give amigentd, shown to others waiting for a turn |
 
 An Amiga's entry in `amigas.json` can also hold `"gdb"`, `"winuae"`,

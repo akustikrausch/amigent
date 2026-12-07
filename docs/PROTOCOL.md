@@ -121,7 +121,7 @@ Always 10 bytes: `u8 command`, `u8 arg`, `u16 x`, `u16 y`, `u16 w`, `u16 h`.
 | 1 | INFO | | | info |
 | 2 | FRAME | 1 = everything, 2 = planar welcome, 4 = more methods, 8/16 = deflate (protocol 5) | region | frame, or [planar](#planar) with 2 |
 | 3 | MOVE | | x, y | ok |
-| 4 | BUTTON | mask: 1 left, 2 right, 4 middle | | ok |
+| 4 | BUTTON | mask: 1 left, 2 right, 4 middle; 8 through the port's pins (1.8.0) | | ok |
 | 5 | RAWKEY | 1 = press | x = rawkey, y = qualifier | ok |
 | 6 | PING | | | ok |
 | 7 | CHAR | | x = Latin-1 char, y = extra qualifier | ok |
@@ -465,7 +465,13 @@ MOVE_REL and SCREEN_FRONT says a person at a remote desktop did it; see
 
 - MOVE places the pointer at screen pixels x, y.
 - BUTTON sends the whole mask, not a change. The service presses and releases
-  whatever differs from the last mask.
+  whatever differs from the last mask. With `8` added (protocol 7) the left and
+  right buttons go through the mouse port's own pins instead, for programs that
+  read the hardware: the left as CIA-A port A bit 6 made an output at 0, the right
+  as pin 9 through potgo.resource (OUTLY set, DATLY clear). A line is only ever
+  pulled low, never driven high; letting go makes it an input again.
+  gameport.device sees the pins and makes the usual input event from them. A
+  client that goes, and amigentd that quits, let go of them.
 - RAWKEY passes rawkey and qualifier as they are, see `devices/inputevent.h`.
   From 1.4.0, Ctrl and both Amiga keys (`0x63`, `0x66`, `0x67`) pressed within
   five seconds and all still down restart the Amiga with `ColdReboot()`, as
@@ -850,6 +856,18 @@ since the window opened. It closes after 10 seconds plus 2 a line, a new line
 starts the time again, and its close gadget closes it at once. Without the
 OS (WHDLoad and the like) amigentd does not run at all, and the lines wait.
 
+### keep
+
+From 1.8.0 the flight recorder's ring and the kprintf ring (see DEBUGLOG) live in
+one block that survives a warm restart: amigentd puts it on exec's KickMem list,
+whose blocks exec allocates again at boot before anything else, and updates
+`KickCheckSum`. The next amigentd finds it there: the snapshots from before come
+back as the `B` part of FLIGHT, and the kprintf ring goes on with its count, after a
+line that marks the restart. A cold start or power off clears it. On a normal quit
+the block leaves the list and is freed. SYSINFO says `keep=1` while it is there and
+`keep_reused=1` when it came from before a restart. Only the first amigentd has it,
+not a copy on another port.
+
 ### turns
 
 From protocol 7 (amigentd 1.8.0) several AI agents, a person at a remote desktop
@@ -1204,6 +1222,7 @@ the first has the name, gets `AMIGENT.<port>`, say `AMIGENT.6811`. No
 | GIVE | gives that turn back |
 | ENDTURN | ends whoever's turn it is; `1` if someone had one |
 | HANDSOFF, HANDSON | hands off for every AI agent, and on again; the same as the hotkey |
+| MARK text | the text and a line feed into the kprintf ring, as if it came from kprintf; the ring's count (1.8.0) |
 | HELP | the command names |
 | QUIT | `bye`, then amigentd ends as on Ctrl-C |
 

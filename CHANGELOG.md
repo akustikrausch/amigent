@@ -30,6 +30,23 @@ Versions follow [semver](https://semver.org). The number lives in
   tells `turn`, `waiting`, `handsoff` and `commodity`.
 - `amigent-status` shows whose turn it is and who waits, and switches hands off
   and on with its button or the H key.
+- After a warm restart the minutes before are still there: amigentd keeps the flight
+  recorder and the kprintf ring in memory that exec gives back to it after a reset
+  (KickMem), so `amiga_flight` shows the snapshots from before the restart and
+  `amiga_debug_log` goes on where it stopped, with a line that marks the restart. A cold
+  start clears it. ARexx `MARK <text>` writes a line of one's own into that ring.
+- `amiga_watchdog` keeps the last pictures before a hang on the PC: a picture every few
+  seconds in a ring; when the Amiga stops answering, the ring goes to disk with the time
+  of the last answer, what failed and the power state (`AMIGENT_POWER_STATE_CMD`), a
+  notice says so, and the return is noted with how long it was gone.
+- `amiga_snapshot`: every task with state, priority and stack, and free Chip and Fast
+  memory with their largest blocks, in one call; several in a row show the lowest free
+  memory, tasks that came or went and stacks that grew while a program loads.
+- Clicks through the mouse port: `amiga_click(..., hardware=True)` and `amiga_button`
+  press the left or right button on the port's own pins (CIA-A for the left, potgo for
+  the right), for programs that read the hardware instead of the input stream, such
+  as ProTracker and many games. amigentd only pulls a line low, as the button does, and
+  never drives it high.
 - amigentd speaks protocol 7: HANDS (58), status `3` for "not your turn", and
   `h` = 1 on input from a person. Older PCs and older amigentds keep working
   together as before.

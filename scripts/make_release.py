@@ -129,7 +129,7 @@ connections and whose turn it is, refreshed every 2 seconds; its button
 a commodity: Exchange lists it, inactive means hands off, Remove quits it.
 amigentd also answers ARexx on the port AMIGENT: STATUS, CLIENTS, VERSION,
 PAUSE, RESUME, ACTIVATEWINDOW, TYPE, KEY, BUSY, HANDS, TAKE, GIVE, ENDTURN,
-HANDSOFF, HANDSON, HELP, QUIT. TAKE <seconds> <why> keeps the agents off
+HANDSOFF, HANDSON, MARK, HELP, QUIT. TAKE <seconds> <why> keeps the agents off
 while a script of yours runs, GIVE ends that. PAUSE <seconds> stops all screen reading for that
 long, so a test or a benchmark has the CPU to itself; RESUME ends it.
 ACTIVATEWINDOW <pattern> brings a window to the front, TYPE <text> types
@@ -209,6 +209,13 @@ NEW IN THIS VERSION
 - ARexx HANDS, TAKE, GIVE, ENDTURN, HANDSOFF and HANDSON: a script of yours
   can keep the agents off while it runs.
 - amigent-status shows whose turn it is and switches hands off and on.
+- After a warm restart the flight recorder still has the minutes before,
+  and the kprintf log goes on; ARexx MARK adds lines of your own.
+- The last pictures before a hang are kept on the PC, with the time and
+  the power state.
+- Tasks and memory in one call, also several times while a program loads.
+- Clicks through the mouse port itself, for programs that read the
+  buttons from the hardware, such as ProTracker and many games.
 - A remote desktop no longer asks a newer amigentd for an empty picture
   when it connects, which reset an A4000 with a ZZ9000.
 
@@ -241,7 +248,7 @@ A Vampire's 68080 runs the plain amigentd. Tool types and Shell arguments:
 SETUP, KEY=<file>, PORT=<n>, QUIET, TLSONLY, ALLOWPOKE, ALLOWDISKS,
 HANDSKEY=<keys>, PRESENCE=<s>, CX_PRIORITY=<n>. amigentd answers ARexx on the
 port AMIGENT (STATUS, CLIENTS, VERSION, PAUSE, RESUME, ACTIVATEWINDOW, TYPE,
-KEY, BUSY, HANDS, TAKE, GIVE, ENDTURN, HANDSOFF, HANDSON, HELP, QUIT).
+KEY, BUSY, HANDS, TAKE, GIVE, ENDTURN, HANDSOFF, HANDSON, MARK, HELP, QUIT).
 
 
 UPDATING FROM AN EARLIER AMIGENT
@@ -415,6 +422,7 @@ amigentd answers on the port @{b}AMIGENT@{ub}:
   GIVE                     end that turn
   ENDTURN                  end whoever's turn it is
   HANDSOFF, HANDSON        every agent's hands off, and on again
+  MARK <text>              a line into the debug log, as from kprintf
   HELP                     this list
   QUIT                     end amigentd
 
@@ -487,6 +495,10 @@ programs on the Amiga.
   Exchange; amigentd is a commodity now.
 - ARexx HANDS, TAKE, GIVE, ENDTURN, HANDSOFF and HANDSON.
 - amigent-status shows whose turn it is.
+- After a warm restart the flight recorder and the kprintf log still
+  have what came before; ARexx MARK adds a line to that log.
+- The last pictures before a hang are kept on the PC.
+- Clicks through the mouse port for programs that read the hardware.
 - No more empty picture requests when a remote desktop connects (an
   A4000 with a ZZ9000 reset on them).
 

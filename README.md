@@ -230,7 +230,9 @@ All numbers, how they were taken and how to repeat them are in
 - **A hang, a stutter, a guru?** The agent tells what a task waits for, who
   holds a lock, how much CPU each task takes, and what a guru code means.
 - **After a freeze or a restart**, amigentd's flight recorder shows the agent
-  what ran, what waited and what ran short in the minutes before. A disk that
+  what ran, what waited and what ran short in the minutes before; after a warm
+  restart it still has them, and the kprintf log goes on. The agent can also
+  keep the last pictures before a hang on the PC. A disk that
   stops answering no longer holds amigentd up; the agent names the handler.
 - **Slower than before?** `amiga_benchmark` measures CPU, memory, disk,
   graphics and network and keeps a history, so a change shows up in numbers.
@@ -244,7 +246,8 @@ All numbers, how they were taken and how to repeat them are in
 
 - **Developing for the Amiga?** The agent builds and runs your program and
   reads its kprintf and Enforcer output, and keeps a copy of a growing log on
-  the PC that survives a crash.
+  the PC that survives a crash. Programs that read the mouse buttons from the
+  hardware, such as ProTracker, get clicks through the mouse port itself.
 - **Running a test or a benchmark?** *Pause the picture* in the remote desktop
   (or `PAUSE` by ARexx) gives the Amiga's CPU back to it for a while; mouse,
   keys and files keep working.
