@@ -281,6 +281,8 @@ static ULONG flight_secs = FLIGHT_SECS, flight_save = FLIGHT_SAVE;
 static char flight_file[128] = "T:amigent-flight";
 static struct Task *volatile flight_task;  /* the sampler, while it runs */
 static void flight_note(const char *what, const char *arg);
+static BOOL ram_ok(ULONG at, ULONG n);
+static BOOL os4_here(void);
 struct fl_ring;
 static struct fl_ring *fl_ring;  /* the flight recorder's snapshots, NULL when off */
 struct keep;
@@ -5960,9 +5962,10 @@ static void t_names(struct text *t, const char *key, struct List *list)
             if (n->ln_Type == NT_PROCESS && ((struct Process *)n)->pr_CLI) {
                 /* a Shell process is "Background CLI": the command it runs says more */
                 struct CommandLineInterface *cli = BADDR(((struct Process *)n)->pr_CLI);
-                const UBYTE *cmd = cli->cli_CommandName ? BADDR(cli->cli_CommandName) : NULL;
+                const UBYTE *cmd = ram_ok((ULONG)cli, sizeof(*cli)) && cli->cli_CommandName ?
+                                   BADDR(cli->cli_CommandName) : NULL;
 
-                if (cmd && cmd[0]) {
+                if (cmd && ram_ok((ULONG)cmd, 1) && cmd[0] && ram_ok((ULONG)cmd, cmd[0] + 1)) {
                     len = cmd[0];
                     name = cmd + 1;
                     for (k = len - 1; k >= 0; k--)
@@ -8800,8 +8803,12 @@ static void t_libs(struct text *t, char kind, struct List *list)
         t_tab(t);
         t_num(t, lib->lib_PosSize);
         t_tab(t);
-        if (lib->lib_IdString && (TypeOfMem(lib->lib_IdString) ||
-                                  (ULONG)lib->lib_IdString >= 0xF80000UL))
+        /* In RAM, or in a classic Kickstart ROM (0xF80000 to 16 MB). Not
+         * "anything from 0xF80000 up": on AmigaOS 4 every address is above
+         * that, and a stray id string there took amigentd down (DSI). */
+        if (lib->lib_IdString && (ram_ok((ULONG)lib->lib_IdString, 1) ||
+                                  ((ULONG)lib->lib_IdString >= 0xF80000UL &&
+                                   (ULONG)lib->lib_IdString < 0x1000000UL && !os4_here())))
             t_str(t, (const UBYTE *)lib->lib_IdString, FALSE);
         t_chr(t, '\n');
     }
@@ -8818,9 +8825,36 @@ struct prog {
     char from[32];    /* the volume its directory is on, with a colon */
 };
 
+/* AmigaOS 4 here, native or under its 68k emulation: exec 52 and later
+ * (MorphOS says 50, AROS 50 or 51). Everything there lives above 16 MB, and
+ * there is no Kickstart ROM at 0xF80000. */
+static BOOL os4_here(void)
+{
+    static BYTE known = -1;
+
+    if (known < 0)
+        known = SysBase->LibNode.lib_Version >= 52 && !FindResident("MorphOS");
+    return known;
+}
+
 static BOOL ram_ok(ULONG at, ULONG n)
 {
     return at >= 0x400 && TypeOfMem((APTR)at) && TypeOfMem((APTR)(at + n - 1));
+}
+
+/* The BSTR of the command a Shell process runs, checked all the way; NULL if
+ * there is none or a pointer on the way is not in RAM. */
+static const UBYTE *cli_command(struct Process *pr)
+{
+    struct CommandLineInterface *cli = BADDR(pr->pr_CLI);
+    const UBYTE *cmd;
+
+    if (!pr->pr_CLI || !ram_ok((ULONG)cli, sizeof(*cli)) || !cli->cli_CommandName)
+        return NULL;
+    cmd = BADDR(cli->cli_CommandName);
+    if (!ram_ok((ULONG)cmd, 1) || !ram_ok((ULONG)cmd, cmd[0] + 1))
+        return NULL;
+    return cmd;
 }
 
 static ULONG rd32m(ULONG at)
@@ -8837,6 +8871,10 @@ static void copy_name(char *out, LONG size, const UBYTE *s, LONG n)
 {
     LONG k;
 
+    if (!s) {  /* a window without a title: on a classic Amiga 0 is chip RAM, on OS4 a DSI */
+        out[0] = 0;
+        return;
+    }
     for (k = 0; k < n && k < size - 1 && s[k]; k++)
         out[k] = s[k] == '\t' || s[k] < ' ' ? ' ' : s[k];
     out[k] = 0;
@@ -8873,14 +8911,25 @@ static void prog_of(struct Process *pr, struct prog *pg)
     pg->how = "proc";
     pg->cmd[0] = pg->from[0] = 0;
     if (pr->pr_CLI) {
+        /* Every BPTR checked before it is followed: the flight recorder comes
+         * here for every process every window, also for those half set up or
+         * on their way out, and on AmigaOS 4 a stray one took the system down. */
         struct CommandLineInterface *cli = BADDR(pr->pr_CLI);
-        const UBYTE *cmd = cli->cli_CommandName ? BADDR(cli->cli_CommandName) : NULL;
+        const UBYTE *cmd = NULL;
 
-        pg->seg = cli->cli_Module;
         pg->how = "cli";
-        if (cmd && cmd[0])
-            copy_name(pg->cmd, sizeof(pg->cmd), cmd + 1, cmd[0]);
-    } else if (task != SysBase->ThisTask && task->tc_SPReg >= task->tc_SPLower &&
+        if (ram_ok((ULONG)cli, sizeof(*cli))) {
+            cmd = cli->cli_CommandName ? BADDR(cli->cli_CommandName) : NULL;
+            pg->seg = cli->cli_Module;
+            if (cmd && ram_ok((ULONG)cmd, 1) && cmd[0] && ram_ok((ULONG)cmd, cmd[0] + 1))
+                copy_name(pg->cmd, sizeof(pg->cmd), cmd + 1, cmd[0]);
+        }
+    } else if (task != SysBase->ThisTask &&
+               /* Under OS4's 68k emulation ram_ok() can't ask the MMU, and a
+                * stray word on a stack that looks like a pointer into an
+                * unmapped page is a DSI: no scan there (amigentd 1.7.0 crashed so). */
+               !os4_here() &&
+               task->tc_SPReg >= task->tc_SPLower &&
                task->tc_SPReg < task->tc_SPUpper) {
         ULONG hi = (ULONG)task->tc_SPUpper, lo = (ULONG)task->tc_SPReg;
         struct WBStartup *wb;
@@ -8893,14 +8942,14 @@ static void prog_of(struct Process *pr, struct prog *pg)
 
             pg->seg = wb->sm_Segment;
             pg->how = "wb";
-            if (arg->wa_Name && ram_ok((ULONG)arg->wa_Name, 1))
+            if (arg->wa_Name && ram_ok((ULONG)arg->wa_Name, 64))
                 copy_name(pg->cmd, sizeof(pg->cmd), (const UBYTE *)arg->wa_Name, 63);
             lock_volume(arg->wa_Lock, pg->from, sizeof(pg->from));
         }
     }
     if (!pg->seg && pr->pr_SegList) {  /* CreateNewProc(), also a program that detached */
         BPTR *array = BADDR(pr->pr_SegList);
-        if (array && TypeOfMem(array) && array[0] >= 3 && array[0] < 16)
+        if (ram_ok((ULONG)array, 16) && array[0] >= 3 && array[0] < 16)
             pg->seg = array[3];
         pg->how = pr->pr_CLI ? "cli" : "proc";
     }
@@ -9069,9 +9118,11 @@ static BOOL peek_allowed(ULONG at, ULONG n)
     if (apollo_mmio_hit(at, n))
         return FALSE;
 #endif
-    if (at >= 0xF80000UL && end <= 0xFFFFFFUL)
+    /* Kickstart ROM and the vectors below exec's list exist on classic
+     * Amigas only: on AmigaOS 4 both are unmapped, and a read there is a DSI. */
+    if (at >= 0xF80000UL && end <= 0xFFFFFFUL && !os4_here())
         return TRUE;
-    if (end < 0x400)  /* vectors and ExecBase at 4: chip RAM below exec's list */
+    if (end < 0x400 && !os4_here())  /* vectors and ExecBase at 4: chip RAM below exec's list */
         return TRUE;
     Forbid();
     for (mh = (struct MemHeader *)SysBase->MemList.lh_Head; mh->mh_Node.ln_Succ;
@@ -9126,10 +9177,8 @@ static void t_task(struct text *t, struct Task *task, const char *state)
     ULONG size = (ULONG)task->tc_SPUpper - (ULONG)task->tc_SPLower;
     ULONG used = task == SysBase->ThisTask ? 0 : (ULONG)task->tc_SPUpper - (ULONG)task->tc_SPReg;
 
-    if (task->tc_Node.ln_Type == NT_PROCESS && ((struct Process *)task)->pr_CLI) {
-        struct CommandLineInterface *cli = BADDR(((struct Process *)task)->pr_CLI);
-        cmd = cli->cli_CommandName ? BADDR(cli->cli_CommandName) : NULL;
-    }
+    if (task->tc_Node.ln_Type == NT_PROCESS)
+        cmd = cli_command((struct Process *)task);
     t_chr(t, 'T');
     t_tab(t);
     t_hex(t, (ULONG)task);
@@ -9938,7 +9987,7 @@ static BOOL c_poke(struct link *l, UWORD len, ULONG n)
         return l_skip_until(l, n, deadline) &&
                c_fail(l, 1, "that range includes Apollo registers that a read can change");
 #endif
-    if (!peek_allowed(at, n) || at >= 0xF80000UL)
+    if (!peek_allowed(at, n) || (at >= 0xF80000UL && !os4_here()))  /* the ROM; OS4 RAM is all up there */
         return l_skip_until(l, n, deadline) &&
                c_fail(l, 1, "only RAM exec manages, at most 64 KB");
     if (!(data = AllocVec(n, MEMF_ANY)))
@@ -10061,11 +10110,11 @@ static struct Task *code_owner(ULONG at)
 
         if (pr->pr_Task.tc_Node.ln_Type != NT_PROCESS)
             continue;
-        if (pr->pr_CLI)
+        if (pr->pr_CLI && ram_ok((ULONG)BADDR(pr->pr_CLI), sizeof(struct CommandLineInterface)))
             seg = ((struct CommandLineInterface *)BADDR(pr->pr_CLI))->cli_Module;
         if (!seg && pr->pr_SegList) {
             BPTR *array = BADDR(pr->pr_SegList);
-            if (array && TypeOfMem(array) && array[0] >= 3 && array[0] < 16)
+            if (ram_ok((ULONG)array, 16) && array[0] >= 3 && array[0] < 16)
                 seg = array[3];
         }
         for (hunk = 0; seg && hunk < 64; hunk++) {
@@ -10776,8 +10825,7 @@ static void t_who(struct text *t, struct Task *task)
     t_chr(t, ' ');
     t_str(t, (const UBYTE *)(TypeOfMem(task) && task->tc_Node.ln_Name ? task->tc_Node.ln_Name : "?"), FALSE);
     if (TypeOfMem(task) && task->tc_Node.ln_Type == NT_PROCESS && ((struct Process *)task)->pr_CLI) {
-        struct CommandLineInterface *cli = BADDR(((struct Process *)task)->pr_CLI);
-        const UBYTE *cmd = cli->cli_CommandName ? BADDR(cli->cli_CommandName) : NULL;
+        const UBYTE *cmd = cli_command((struct Process *)task);
         LONG k;
 
         if (cmd && cmd[0]) {

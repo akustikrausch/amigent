@@ -91,6 +91,14 @@ Versions follow [semver](https://semver.org). The number lives in
   pictures on protocol 4 and newer, and amigentd does not wake the ZZ9000's
   encoder for an empty region; on an A4000 with a ZZ9000 that probe reset the
   Amiga. Thanks to midwan. (#83)
+- amigentd checks pointers before it follows them: a Shell's CLI and command name, a
+  seglist array, a window without a title (it used to read address 0), and library id
+  strings, now shown only from RAM or from the Kickstart ROM range up to 16 MB. When the
+  68k build runs on AmigaOS 4 it skips the flight recorder's stack scan and treats the ROM
+  range and the low page as absent: that avoids the two Grim Reapers seen there (flight
+  recorder, LOADED). Under OS4's 68k emulation TypeOfMem() cannot tell mapped memory from
+  unmapped, so pointers can't be fully checked there and other crashes remain possible.
+  Thanks to kaffeine1. (#86)
 
 ## 1.7.0 (2026-12-06)
 
