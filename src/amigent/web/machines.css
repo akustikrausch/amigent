@@ -8,6 +8,8 @@
 .machine-dialog { width: min(800px, calc(100vw - 32px)); max-height: calc(100vh - 40px); padding: 20px; }
 .machine-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .machine-dialog h2 { margin: 0; font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); }
+.machine-dialog header .machine-search { margin-left: auto; }
+.machine-found { margin: 8px 0 0; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
 .machine-dialog h3 { margin: 8px 0; font-size: 15px; }
 .machine-dialog form { padding: 0; }
 .machine-list { display: grid; gap: 12px; margin: 20px 0; }

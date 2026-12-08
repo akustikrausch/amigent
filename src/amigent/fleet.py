@@ -362,6 +362,8 @@ class Fleet:
 
     def manage(self, body):
         ident, action = body.get("id"), body.get("action")
+        if action == "search":
+            return self.search()
         self.entry(ident)
         if action == "rename":
             machines.edit(ident, name=str(body.get("name", "")))
@@ -375,6 +377,18 @@ class Fleet:
             raise ValueError("Unknown machine action.")
         self.sync()
         return {"machines": self.status()}
+
+    def search(self) -> dict:
+        """Ask the network for every saved Amiga by its key (amigentd 1.8.0) and take
+        the address of one that answers somewhere else: the answer proves it, and the
+        key stays on this PC. Returns the rows of machines.find_all() as well."""
+        found = machines.find_all()
+        for row in found:
+            row["moved"] = bool(row["found"] and row["found"] != row["address"])
+            if row["moved"]:
+                machines.move(row["id"], row["found"])
+        self.sync()
+        return {"machines": self.status(), "search": found}
 
     def connect(self, target):
         # Selecting a saved name/ID and a one-off address both leave the registry

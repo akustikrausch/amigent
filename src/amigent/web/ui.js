@@ -157,8 +157,17 @@
 
     function place() {
       const r = button.getBoundingClientRect();
-      panel.style.maxHeight = `${Math.max(160, innerHeight - r.bottom - 12)}px`;
-      panel.style.top = `${r.bottom + 4}px`;
+      const below = innerHeight - r.bottom - 12, above = r.top - 12;
+      panel.style.maxHeight = "";
+      const tall = panel.scrollHeight + panel.offsetHeight - panel.clientHeight;  // the border too
+      if (tall > below && above > below) {  // a button at the bottom, the status bar's: open upwards
+        const h = Math.min(tall, above);
+        panel.style.maxHeight = `${h}px`;
+        panel.style.top = `${r.top - 4 - h}px`;
+      } else {
+        panel.style.maxHeight = `${Math.max(160, below)}px`;
+        panel.style.top = `${r.bottom + 4}px`;
+      }
       const w = panel.offsetWidth;
       let left = align === "end" ? r.right - w : r.left;
       left = Math.max(8, Math.min(left, innerWidth - w - 8));

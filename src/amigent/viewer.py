@@ -31,7 +31,7 @@ from pathlib import Path
 
 from . import __version__, capture, copyplan, display, files, machines, memory, noos, notices, pace, pack, roster, tls, update
 from .amigactl import AmigaError, join_path
-from .amigentd import Amigentd, reset_chord
+from .amigentd import COLOURS, Amigentd, reset_chord
 from .channel import AUDIO, LOADED_PROTOCOL, NEWEST_PROTOCOL, Commands, audio_uses_tls, pc_outdated
 from .daemons import SPECS, describe_connected
 from .paths import AMIGA
@@ -174,11 +174,43 @@ def hear_eligible(info: dict | None, *, connected: bool = True) -> bool:
 UPLOAD_CHUNK = 32 * 1024
 INPUT_FRESH = 10.0  # seconds after the last mouse or key the screen counts as in use
 MOVING_KBPS = 2.0  # a picture that sends more than this a second is in use too
-INPUT_OPS = {"move", "buttons", "rel", "wheel", "key", "char", "text", "combo"}
+INPUT_OPS = {"move", "buttons", "rel", "wheel", "key", "char", "text", "combo", "window_box"}
 LONG_COPY = 30  # seconds after which the end of a copy is worth a notice
 MAX_DOWNLOAD = 16 * 2**20  # about six minutes over a plipbox, with the command line busy
 MAX_CLIP = 1 << 20
 CLIPBOARD = "CLIPS:0"  # clipboard.device keeps unit 0 there as IFF FTXT
+
+
+def window_layout(lines) -> dict:
+    """UITREE arg 6 as the page uses it to drag windows: the screen's handle and its
+    windows front to back, each with its box, size limits, drag bar, size gadget
+    and the other system gadgets (a press on those is a click, never a drag)."""
+    screen, windows, by_id = "", [], {}
+    for f in lines:
+        if f[0] == "S" and len(f) >= 2:
+            screen = f[1]
+        elif f[0] == "W" and len(f) >= 13:
+            try:
+                nums = [int(v) for v in f[2:6] + f[9:13]]
+            except ValueError:
+                continue
+            win = {"id": f[1], "box": nums[:4], "min": nums[4:6], "max": nums[6:8],
+                   "drag": None, "size": None, "other": []}
+            windows.append(win)
+            by_id[f[1]] = win
+        elif f[0] == "G" and len(f) >= 10 and f[7] == "sys" and f[1] in by_id:
+            try:
+                box = [int(v) for v in f[3:7]]
+            except ValueError:
+                continue
+            win = by_id[f[1]]
+            if f[9] == "drag" and win["drag"] is None:
+                win["drag"] = box
+            elif f[9] == "size" and win["size"] is None:
+                win["size"] = box
+            else:
+                win["other"].append(box)
+    return {"screen": screen, "windows": windows}
 
 
 def tiles_message(tiles) -> bytes:
@@ -294,6 +326,8 @@ class Viewer:
         self.manager = None
         self.enabled = True
         self.screen = screen or Amigentd(host, screen_port)
+        if getattr(self.screen, "colour", "") == "full" and "AMIGENT_COLOUR" not in os.environ:
+            self.screen.colour = "auto"  # a person at work: rough first over a slow line, then exact
         self._thread_lock = threading.Lock()
         self.lock = lock or (lambda: self._thread_lock)
         self.ctl = Commands(host, ctl_port, screen_port)
@@ -312,7 +346,8 @@ class Viewer:
         self.feed = Feed(self.screen, self.lock, self.inputs, watching=self._watching,
                          on_online=self._set_online, on_screens=self._show_screens,
                          on_refused=lambda text: self.event("toast", key="not_supported", text=text),
-                         alive=self._answers)
+                         alive=self._answers,
+                         on_windows=lambda lines: self.event("windows", **window_layout(lines)))
         self.uploads: queue.Queue = queue.Queue()
         self.last_input = -1e9  # monotonic time of the last mouse or key from a page
         self._shown_transfers: list = []
@@ -493,6 +528,15 @@ class Viewer:
         if op.get("t") == "transfer":
             self._control_transfer(op)
             return
+        if op.get("t") == "windows":  # the page wants the layout to drag windows as an outline
+            self.feed.want_windows = True
+            self.feed.ring()
+            return
+        if op.get("t") == "colour":  # the page's choice for graphics card screens
+            if op.get("mode") in COLOURS and op["mode"] != self.screen.colour:
+                self.screen.colour = op["mode"]
+                self.feed.ring()
+            return
         if op.get("t") in INPUT_OPS:
             self.last_input = time.monotonic()
         if op.get("t") == "audio":
@@ -574,7 +618,8 @@ class Viewer:
             self._show_transfers()
             self.event("stats", kbps=round(kbps, 1),
                        rtt=round(self.rtt, 1), w=self.screen.width, h=self.screen.height,
-                       paused=self.screen.pause_left(ask=False))
+                       paused=self.screen.pause_left(ask=False),
+                       colour=self.screen.colour, picture=self.screen.colour_state())
             if self.online and seconds % 2 == 0:
                 self._read_screens()
             if self.online and (not self.amiga or seconds % 30 == 0):

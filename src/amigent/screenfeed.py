@@ -16,7 +16,7 @@ import time
 from collections import Counter, deque
 
 from .amigentd import (CMD_BUTTON, CMD_CHAR, CMD_MOVE, CMD_MOVE_REL, CMD_RAWKEY, CMD_SCREEN_FRONT,
-                       PAUSE_PROTOCOL, QUALIFIERS, RAWKEYS, Pipeline)
+                       FULL_COLOUR_PROTOCOL, PAUSE_PROTOCOL, QUALIFIERS, RAWKEYS, Pipeline)
 
 TILE = 64
 REPEAT = 0x0200  # IEQUALIFIER_REPEAT
@@ -41,6 +41,7 @@ SLOW_BUS_DUTY = 0.25, 0.1  # DUTY there: a quiet look costs the Amiga a full rea
 FRAMES_IN_FLIGHT = 2  # always allowed, however big they may be
 MAX_FRAMES_IN_FLIGHT = 16  # cheap ones fill the round trip up to here
 INPUTS_IN_FLIGHT = 64  # a long paste must not bury the frames behind it
+FAST_LINK = 400_000  # bytes/s: full colour costs no wait on a line this fast, so "auto" stays exact
 
 
 # ---------------------------------------------------------------- input
@@ -288,7 +289,7 @@ class Feed:
     def __init__(self, screen, lock, inputs: InputQueue, planner: Planner | None = None,
                  watching=lambda: True, on_online=lambda online, reason: None,
                  on_screens=lambda found: None, on_refused=lambda text: None,
-                 alive=lambda: False):
+                 alive=lambda: False, on_windows=lambda lines: None):
         self.screen = screen
         self.lock = lock
         self.inputs = inputs
@@ -296,6 +297,7 @@ class Feed:
         self.watching = watching
         self.on_online = on_online
         self.on_screens = on_screens
+        self.on_windows = on_windows  # the window layout, for dragging windows as an outline
         self.on_refused = on_refused
         self.alive = alive  # the Amiga answers on another line, so the screen was taken
         self.wake = threading.Event()
@@ -303,6 +305,7 @@ class Feed:
         self._bell_r.setblocking(False)
         self._bell_w.setblocking(False)
         self.want_screens = False
+        self.want_windows = False
         self.rtt = 0.0  # ms, smoothed, from input answers that had nothing queued ahead
         self.online = None
         self._reset()
@@ -342,7 +345,7 @@ class Feed:
 
     def _due(self, now: float) -> bool:
         return bool(len(self.inputs) or self.backlog or self.urgent or self.sweep
-                    or self.want_screens or now >= self.next_sweep
+                    or self.want_screens or self.want_windows or now >= self.next_sweep
                     or (self.follow_up and now >= self.follow_up))
 
     def run(self) -> None:
@@ -425,6 +428,9 @@ class Feed:
         ops = self.inputs.take(hold_moves=pipe.moves > 0)
         w, h = self.screen.width or 1, self.screen.height or 1
         for op in ops:
+            if op.get("t") == "window_box":
+                self._window_box(op)
+                continue
             try:
                 cmds = commands(op, w, h)
             except (KeyError, ValueError, TypeError):
@@ -455,6 +461,19 @@ class Feed:
             pipe.command(*cmd, on_reply=lambda ok, took, press=press, alone=alone: self._answered(press, took, alone),
                              person=True)
 
+    def _window_box(self, op: dict) -> None:
+        """A window the person dragged as an outline: one move or size, at once."""
+        try:
+            handle = int(str(op["id"]), 16)
+            dx = max(-32768, min(32767, int(op["dx"])))
+            dy = max(-32768, min(32767, int(op["dy"])))
+        except (KeyError, ValueError, TypeError):
+            return  # malformed message from the page
+        if self.screen.protocol < FULL_COLOUR_PROTOCOL or not (dx or dy):
+            return
+        self.planner.note_input({"t": "move", "x": op.get("x", 0), "y": op.get("y", 0)}, time.monotonic())
+        self.pipe.window_box(handle, dx, dy, op.get("part") == "size")
+
     def _answered(self, press, took: float, alone: bool) -> None:
         self.keys_out[press] -= 1
         if alone:
@@ -470,6 +489,10 @@ class Feed:
             self.want_screens = False
             if self.screen.protocol >= 2:
                 self.pipe.screens(self.on_screens)
+        if self.want_windows:
+            self.want_windows = False
+            if self.screen.protocol >= FULL_COLOUR_PROTOCOL:
+                self.pipe.window_layout(self.on_windows)
         if self.sweep or now < self.next_sweep or self.pipe.frames:
             return
         left = self.screen.paused_until - now
@@ -501,21 +524,31 @@ class Feed:
         py = self.planner.pointer[1]
         return sorted(pieces, key=lambda p: not (p[1] <= py < p[1] + p[3]))
 
+    def busy(self, now: float) -> bool:
+        """Colour "auto": may tiles of many colours come as RGB332 for now? While
+        someone works the screen, or the picture is still coming, over a line
+        too slow for full colour to keep up. The next quiet sweep makes them exact."""
+        if self.planner.rate >= FAST_LINK:
+            return False
+        return self.planner.active(now) or bool(self.screen.missing_tiles())
+
     def _feed_frames(self) -> None:
         pipe = self.pipe
-        if self.screen.paused_until > time.monotonic():
+        now = time.monotonic()
+        if self.screen.paused_until > now:
             self.urgent.clear()  # nothing to see: input goes through, pictures wait
+        busy = self.busy(now)
         while self.urgent and pipe.frames < FRAMES_IN_FLIGHT + 2:
             x, y, w, h = self.urgent.popleft()
             missing = self.screen.missing_tiles()
             force = any(x <= tx < x + w and y <= ty < y + h for tx, ty in missing)
-            pipe.frame(x, y, w, h, force=force, on_done=self._frame_done)
+            pipe.frame(x, y, w, h, force=force, on_done=self._frame_done, busy=busy)
         while self.sweep and self._room(self.sweep[0]):
             piece = self.sweep.popleft()
             guess = self._guess(piece)
             self.in_flight += guess
             last = not self.sweep
-            pipe.frame(*piece[:4], force=piece[4],
+            pipe.frame(*piece[:4], force=piece[4], busy=busy,
                        on_done=lambda *r, p=piece, g=guess, last=last: self._piece_done(p, g, last, *r))
 
     def _guess(self, piece) -> float:

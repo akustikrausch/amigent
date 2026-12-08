@@ -22,8 +22,8 @@ typedef int32_t LONG;
 typedef uint32_t ULONG;
 typedef uint8_t UBYTE;
 """
-PARTS = ["Q7", "Q3", "to332", "to332_at", "islot", "tables_init", "rgb_to_332", "packbits",
-         "idx_row1", "idx_row2", "idx_row4", "IDX_PIXEL", "idx_colours", "index_tile"]
+PARTS = ["Q7", "Q3", "to332", "to332_at", "islot", "from332", "from332_init", "tables_init", "rgb_to_332", "packbits",
+         "idx_row1", "idx_row2", "idx_row4", "IDX_PIXEL", "idx_colours", "idx_rows", "index_tile"]
 
 
 def cut(code: str, name: str) -> str:

@@ -100,8 +100,9 @@
   const dialog = document.createElement("dialog");
   dialog.className = "machine-dialog";
   dialog.setAttribute("aria-labelledby", "machines-heading");
-  dialog.innerHTML = `<header><h2 id="machines-heading"></h2><button class="icon close" type="button"><svg><use href="#i-close"/></svg></button></header>
+  dialog.innerHTML = `<header><h2 id="machines-heading"></h2><button class="machine-search" type="button"></button><button class="icon close" type="button"><svg><use href="#i-close"/></svg></button></header>
     <p class="machine-error" role="alert" hidden></p>
+    <p class="machine-found" role="status" aria-live="polite" hidden></p>
     <section class="machine-list"></section><p class="empty" hidden></p>
     <form class="machine-connect"><label for="machine-target"></label><div><input id="machine-target" autocomplete="off" spellcheck="false" required><button class="primary" type="submit"></button></div><small></small></form>
     <form class="machine-editor" hidden><h3></h3><label for="machine-value"></label><input id="machine-value" autocomplete="off"><p></p><div><button class="cancel" type="button"></button><button class="save primary" type="submit"></button></div></form>`;
@@ -120,6 +121,30 @@
   direct.querySelector("small").textContent = t("machines_one_off");
   form.querySelector(".cancel").textContent = t("machines_cancel");
   const showError = (message) => { error.textContent = message; error.hidden = !message; };
+
+  // Every saved Amiga asked for by its key (amigentd 1.8.0): one that moved is taken
+  // at its new address at once, as its answer proves it is that Amiga.
+  const search = dialog.querySelector(".machine-search"), foundNote = dialog.querySelector(".machine-found");
+  search.textContent = t("machines_search");
+  search.title = t("machines_search_note");
+  search.addEventListener("click", async () => {
+    search.disabled = true;
+    search.textContent = t("machines_searching");
+    foundNote.hidden = true;
+    showError("");
+    try {
+      const result = await post("/api/machines", { action: "search" });
+      const lines = (result.search || []).map((row) => row.found
+        ? `${row.name}: ${row.moved ? t("machines_found_new", { address: row.found }) : t("machines_found_same")}`
+        : `${row.name}: ${t(row.key ? "machines_not_found" : "machines_no_key")}`);
+      foundNote.textContent = lines.length ? lines.join(" · ") : t("machines_search_none");
+      foundNote.hidden = false;
+      await refresh();
+    } catch (e) { showError(e.message); } finally {
+      search.disabled = false;
+      search.textContent = t("machines_search");
+    }
+  });
 
   async function post(path, body) {
     const response = await fetch(api(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

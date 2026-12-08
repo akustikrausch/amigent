@@ -155,9 +155,14 @@ Amigent keeps each saved Amiga under a stable internal ID in
 installation records and inventory. Older registries migrate automatically;
 the original registry and credential files are retained for recovery.
 
-If a saved Amiga stops answering, Amigent searches the local /24 network and
-accepts a new address only when its certificate or key matches. To change an
-address yourself, use **Manage Amigas… → Edit address**. Duplicate addresses are flagged
+If a saved Amiga stops answering, Amigent asks the local network for it. An
+amigentd from 1.8.0 on answers only a question made with its key, and proves
+in its answer that it holds that key; the key itself never travels, and other
+computers get no answer at all. An older amigentd is found by a sweep of the
+local /24, and a new address counts only when its certificate or key matches.
+**Manage Amigas… → Search the network** asks for every saved Amiga at once and
+takes the new address of one that moved. To change an address yourself, use
+**Manage Amigas… → Edit address**. Duplicate addresses are flagged
 and must be resolved before selecting either saved machine.
 
 Typing an IP address into **Connect** opens a one-off connection. It does not
@@ -236,7 +241,7 @@ starts the old one again.
 | `amiga_mkdir`, `amiga_move`, `amiga_delete` | manage files |
 | `amiga_screen_text` | the text on the screen, window by window, with positions; far cheaper than a picture |
 | `amiga_click_text` | click on visible text, such as a button label |
-| `amiga_screenshot` | look at the screen, a part of it or one window (`window=`), 256 colours or JPEG; or only what changed |
+| `amiga_screenshot` | look at the screen, a part of it or one window (`window=`), PNG or JPEG; or only what changed. Exact colours; an amigentd before 1.8.0 sends graphics card screens with 256 |
 | `amiga_screenshot_color` | a region in full colour, for small text and exact colours |
 | `amiga_wait_change` | wait until something on the screen, or in a window, changes, matches a checksum or has been still for a while, without sending pictures |
 | `amiga_wait_window`, `amiga_wait_text` | wait on the Amiga until a window or a text appears or goes |
@@ -275,6 +280,7 @@ starts the old one again.
 | `amiga_amigus_status`, `amiga_audio_levels` | an AmiGUS card: which driver holds PCM, wavetable and codec, without reserving anything; its left and right output level over a few seconds |
 | `amiga_benchmark` | how fast the Amiga is, in MB/s and million operations a second: CPU, FPU, Chip and Fast RAM, a file on disk (raw reads optional, 64-bit past 4 GB), blitter, screen copy and graphics card, and the network to the PC both ways, packed and unpacked, with the round trip of a command; each run kept per machine with its configuration and what was installed since, drops named, machines side by side, the limit in words |
 | `amiga_drag_measure` | drag a window by its title bar and time every step: median, p95, max, steps it did not follow |
+| `amiga_window` | move or resize a window in one step, by its id or part of its title; Intuition keeps it on the screen and within its limits (amigentd 1.8.0) |
 | `amiga_quiet_monitor` | amigent-monitor stops drawing for a while, so it does not spoil a measurement |
 | `amiga_software_failure` | a Software Failure requester: its text, the guru in words (for a line-F guru whether the FPU or its library is missing), and Suspend (never Reboot); a WarpOS or PowerUP crash window in words, and closing it |
 | `amiga_ppc` | a PowerPC board, read only: the card, the 68k CPU beside it, WarpOS or PowerUP with versions, the flash ROM, 68040/68060.library, patches at boot, known conflicts; the PowerPC tasks with their load; the crash window |
@@ -757,16 +763,31 @@ the exception in words, the task, SRR0, LR and DAR named like a 68k crash
 address, and the stack pointer for Aminet's checkstack. `amiga_build(folder,
 target="warpos")` builds with vbcc's `+warpos` configuration; vbcc needs its
 ppc-warpos target (Aminet `dev/c/vbcc_target_ppc-warpos`) on the Amiga.
-PowerUP programs are not built yet. None of this has been tried on a real
-PowerPC board; the board numbers, tool output and crash text follow the
-documentation and WarpOS 4.0, and reports from owners are welcome.
+PowerUP programs are not built yet. The board numbers, tool output and crash
+text follow the documentation and WarpOS 4.0; reports from owners are welcome.
 
 ## Remote desktop
 
 - **Screen.** Only the 64x64 pixel tiles that changed are transferred, the area
   around the mouse pointer first. Chipset screens come in their own colours,
-  graphics-card screens with 256. Your mouse and keys always go before the
-  picture, so the Amiga reacts at once even while the screen is catching up.
+  graphics-card screens in full colour (amigentd 1.8.0; 256 colours before).
+  Your mouse and keys always go before the picture, so the Amiga reacts at once
+  even while the screen is catching up.
+- **Picture colours.** For graphics-card screens, the chip at the right of the
+  status bar, or *Picture colours* in the ⋯ menu: *Automatic* sends parts with
+  many colours (photos, gradients) roughly first while you work over a slow line
+  and exact as soon as the screen is still; the chip shows how much is exact
+  already. *Always exact* never sends anything rough, *Economical* keeps to 256
+  colours, the least data, for a plipbox or a mobile line. Over a fast line
+  *Automatic* is exact all the time. When the Amiga lacks the memory for full
+  colour (twice three bytes a pixel, and 2 MB left over), it sends 256 colours
+  and the chip says so.
+- **Windows.** A drag on a window's title bar or size gadget draws an outline
+  in the remote desktop, and the window moves or changes size on the Amiga once,
+  when you let go (amigentd 1.8.0): over a slow line it does not crawl across
+  the screen picture by picture. Esc lets go without moving it. A click on the
+  title bar stays a click. *Drag windows as an outline* in the ⋯ menu switches
+  it off.
 - **Screens.** With two or more open screens, a list in the middle of the toolbar
   shows them and brings the one you pick to the front; it also has *Workbench to
   front* and *Next screen*.
@@ -800,7 +821,8 @@ documentation and WarpOS 4.0, and reports from owners are welcome.
   as the Amiga keys), screenshot as PNG, and *Restart Amiga…* in the ⋯ menu,
   which writes pending data to disk first. Light and dark appearance follow the
   system or are set in the ⋯ menu. The status bar shows screen size, link speed,
-  ping and free memory; a click opens *About → Connection*.
+  ping, the response (from a click or key to the next change on the screen) and
+  free memory; a click opens *About → Connection*.
 - **Pause the picture.** *Pause the picture* in the ⋯ menu stops the Amiga
   reading its screen for 1, 5 or 15 minutes, so a test, a benchmark or a demo
   has the CPU and the chip bus to itself. The window keeps the last picture and
@@ -1216,8 +1238,9 @@ or the close gadget ends it, C clears the log.
 - `AMIGENT_REQUIRE_TLS=1` makes the PC side refuse anything but TLS with the
   pinned certificate: no pin, `AMIGENT_TLS=off`, a failed handshake or another
   certificate end the attempt before a byte reaches a plain port. There is no
-  fallback to `amigactld`, no search of the network for a moved Amiga
-  (`amiga_find` with an address still works), and a refused TLS port is not
+  fallback to `amigactld` and no sweep of plain ports for a moved Amiga; asking
+  by key (amigentd 1.8.0) still finds it, as that gives nothing away, and
+  `amiga_find` with an address still works. A refused TLS port is not
   explained from the plain port's hello. `amiga_restart` waits on the TLS port:
   gone once it takes no connection, back once the pinned `amigentd` says hello,
   with up to 30 seconds for a slow handshake. `amiga_machines` and the overview
@@ -1248,6 +1271,10 @@ or the close gadget ends it, C clears the log.
 - Reading disks block by block (`amiga_disks`, `amiga_disk_image`) needs
   `amigentd` started with `ALLOWDISKS`; without it amigentd refuses. It only
   ever reads; no write command is ever sent to a disk.
+- amigentd answers on its UDP port (6801) only a question made with its key,
+  at most 16 a second, and its answer carries proof that it holds that key
+  (HMAC-SHA-256). The key is never sent, and other computers on the network get
+  no answer at all: not even that an Amiga is there.
 - Setup commands only work in `SETUP` mode, which `amigent-setup` switches off.
 - The remote desktop and the overview listen only on the PC itself and need the
   token in their address.
@@ -1326,12 +1353,10 @@ from source:
   Actions workflow into the `amiga-gcc` artifact): upstream GCC 16 rejects
   `-m68080`, so CI passes `CPU_FLAG=-m68020`:
   `make -f src/native/amiga/Makefile.apollo PREFIX="$CROSS_ROOT" CC=m68k-amigaos-gcc CPU_FLAG=-m68020`
-  (produces 68020-targeted CI build verification binaries with `-DAMIGENT_APOLLO`;
-  not hardware-tested).
+  (produces 68020-targeted CI build verification binaries with `-DAMIGENT_APOLLO`).
 
-**Status: untested on hardware.** AUDIO (opcode 49), the Viewer's Hear button
-and `amiga_listen` have not yet been run on a physical Apollo V4-SA from this
-source. What has been checked is only this:
+**Status: experimental.** AUDIO (opcode 49), the Viewer's Hear button and
+`amiga_listen` are checked this way:
 
 - Compilation: the Apollo binaries build without warnings with ApolloCrossDev
   GCC 6.5 (Stable and Dev) and with GCC 16 in CI.
@@ -1339,8 +1364,7 @@ source. What has been checked is only this:
   simulated Exec, timer and TLS pump, and the Viewer's Hear against simulated
   PCM and pages.
 
-Neither says the Apollo part works on a V4-SA. Until it has been accepted
-there, treat Apollo support as experimental.
+Reports from V4-SA owners are welcome.
 
 ## Translations
 

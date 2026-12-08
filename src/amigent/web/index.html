@@ -101,6 +101,7 @@
         <button id="output-show" data-i18n="capture_show" hidden>Show it</button></div>
       <div id="capture-pill" class="pill capture" role="status" hidden><i></i><span id="capture-text"></span>
         <button id="capture-back" data-i18n="capture_back">Back to amigentd</button></div>
+      <div id="drag-pill" class="pill" role="status" hidden><span data-i18n="drag_pill">Let go to move the window · Esc cancels</span></div>
       <div id="paused" class="pill" role="status" hidden>
         <span id="paused-text"></span>
         <button id="resume" data-i18n="resume">Resume</button>
@@ -113,6 +114,7 @@
         <button id="try-manage" data-i18n="machines_manage">Manage Amigas…</button>
       </div>
     </div>
+    <div id="win-outline" class="win-outline" aria-hidden="true" hidden></div>
     <div id="drop" class="overlay drop"><p data-i18n="drop_here">Drop to send to the Amiga</p></div>
   </main>
 
@@ -236,8 +238,19 @@
     <span id="st-lag-box" hidden data-i18n-title="st_lag_title"><span class="k" data-i18n="st_lag">Response</span> <span id="st-lag">–</span></span>
     <span id="st-free" hidden><span class="k" data-i18n="st_free">Free</span> <span id="st-mem"></span></span>
   </button>
+  <!-- Shown on graphics card screens: how the colours come, and the choice of how they should. -->
+  <button id="st-colour" class="colour-chip" type="button" hidden data-i18n-title="colour_title"><i id="st-colour-dot" class="colour-dot"></i><span id="st-colour-text"></span></button>
   <button id="st-version" class="status-link version" data-i18n-title="about"></button>
 </footer>
+
+<div id="colour-menu" data-i18n-aria="colour_title">
+  <div class="lbl" role="presentation" data-i18n="colour_title">Colours on graphics card screens</div>
+  <button role="menuitemradio" data-colour-value="auto" aria-checked="false"><span class="two-line"><b data-i18n="colour_auto">Automatic</b><small data-i18n="colour_auto_tip">Full colour. Over a slow line rough at first, exact as soon as the screen is still.</small></span></button>
+  <button role="menuitemradio" data-colour-value="full" aria-checked="false"><span class="two-line"><b data-i18n="colour_exact">Always exact</b><small data-i18n="colour_exact_tip">Every picture without loss. Takes more data.</small></span></button>
+  <button role="menuitemradio" data-colour-value="fast" aria-checked="false"><span class="two-line"><b data-i18n="colour_fast">Economical</b><small data-i18n="colour_fast_tip">256 colours, the least data. For a plipbox or a mobile line.</small></span></button>
+  <div class="sep" role="separator"></div>
+  <div class="note" role="none" data-i18n="colour_note">Chipset screens always come exact.</div>
+</div>
 
 <div id="notices">
   <div id="uploads" aria-live="polite"></div>
@@ -268,6 +281,13 @@
     <button role="menuitem" data-pause="300" data-i18n="pause_5">5 min</button>
     <button role="menuitem" data-pause="900" data-i18n="pause_15">15 min</button>
   </div>
+  <button role="menuitem" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-screen"/></svg><span data-i18n="colour_menu">Picture colours</span><span class="aside" id="m-colour-now"></span></button>
+  <div role="menu" class="sub" data-i18n-aria="colour_title" hidden>
+    <button role="menuitemradio" data-colour-value="auto" data-i18n="colour_auto">Automatic</button>
+    <button role="menuitemradio" data-colour-value="full" data-i18n="colour_exact">Always exact</button>
+    <button role="menuitemradio" data-colour-value="fast" data-i18n="colour_fast">Economical</button>
+  </div>
+  <button role="menuitemcheckbox" id="m-outline" aria-checked="true" data-i18n-title="outline_drag_tip"><svg><use href="#i-fit"/></svg><span data-i18n="outline_drag">Drag windows as an outline</span></button>
   <button role="menuitem" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-clip"/></svg><span data-i18n="clipboard">Clipboard</span><span class="aside">›</span></button>
   <div role="menu" class="sub" data-i18n-aria="clipboard" hidden>
     <button role="menuitem" data-clip="get" data-i18n="clip_get">Amiga → PC</button>

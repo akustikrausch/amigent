@@ -573,6 +573,24 @@ h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .02em; text-t
 .status-link:hover { background: var(--control); border-color: var(--line); }
 .status-link .k { color: var(--muted); }
 .status-link.version { margin-left: auto; color: var(--muted); }
+/* How the colours of a graphics card screen come; opens the choice. */
+.colour-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 22px; margin-left: auto; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--control); color: var(--text); font-size: 12px;
+}
+.colour-chip:hover { background: var(--control-hover); }
+.colour-chip.rough { border-color: var(--banner-line); background: var(--banner); color: var(--accent-ink); }
+.colour-chip + .status-link.version { margin-left: 12px; }
+.colour-dot {
+  width: 9px; height: 9px; border-radius: 50%; flex: none;
+  background: conic-gradient(var(--accent) var(--exact, 100%), var(--line-soft) 0);
+}
+.colour-chip.reduced .colour-dot { background: var(--muted); }
+/* A window being dragged as an outline: drawn here, moved on the Amiga once, at the end. */
+.win-outline {
+  position: absolute; z-index: 5; box-sizing: border-box; pointer-events: none;
+  border: 2px dashed var(--accent); background: rgba(255, 138, 31, .08);
+}
 .status-link.version.ready { color: var(--accent-ink); font-weight: 600; }
 .status-link.version:empty { display: none; }
 

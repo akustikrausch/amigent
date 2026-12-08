@@ -1,7 +1,9 @@
 """Tracking an Amiga down after DHCP moved it; the roll call itself lives in roster.py.
 
-When the address goes silent, the local network is swept for amigentd and only
-the Amiga that proves it is ours gets picked: its pinned certificate must match,
+When the address goes silent, the network is asked for the Amiga that holds
+our key (finder.py, amigentd 1.8.0): it answers with proof, and the key never
+leaves the PC. An older amigentd is found by a sweep for amigentd, and only the
+Amiga that proves it is ours gets picked: its pinned certificate must match,
 or, without TLS, it must accept our key. A neighbour's Amiga on the same wire is
 never mistaken for yours. The new address is remembered; an address nobody knew
 yet is filed under the name "Amiga" the first time it is found this way.
@@ -18,7 +20,7 @@ import struct
 import threading
 import time
 
-from . import net, safety, secret, tls
+from . import finder, net, safety, secret, tls
 from .roster import (address, aliases, default, find, forget, list_file, load, name_of,  # noqa: F401
                      pick, remember, rename, save, stems, unique_name, identity, edit,
                      conflicts, found_again, is_id, validate_address, RegistryError)
@@ -120,12 +122,50 @@ def proves_at(host: str, candidate: str) -> str:
     return f"nothing to prove the Amiga at {candidate} is this one (no key, no certificate)"
 
 
-def relocate(host: str) -> str | None:
-    """Sweep the network for this Amiga; returns and remembers its new address, if any.
+def asked(host: str, key: str | None, current: str = "") -> str | None:
+    """Where the Amiga with this key answers the question of finder.py, if anywhere;
+    the proof travels, the key does not. None for no answer (or an older amigentd)."""
+    if not key:
+        return None
+    hits = finder.search({host: key}, extra=[current] if current else None, first=True)
+    return hits[0].address if hits else None
 
-    Never under AMIGENT_REQUIRE_TLS: the sweep greets plain ports, and without
-    a pin it would hand our key to whoever answers there."""
-    if getattr(_busy, "on", False) or not host or safety.require_tls():  # no nesting either
+
+def find_all() -> list[dict]:
+    """Every saved Amiga with a key, and where it answers on this network now.
+
+    One dict per saved Amiga: id, name, address (as saved) and found (where it
+    answered, "" for nowhere), plus what it told: screen size, version, TLS."""
+    keys, out = {}, []
+    for entry in load():
+        try:
+            key = secret.load_key(entry["id"])
+        except secret.KeyStoreError:
+            key = None
+        row = {"id": entry["id"], "name": entry.get("name", ""), "address": entry.get("address", ""),
+               "found": "", "key": bool(key)}
+        out.append(row)
+        if key:
+            keys[entry["id"]] = key
+    hits = finder.search(keys, extra=[r["address"] for r in out if r["address"]]) if keys else []
+    for row in out:
+        for hit in hits:
+            if hit.label == row["id"]:
+                row.update(found=hit.address, width=hit.width, height=hit.height, version=hit.version,
+                           tls=bool(hit.tls_port), name_on_amiga=hit.name)
+                if hit.address == row["address"]:
+                    break  # where it was saved wins when one key answers twice
+    return out
+
+
+def relocate(host: str) -> str | None:
+    """Find this Amiga on the network; returns and remembers its new address, if any.
+
+    First by asking for its key (amigentd 1.8.0), which proves it without the
+    key leaving the PC. Then, for an older amigentd, by a sweep: never under
+    AMIGENT_REQUIRE_TLS, where it greets plain ports and without a pin would
+    hand our key to whoever answers there."""
+    if getattr(_busy, "on", False) or not host:  # no nesting either
         return None
     now = time.monotonic()
     with _lock:
@@ -139,6 +179,14 @@ def relocate(host: str) -> str | None:
             key = secret.load_key(host)
         except secret.KeyStoreError:
             key = None  # a locked store: no proof by key, the connect says why
+        match = asked(host, key, current)
+        if match:
+            if match == current:
+                return None  # it answers where it was: nothing moved, the line is the trouble
+            move(host, match)
+            return match
+        if safety.require_tls():
+            return None
         pinned = tls.pinned(host).exists()
         found = [h for h in scan() if h != current]
         if pinned:

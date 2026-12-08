@@ -191,9 +191,11 @@ touch aside on the Amiga, `amiga_install_end` lists what came and changed,
 [guide](GUIDE.md) for details.
 
 **Screenshots of a graphics-card screen look a bit rough.**
-They're 256 colours on purpose. It's plenty for reading a screen and keeps the
-link free. Chipset screens come in their exact colours, and
-`amiga_screenshot_color` fetches any region in full colour.
+With amigentd 1.8.0 they come in full colour. An older amigentd sends 256
+colours; `amiga_screenshot_color` fetches any region in full colour there. In
+the remote desktop, *Automatic* sends parts with many colours roughly first
+over a slow line and exact once the screen is still; the chip in the status bar
+shows how far that got. Chipset screens always come in their exact colours.
 
 **A game doesn't show up in the screenshot.**
 `amigentd` reads the frontmost Intuition screen. Software that takes over the

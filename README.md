@@ -206,7 +206,10 @@ All numbers, how they were taken and how to repeat them are in
 ### Everyday use
 
 - **New address after a restart?** Amigent finds the Amiga again by itself. It
-  takes only the one that proves to be yours.
+  takes only the one that proves to be yours, and your key stays on the PC.
+- **A graphics card?** Its screens come in full colour. Over a slow line,
+  photos and gradients come roughly first and sharpen once the screen is still;
+  windows you drag move as an outline and land once.
 - **Several Amigas?** `amigent-viewer` opens **Your Amigas**, with a machine
   selector, connection status and controls to rename or manage each machine.
   One MCP server can control them all: name the targets in your request.

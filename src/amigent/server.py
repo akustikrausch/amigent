@@ -2786,7 +2786,7 @@ def amiga_screen_diff(action: str = "compare", name: str = "baseline", x: int = 
     from . import screendiff
     folder = secret.FOLDER / "screens" / journal._safe(_amiga_name())
     path = folder / f"{journal._safe(name)}.png"
-    # the 256 colour picture: tiles come from the cache, so a comparison costs little
+    # the tile picture: tiles come from the cache, so a comparison costs little
     if screen or window or action == "checksum":
         image, box = _observe(screen, window, x, y, width, height)
         if action == "checksum":
@@ -3836,7 +3836,8 @@ def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
     """Capture the Amiga screen, or a region of it to read small text.
 
     Transfers only what changed since the last call, so repeated shots are
-    quick. Colours are reduced to 256. All coordinates for the pointer tools
+    quick. Colours are exact; amigentd before 1.8.0 reduces graphics card
+    screens to 256 (AMIGENT_COLOUR=fast asks for that). All coordinates for the pointer tools
     are screen pixels; use the scale in the reply for reduced images. If the
     same region has not changed since your last shot of it, only a note comes
     back; ask again right away to get the picture anyway. changed=True shows
@@ -4051,8 +4052,9 @@ def _same_shot(region: tuple, seen: float) -> str:
 def amiga_screenshot_color(x: int, y: int, width: int, height: int) -> list:
     """A region in full colour, for small text or exact colours.
 
-    amiga_screenshot is cheaper and covers the whole screen in 256 colours;
-    use this one for the part you need to read precisely.
+    amiga_screenshot covers the whole screen and with amigentd 1.8.0 is exact
+    too; use this one for a part of the screen behind the front one, or with
+    an older amigentd, whose amiga_screenshot has 256 colours.
     """
     if paused := _paused_note():
         return [paused]
@@ -4297,6 +4299,38 @@ def amiga_screen_front(screen_id: str) -> str:
         raise AmigaError("that screen has just closed")
     _with_screen(_session().screen.check_size)
     return f"front screen is now {target['title']!r} ({target['width']}x{target['height']})"
+
+
+@mcp.tool()
+def amiga_window(window: str, x: int | None = None, y: int | None = None,
+                 width: int | None = None, height: int | None = None) -> str:
+    """Move or resize a window on the front screen in one step, without dragging.
+
+    window: its id from amiga_ui_tree, or part of its title. Give x and y for the
+    new top-left corner, width and height for the new size, or both. Intuition
+    keeps it on the screen and within the window's own limits, as a drag would.
+    Needs amigentd 1.8.0; for older ones use amiga_drag on the drag bar.
+    """
+    wins = [i for i in _with_screen(lambda: _session().screen.windows()) if i["kind"] == "window"]
+    want = window.strip().lower()
+    found = next((w for w in wins if w["id"].lower() == want), None) or \
+        next((w for w in wins if want and want in w["title"].lower()), None)
+    if not found:
+        raise AmigaError(f"no window {window!r} on the front screen")
+    screen = _session().screen
+    if x is not None or y is not None:
+        dx = (found["x"] if x is None else x) - found["x"]
+        dy = (found["y"] if y is None else y) - found["y"]
+        _with_screen(lambda: screen.window_box(found["id"], dx, dy))
+    if width is not None or height is not None:
+        dw = (found["w"] if width is None else width) - found["w"]
+        dh = (found["h"] if height is None else height) - found["h"]
+        _with_screen(lambda: screen.window_box(found["id"], dw, dh, size=True))
+    after = next((w for w in _with_screen(screen.windows) if w.get("id") == found["id"]), None)
+    if not after:
+        return f"window {found['title']!r} has closed meanwhile"
+    return (f"window {found['title']!r} now at ({after['x']},{after['y']}) {after['w']}x{after['h']}"
+            f" (was ({found['x']},{found['y']}) {found['w']}x{found['h']})")
 
 
 @mcp.tool()

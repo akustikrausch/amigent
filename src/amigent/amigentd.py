@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .roster import identity
 
+import os
 import random
 import select
 import socket
@@ -16,7 +17,7 @@ from collections import deque
 from PIL import Image
 
 from . import pack, safety, tls, turns
-from .planar import HAM, HAS_PALETTE, Chunky, Planes, PlanarError
+from .planar import HAM, HAS_PALETTE, Chunky, Planes, PlanarError, Truecolour
 from .planar import header as planar_header
 from .secret import KeyStoreError, load_key
 
@@ -24,6 +25,8 @@ CMD_INFO, CMD_FRAME, CMD_MOVE, CMD_BUTTON, CMD_RAWKEY, CMD_PING, CMD_CHAR = rang
 CMD_PUT, CMD_RUN, CMD_SETUP_END = 8, 9, 10
 CMD_SCREENS, CMD_SCREEN_FRONT, CMD_FRAME_RGB, CMD_MOVE_REL, CMD_UITREE, CMD_MENUS = range(11, 17)
 CMD_AUTH, CMD_CLIENT, CMD_PAUSE = 17, 18, 19
+CMD_WINDOW_BOX = 59  # amigentd 1.8.0: move or size a window by so much, in one step
+WINDOW_PERSON = 2  # WINDOW_BOX arg bit: a person at the remote desktop did it
 HARDWARE_BUTTONS = 8  # BUTTON arg bit: through the mouse port's pins (amigentd 1.8.0)
 AIM = 1  # SCREEN_FRONT arg, when SCREENS carries DISPLAY_KNOWN: FRAME_RGB reads that screen
 # SCREENS flags from 1.5.0: what the display shows. See "screens" in PROTOCOL.md.
@@ -33,9 +36,13 @@ PAUSE_PROTOCOL = 4  # INFO tells the seconds of screen pause left, PAUSE sets th
 PLANAR_PROTOCOL = 4  # all daemons from here understand FRAME arg bits 2 and 4
 RGB_AREA = 512 * 512  # FRAME_RGB answers regions of up to this many pixels
 FRAME_PLANAR = 2 | 4  # FRAME arg bits: planes or chunky tiles, all methods; PROTOCOL.md "planar"
+FRAME_FULL_COLOUR = 32  # with FRAME_PLANAR, amigentd 1.8.0: graphics card screens in full colour (format 3)
+FRAME_LOSSY = 64  # with it: a tile of many colours may come as RGB332 for now, exact in a later frame
+COLOURS = ("auto", "full", "fast")  # full colour, busy tiles as RGB332; always exact; RGB332 only
 FRAME_DEFLATE = {1: 8, 2: 16}  # FRAME arg bits, protocol 5: tiles may come deflated (fast, best)
 DEFLATED = 32  # tile method bit: the data are a raw deflate stream of what the other bits say
 PACK_PROTOCOL = 5
+FULL_COLOUR_PROTOCOL = 7  # amigentd 1.8.0: FRAME_FULL_COLOUR, format 3
 
 RAWKEYS = {
     "space": 0x40, "backspace": 0x41, "tab": 0x42, "enter": 0x43, "return": 0x44,
@@ -142,10 +149,13 @@ class Amigentd:
         self._sock: socket.socket | None = None
         self.width = 0
         self.height = 0
-        self._frame: Chunky | None = None  # classic picture, RGB332 rows, see PALETTE
+        self._frame: Chunky | Truecolour | None = None  # chunky picture: RGB332 rows (PALETTE) or full colour
         self._planes: Planes | None = None  # planar picture, when amigentd sends bitplanes
         self._rendered: Image.Image | None = None  # the planes as RGB, until the next tile
         self.planar = False  # amigentd takes FRAME arg 2|4: found out on connect
+        colour = os.environ.get("AMIGENT_COLOUR", "").strip().lower()
+        self.colour = colour if colour in COLOURS else "full"  # graphics card screens, see COLOURS
+        self.full_colour = None  # whether the last chunky frame came in full colour; None: none yet
         self._missing: set = set()  # tiles the picture still lacks, by origin
         self._unpainted: dict = {}  # tiles received but not yet painted: paid for on look only
         self._buttons = 0
@@ -293,17 +303,22 @@ class Amigentd:
     def has_picture(self) -> bool:
         return self._frame is not None or self._planes is not None
 
-    def _start_picture(self) -> None:
-        self._frame = Chunky(self.width, self.height)
+    def _start_picture(self, kind=Chunky) -> None:
+        self._frame = kind(self.width, self.height)
         self._missing = self._all_tiles()
         self._unpainted = {}
 
-    def _chunky(self) -> Chunky:
-        """The chunky picture, up to date: planes out if they were in, late tiles painted."""
+    def _chunky(self, kind=Chunky):
+        """The chunky picture, up to date: planes out if they were in, late tiles painted.
+
+        kind: Chunky for RGB332, Truecolour for full colour. amigentd starts over
+        with every tile when it changes between the two, and so does the picture."""
         if self._planes is not None:
             self.drop_picture()  # planes out, chunky in: another screen came to the front
+        if self._frame is not None and type(self._frame) is not kind:
+            self.drop_picture()
         if self._frame is None:
-            self._start_picture()
+            self._start_picture(kind)
         for x, y, w, h, data in self._unpainted.values():
             self._frame.paint(x, y, w, h, unpack_tile(data, w, h))
         self._unpainted = {}
@@ -326,13 +341,16 @@ class Amigentd:
             self._planes.repaint = False
         elif self._frame is None:
             self._start_picture()
+        full = isinstance(self._frame, Truecolour)
         for tile in tiles:
-            if self._planes is None:
+            if self._planes is None and not full:
                 self._unpainted[tile[:2]] = tile  # RGB332, packed or raw: unpack_tile takes both
             self._missing.discard(tile[:2])
         now = time.monotonic()
         self.changes.extend((now, t[0], t[1], t[2], t[3]) for t in tiles)
-        if self._planes is None:
+        if full:  # listeners get regions to repaint, as for planes
+            self._notify("planar", [t[:4] for t in tiles])
+        elif self._planes is None:
             self._notify("tiles", tiles)
         else:  # listeners get regions to repaint; pixels() turns them into RGB
             rects = [(0, 0, self.width, self.height)] if repaint else [t[:4] for t in tiles]
@@ -344,7 +362,24 @@ class Amigentd:
         """RGB of a region of the picture, three bytes a pixel."""
         if self._planes is not None:
             return self._planes.image(x, y, w, h).tobytes()
+        if isinstance(self._frame, Truecolour):
+            return self._frame.image(x, y, w, h).tobytes()
         return self._paint().crop((x, y, x + w, y + h)).convert("RGB").tobytes()
+
+    def colour_state(self) -> dict:
+        """How the picture comes, for the viewer's status bar: kind "planes" (a
+        chipset screen, always exact), "full" with the share of tiles still
+        rough in per cent, "rgb332" with why ("chosen", "memory": amigentd had
+        no room for full colour, "old": an amigentd before 1.8.0), or ""."""
+        if self._planes is not None:
+            return {"kind": "planes"}
+        if isinstance(self._frame, Truecolour):
+            total = len(self._all_tiles()) or 1
+            return {"kind": "full", "rough": min(100, round(100 * len(self._frame.rough) / total))}
+        if self._frame is not None:
+            why = "chosen" if self.colour == "fast" else "memory" if self.protocol >= FULL_COLOUR_PROTOCOL else "old"
+            return {"kind": "rgb332", "why": why}
+        return {"kind": ""}
 
     def _paint(self) -> Image.Image | None:
         if self._planes is not None:
@@ -353,6 +388,8 @@ class Amigentd:
             return self._rendered
         if self._frame is None:
             return None
+        if isinstance(self._frame, Truecolour):
+            return self._frame.image()
         return self._chunky().image(PALETTE)
 
     def _frame_reply(self, take, planar: bool = False, packed: bool | None = None, timing=None):
@@ -372,8 +409,8 @@ class Amigentd:
     def _format_reply(self, kind: int, take, packed: bool | None = None, timing=None):
         if kind == 1:
             return (yield from self._planar_reply(take, packed, timing))
-        if kind == 2:
-            return (yield from self._chunky_reply(take, packed, timing))
+        if kind in (2, 3):
+            return (yield from self._chunky_reply(take, packed, timing, kind))
         if kind != 0:
             raise AmigentdError(f"unknown frame format {kind}")
         if self._planes is not None:
@@ -414,7 +451,7 @@ class Amigentd:
                 raise AmigentdError(str(e)) from e
             size += 13 + n
             raw += 13 + len(data)
-            take((x, y, w, h, surface.tile(x, y, w, h) if isinstance(surface, Chunky) else data))
+            take((x, y, w, h, surface.tile(x, y, w, h) if type(surface) is Chunky else data))
         self.received += size
         elapsed = time.perf_counter() - start
         if self.policy and packed is not None and since is not None:
@@ -442,12 +479,15 @@ class Amigentd:
             size += 2 + 3 * count
         return (yield from self._tiles_into(planes, take, size, packed, timing))
 
-    def _chunky_reply(self, take, packed: bool | None = None, timing=None):
-        """Format 2: RGB332 tiles for graphics cards, sharing the classic picture."""
+    def _chunky_reply(self, take, packed: bool | None = None, timing=None, kind: int = 2):
+        """Format 2: RGB332 tiles for graphics cards, sharing the classic picture;
+        format 3: the same in full colour."""
         _, _, _, width, height = struct.unpack(">BBBHH", (yield 7))
         if (width, height) != (self.width, self.height):
             self._apply_size(width, height)
-        return (yield from self._tiles_into(self._chunky(), take, 8, packed, timing))
+        self.full_colour = kind == 3
+        surface = self._chunky(Truecolour if kind == 3 else Chunky)
+        return (yield from self._tiles_into(surface, take, 8, packed, timing))
 
     def _screens_reply(self):
         found = []
@@ -624,8 +664,12 @@ class Amigentd:
 
         return self._retry(call)
 
-    def frame_arg(self, force: bool) -> int:
+    def frame_arg(self, force: bool, busy: bool = False) -> int:
+        """busy: the person at the remote desktop is at work, so in colour "auto"
+        a tile of many colours may come as RGB332 now and exact later."""
         arg = int(force) | (FRAME_PLANAR if self.planar else 0)
+        if self.planar and self.colour != "fast":
+            arg |= FRAME_FULL_COLOUR | (FRAME_LOSSY if busy and self.colour == "auto" else 0)
         if self.planar and self.protocol >= PACK_PROTOCOL:
             arg |= FRAME_DEFLATE.get(self.packing().frame_level(), 0)
         return arg
@@ -926,6 +970,22 @@ class Amigentd:
         self._need(2)
         self._ok(CMD_MOVE_REL, 0, dx & 0xFFFF, dy & 0xFFFF)
 
+    def window_layout(self, handle: int = 0) -> list[dict]:
+        """The screen, its windows front to back with their size limits, and only
+        their system gadgets: what a remote desktop needs to drag windows itself
+        (amigentd 1.8.0; older ones give no limits and no gadgets)."""
+        return self._tree(handle, 6)
+
+    def window_box(self, window: str | int, dx: int, dy: int, size: bool = False,
+                   person: bool = False) -> None:
+        """Move a window by dx, dy, or with size=True make it that much wider and
+        taller, in one step: as a drag of its drag bar or size gadget would,
+        kept on the screen and within the window's limits (amigentd 1.8.0)."""
+        handle = int(window, 16) if isinstance(window, str) else int(window)
+        self._need(FULL_COLOUR_PROTOCOL)
+        arg = (1 if size else 0) | (WINDOW_PERSON if person else 0)
+        self._ok(CMD_WINDOW_BOX, arg, handle >> 16 & 0xFFFF, handle & 0xFFFF, dx & 0xFFFF, dy & 0xFFFF)
+
     def windows(self, handle: int = 0) -> list[dict]:
         """The screen and its windows, front to back, without the gadgets. owner is the
         address of the task a window belongs to, 0 when not known (amigentd before 1.7.0,
@@ -953,6 +1013,9 @@ class Amigentd:
                 items.append({"kind": "window", "id": f[1], "x": int(f[2]), "y": int(f[3]),
                               "w": int(f[4]), "h": int(f[5]), "active": "a" in f[6],
                               "title": f[7], "owner": int(f[8], 16) if len(f) >= 9 else 0})
+                if len(f) >= 13:  # from amigentd 1.8.0 with arg 6: the size limits
+                    items[-1]["min"] = (int(f[9]), int(f[10]))
+                    items[-1]["max"] = (int(f[11]), int(f[12]))
             elif f[0] == "G" and len(f) >= 10:
                 items.append({"kind": "gadget", "window": f[1], "id": f[2], "x": int(f[3]),
                               "y": int(f[4]), "w": int(f[5]), "h": int(f[6]), "type": f[7],
@@ -1116,9 +1179,31 @@ class Pipeline:
 
         self._ask("other", parse(), CMD_SCREENS, 1)
 
-    def frame(self, x: int, y: int, w: int, h: int, force: bool = False, on_done=None) -> None:
+    def window_layout(self, done) -> None:
+        """UITREE with arg 6: windows, their limits and system gadgets, as text."""
+        def parse():
+            size = struct.unpack(">I", (yield 4))[0]
+            text = (yield size).decode("iso-8859-1") if size else ""
+            done([line.split("\t") for line in text.splitlines() if line])
+
+        self._ask("other", parse(), CMD_UITREE, 6)
+
+    def window_box(self, handle: int, dx: int, dy: int, size: bool, on_reply=None) -> None:
+        """WINDOW_BOX as a person's input: one drag of a window, done at once."""
+        sent = time.perf_counter()
+
+        def parse():
+            ok = (yield 1) == b"\0"
+            if on_reply:
+                on_reply(ok, time.perf_counter() - sent)
+
+        self._ask("input", parse(), CMD_WINDOW_BOX, (1 if size else 0) | WINDOW_PERSON,
+                  handle >> 16 & 0xFFFF, handle & 0xFFFF, dx & 0xFFFF, dy & 0xFFFF)
+
+    def frame(self, x: int, y: int, w: int, h: int, force: bool = False, on_done=None,
+              busy: bool = False) -> None:
         """Ask for a region; tiles reach the picture as each one lands."""
-        arg = self.screen.frame_arg(force)
+        arg = self.screen.frame_arg(force, busy)
         packed = self.screen.frame_packed(arg)
         asked = time.perf_counter()
         timing = (lambda: max(asked, self.done_at), lambda: self.got_at)

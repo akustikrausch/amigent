@@ -452,9 +452,13 @@
         showLink();
         showState();
         showHear(amiga);
+        send({ t: "colour", mode: colourMode });
+        winLayout = null;
+        askLayout(true);
         break;
       case "size":
         setSize(m.w, m.h);
+        winLayout = null;  // another screen: its windows are not these
         break;
       case "update":
         showUpdate(m.update);
@@ -502,8 +506,13 @@
         $("about-host").textContent = where();
         showLink();
         break;
+      case "windows":
+        winLayout = m;
+        layoutSeq++;
+        break;
       case "stats":
         stats = m;
+        paintColour(m.picture);
         $("st-size").textContent = `${m.w}×${m.h}`;
         $("about-screen").textContent = `${m.w} × ${m.h}`;
         $("st-rate").textContent = `${m.kbps.toFixed(1)} KB/s`;
@@ -561,7 +570,10 @@
 
   function onBinary(buffer) {
     const kind = new Uint8Array(buffer, 0, 1)[0];
-    if (kind === 1 || kind === 2 || kind === 3) pictureCame();
+    if (kind === 1 || kind === 2 || kind === 3) {
+      pictureCame();
+      layoutStale = true;
+    }
     if (kind === 1) {
       drawing = drawing.then(() => drawTiles(buffer));
     } else if (kind === 3) {
@@ -786,6 +798,11 @@ registerProcessor("amigent-pcm", AmigentPcm);
 
   canvas.addEventListener("pointermove", (event) => {
     if (relative) return;
+    if (dragging) {
+      dragTo(event);
+      return;
+    }
+    askLayout(false);
     pendingMove = amigaPoint(event);
     if (!moveFrame) {
       moveFrame = requestAnimationFrame(() => {
@@ -799,6 +816,10 @@ registerProcessor("amigent-pcm", AmigentPcm);
   canvas.addEventListener("pointerdown", (event) => {
     canvas.focus();
     pendingMove = null;
+    if (!relative && startDrag(event)) {
+      event.preventDefault();
+      return;
+    }
     if (!relative) {
       canvas.setPointerCapture(event.pointerId);
       send({ t: "move", ...amigaPoint(event) });
@@ -809,9 +830,208 @@ registerProcessor("amigent-pcm", AmigentPcm);
   });
 
   canvas.addEventListener("pointerup", (event) => {
+    if (dragging) {
+      endDrag(event);
+      return;
+    }
     if (!relative) send({ t: "move", ...amigaPoint(event) });
     send({ t: "buttons", mask: buttons(event) });
   });
+
+  canvas.addEventListener("pointercancel", () => { if (dragging) cancelDrag(); });
+  canvas.addEventListener("pointerenter", () => askLayout(!winLayout));
+
+  // ---------------------------------------------------------------- windows as an outline
+
+  // A press on a window's drag bar or size gadget draws an outline here, and the
+  // window moves on the Amiga once, when the button comes up (amigentd 1.8.0,
+  // WINDOW_BOX): over a slow line it does not crawl through a dozen pictures. A
+  // press that does not move is a click as ever. The layout comes from the
+  // viewer and is asked for again when the picture changed and the pointer is
+  // over it, at most every LAYOUT_EVERY ms, and once more at each press, so the
+  // drop is checked against the newest one.
+  const LAYOUT_EVERY = 2000;
+  const DRAG_SLOP = 3;  // Amiga pixels a press may wander and still be a click
+  let outlineOn = store.get("outline", "1") === "1";
+  let winLayout = null;
+  let layoutSeq = 0;
+  let layoutAsked = -LAYOUT_EVERY;
+  let layoutStale = true;
+  let dragging = null;
+
+  function askLayout(now) {
+    if (!outlineOn || amigaOnline !== true) return;
+    const at = performance.now();
+    if (!now && (!layoutStale || at - layoutAsked < LAYOUT_EVERY)) return;
+    layoutAsked = at;
+    layoutStale = false;
+    send({ t: "windows" });
+  }
+
+  function inside(box, x, y) {
+    return !!box && x >= box[0] && y >= box[1] && x < box[0] + box[2] && y < box[1] + box[3];
+  }
+
+  // The window on top at x, y and which part of it is there; null when that is no drag.
+  function hitWindow(layout, x, y) {
+    for (const w of layout ? layout.windows : []) {
+      if (!inside(w.box, x, y)) continue;
+      if (w.other.some((box) => inside(box, x, y))) return null;
+      if (inside(w.size, x, y)) return { w, part: "size" };
+      if (inside(w.drag, x, y)) return { w, part: "drag" };
+      return null;
+    }
+    return null;
+  }
+
+  function startDrag(event) {
+    if (!outlineOn || event.button !== 0 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+        holdRight || gameMode || !winLayout) return false;
+    const p = amigaPoint(event);
+    const hit = hitWindow(winLayout, p.x, p.y);
+    if (!hit) return false;
+    dragging = { id: hit.w.id, part: hit.part, x0: p.x, y0: p.y, box: hit.w.box, min: hit.w.min, max: hit.w.max,
+                 dx: 0, dy: 0, seq: layoutSeq };
+    canvas.setPointerCapture(event.pointerId);
+    askLayout(true);
+    return true;
+  }
+
+  // dx, dy as the Amiga will take them: on the screen, within the window's limits.
+  function clampDrag(d, dx, dy) {
+    const [x, y, w, h] = d.box;
+    if (d.part === "drag") {
+      dx = Math.max(-x, Math.min(canvas.width - w - x, dx));
+      dy = Math.max(-y, Math.min(canvas.height - h - y, dy));
+    } else {
+      const maxW = Math.min(canvas.width - x, d.max[0] || Infinity), maxH = Math.min(canvas.height - y, d.max[1] || Infinity);
+      dx = Math.max(d.min[0], Math.min(maxW, w + dx)) - w;
+      dy = Math.max(d.min[1], Math.min(maxH, h + dy)) - h;
+    }
+    return [dx, dy];
+  }
+
+  function dragTo(event) {
+    const p = amigaPoint(event);
+    [dragging.dx, dragging.dy] = clampDrag(dragging, p.x - dragging.x0, p.y - dragging.y0);
+    const moved = Math.abs(p.x - dragging.x0) > DRAG_SLOP || Math.abs(p.y - dragging.y0) > DRAG_SLOP;
+    if (!moved && $("win-outline").hidden) return;
+    const r = canvas.getBoundingClientRect(), s = stage.getBoundingClientRect();
+    const k = r.width / canvas.width;
+    const [x, y, w, h] = dragging.box;
+    const box = dragging.part === "drag" ? [x + dragging.dx, y + dragging.dy, w, h] : [x, y, w + dragging.dx, h + dragging.dy];
+    const o = $("win-outline").style;
+    o.left = `${r.left - s.left + stage.scrollLeft + box[0] * k}px`;
+    o.top = `${r.top - s.top + stage.scrollTop + box[1] * k}px`;
+    o.width = `${box[2] * k}px`;
+    o.height = `${box[3] * k}px`;
+    $("win-outline").hidden = false;
+    $("drag-pill").hidden = false;
+  }
+
+  function stopDrag() {
+    dragging = null;
+    $("win-outline").hidden = true;
+    $("drag-pill").hidden = true;
+  }
+
+  function cancelDrag() {
+    stopDrag();
+  }
+
+  function endDrag(event) {
+    const d = dragging;
+    const p = amigaPoint(event);
+    stopDrag();
+    if (Math.abs(p.x - d.x0) <= DRAG_SLOP && Math.abs(p.y - d.y0) <= DRAG_SLOP) {  // a click after all
+      send({ t: "move", x: d.x0, y: d.y0 });
+      send({ t: "buttons", mask: 1 });
+      send({ t: "buttons", mask: 0 });
+      inputSent();
+      return;
+    }
+    if (layoutSeq > d.seq) {  // a newer layout came meanwhile: still that window, still there?
+      const hit = hitWindow(winLayout, d.x0, d.y0);
+      if (!hit || hit.w.id !== d.id || hit.part !== d.part) {
+        toast(t("drag_moved"), true);
+        return;
+      }
+    }
+    if (d.dx || d.dy) {
+      send({ t: "window_box", id: d.id, part: d.part, dx: d.dx, dy: d.dy, x: p.x, y: p.y });
+      inputSent();
+    }
+    send({ t: "move", ...p });
+  }
+
+  // Esc lets a drag go without moving anything, and never reaches the Amiga.
+  window.addEventListener("keydown", (event) => {
+    if (dragging && event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cancelDrag();
+    }
+  }, true);
+
+  function setOutline(on) {
+    outlineOn = on;
+    store.set("outline", on ? "1" : "0");
+    $("m-outline").setAttribute("aria-checked", String(on));
+    if (!on) {
+      winLayout = null;
+      if (dragging) cancelDrag();
+    }
+  }
+  $("m-outline").addEventListener("click", () => setOutline(!outlineOn));
+  setOutline(outlineOn);
+
+  // ---------------------------------------------------------------- colours
+
+  // Graphics card screens come in full colour (amigentd 1.8.0). "auto" lets
+  // tiles of many colours come as RGB332 while someone works over a slow line
+  // and makes them exact when the screen is still; "full" always exact; "fast"
+  // the 256 colours of before. Chipset screens are exact whatever is chosen.
+  let colourMode = ["auto", "full", "fast"].includes(store.get("colour", "auto")) ? store.get("colour", "auto") : "auto";
+  const COLOUR_NAMES = { auto: "colour_auto", full: "colour_exact", fast: "colour_fast" };
+
+  function setColour(mode) {
+    colourMode = mode;
+    store.set("colour", mode);
+    send({ t: "colour", mode });
+    paintColourMenus();
+  }
+
+  function paintColourMenus() {
+    for (const item of document.querySelectorAll("[data-colour-value]")) {
+      item.setAttribute("aria-checked", String(item.dataset.colourValue === colourMode));
+    }
+    $("m-colour-now").textContent = t(COLOUR_NAMES[colourMode]);
+  }
+
+  function paintColour(picture) {
+    const chip = $("st-colour");
+    const kind = picture ? picture.kind : "";
+    chip.hidden = kind !== "full" && kind !== "rgb332";
+    if (chip.hidden) return;
+    let text;
+    if (kind === "full") {
+      const exact = 100 - (picture.rough || 0);
+      text = exact < 100 ? t("colour_sharpening", { n: exact }) : t("colour_full");
+      chip.style.setProperty("--exact", `${exact}%`);
+      chip.classList.toggle("rough", exact < 100);
+      chip.classList.remove("reduced");
+    } else {
+      text = t({ memory: "colour_332_memory", old: "colour_332_old" }[picture.why] || "colour_332");
+      chip.classList.remove("rough");
+      chip.classList.add("reduced");
+    }
+    $("st-colour-text").textContent = text;
+  }
+
+  for (const item of document.querySelectorAll("[data-colour-value]")) {
+    item.addEventListener("click", () => setColour(item.dataset.colourValue));
+  }
+  paintColourMenus();
 
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
@@ -1207,6 +1427,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
 
   screenMenu = UI.menu($("screen-pick"), $("screen-menu"), { align: "start" });
   UI.menu($("more"), $("more-menu"), { align: "end" });
+  UI.menu($("st-colour"), $("colour-menu"), { align: "end" });
 
   $("m-update").addEventListener("click", () => openAbout("ab-tab-amigent"));
   $("m-keys").addEventListener("click", () => openAbout("ab-tab-keys"));

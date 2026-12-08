@@ -43,8 +43,8 @@ first, as at boot.
 What it needs: a 68020 or better for `bin/amigentd`, any 68000 for
 `bin/amigentd.000` (built with `build-amigentd CPU 68000 TO amigentd.000`; no
 68020 instructions, no word or long access at odd addresses), and for a Vampire
-`bin/amigentd.080`, built by vbcc for the 68080 (`CPU 68080`); that one is not
-tried on a real Vampire yet, `bin/amigentd` runs there as well, OS 2.04 or newer, and a TCP stack with
+`bin/amigentd.080`, built by vbcc for the 68080 (`CPU 68080`; `bin/amigentd` runs
+there as well), OS 2.04 or newer, and a TCP stack with
 `bsdsocket.library` 4. Graphics cards are optional: chipset screens are read
 through `graphics.library`, `cybergraphics.library` is only used when it is there. AmiSSL 5 is
 only needed for [TLS](#tls).
@@ -119,7 +119,7 @@ Always 10 bytes: `u8 command`, `u8 arg`, `u16 x`, `u16 y`, `u16 w`, `u16 h`.
 | nr | command | arg | fields | reply |
 |---|---|---|---|---|
 | 1 | INFO | | | info |
-| 2 | FRAME | 1 = everything, 2 = planar welcome, 4 = more methods, 8/16 = deflate (protocol 5) | region | frame, or [planar](#planar) with 2 |
+| 2 | FRAME | 1 = everything, 2 = planar welcome, 4 = more methods, 8/16 = deflate (protocol 5), 32 = full colour, 64 = RGB332 tiles allowed (1.8.0) | region | frame, or [planar](#planar) with 2 |
 | 3 | MOVE | | x, y | ok |
 | 4 | BUTTON | mask: 1 left, 2 right, 4 middle; 8 through the port's pins (1.8.0) | | ok |
 | 5 | RAWKEY | 1 = press | x = rawkey, y = qualifier | ok |
@@ -132,7 +132,7 @@ Always 10 bytes: `u8 command`, `u8 arg`, `u16 x`, `u16 y`, `u16 w`, `u16 h`.
 | 12 | SCREEN_FRONT | 1 = aim FRAME_RGB only (1.5.0) | x = handle high word, y = handle low word | ok |
 | 13 | FRAME_RGB | 1 = packed | region | rgb |
 | 14 | MOVE_REL | | x = dx, y = dy, signed | ok |
-| 15 | UITREE | | | text |
+| 15 | UITREE | 1 screen line only, 2 no gadgets, 6 windows with limits and system gadgets (1.8.0) | | text |
 | 16 | MENUS | | | text |
 | 17 | AUTH | | x = key length | ok |
 | 18 | CLIENT | | x = id high word, y = id low word | ok |
@@ -140,6 +140,7 @@ Always 10 bytes: `u8 command`, `u8 arg`, `u16 x`, `u16 y`, `u16 w`, `u16 h`.
 | 20 | CHANNEL | | | ok |
 | 21-36 | | | | see [command channels](#command-channels) |
 | 58 | HANDS | see [turns](#turns) | as on a channel | text (no status byte) |
+| 59 | WINDOW_BOX | 1 = size instead of move, 2 = a person did it | x/y = window address high/low, w = dx, h = dy, signed | ok, see [windows](#windows) (1.8.0) |
 
 ok is a single byte, `0` for success and `1` for failure. Unknown commands get a
 `1` as well. From protocol 7, `3` means "not your turn": see [turns](#turns). PUT sends the path and then the data right after the command, RUN
@@ -328,6 +329,90 @@ Measured on a 68000 at 7 MHz (WinUAE, cycle exact, Workbench 3.1, 640×256 with
 4 colours): a full frame went from 15.4 s to 0.64 s and from 8484 to 7136 bytes, an
 unchanged screen from 13.1 s to 80 ms, a line of typed text 160-330 bytes.
 
+### full colour
+
+From amigentd 1.8.0, arg bit `32` together with `2` and `4` asks for graphics
+card screens in full colour. They then answer in format `3` instead of `2`:
+
+- `3`: `u8 24`, `u8 0`, `u8 0`, `u16 width`, `u16 height`, `u32 tile count`,
+  then tiles as in format 2. A tile is three planes, red, green and blue, one
+  after the other, each `h` rows of `w` bytes. Planes rather than RGB triples:
+  PackBits finds the runs of a plain area in each plane, where red, green and
+  blue in turn would break every run.
+
+The method bits are those of format 2, applied to all three planes: a row is
+`w` bytes, the row XOR runs within each plane, an XOR partner and a shifted
+partner are the old picture's three planes. Indexed (`16`) has `u8 k` and then
+`k` colours as `u8 r`, `u8 g`, `u8 b`; the index rows decode to the three planes.
+And:
+
+- `64`: this tile comes as RGB332, as format 2 would send it: `h` rows of `w`
+  bytes with all of format 2's methods. Only when the frame asked with arg bit
+  `64`, and only for a tile of more than 16 colours that comes out at least a
+  quarter shorter that way. The client spreads it to the three planes as for
+  format 2 (`k * 255 / 7`, `k * 255 / 3`, floored). An XOR partner is the old
+  picture made RGB332 the way amigentd does it (to the nearest level,
+  `(v * 7 + 127) / 255` and `(v * 3 + 127) / 255`), shifted by `dy` with bit
+  `8`. amigentd keeps the tile as the client has it, so a later frame without
+  bit `64` sends it again in full colour, and the client's picture and
+  amigentd's stay the same throughout.
+
+A client asks with `64` while someone is at work over a slow line, so pictures
+of many colours come quickly, and without it once the screen is still, which
+makes every tile exact again. A frame with `64` skips a tile that it sent as
+RGB332 as long as that tile, made RGB332, has not changed.
+
+Full colour keeps two copies of the screen at three bytes a pixel and work
+buffers of 60 KB. amigentd takes that only when 2 MB stay free besides; without
+it, it answers in format `2` and asks the memory again after 30 seconds. A ZZ9000's
+own encoder speaks RGB332 only, so in full colour amigentd reads the screen
+itself there. An amigentd before 1.8.0 ignores bits `32` and `64` and answers
+in format `2`. Format `3` shares the picture with formats 0 and 2; changing
+between full colour and RGB332 sends every tile again.
+
+## windows
+
+WINDOW_BOX (59, amigentd 1.8.0) moves the window at the address in `x` and `y`
+(high and low word, as UITREE writes it) by `w` and `h` pixels, signed, or with
+arg bit `1` makes it that much wider and taller: what a drag of its drag bar or
+its size gadget does, in one step. By how much, not where to: the client's
+picture of the window may be a moment old, the drag the person made is not.
+amigentd keeps the window on its screen and within its limits, as Intuition
+keeps a drag, and hands the change to Intuition (MoveWindow, SizeWindow), which
+carries it out between two input events. The reply is `1` when there is no such
+window any more, else `0`. It is input: with turns it needs the turn, unless arg
+bit `2` says a person did it, as `h` does for MOVE.
+
+A remote desktop that draws a window's outline while it is dragged, and sends
+one WINDOW_BOX when the button comes up, saves a slow line every picture on the
+way. It finds drag bars and size gadgets with UITREE arg `6`.
+
+## find
+
+amigentd answers on UDP, on the same port number as TCP (6801), a question
+that is made with its key, and nothing else (amigentd 1.8.0). A PC finds an
+Amiga that moved (DHCP) without sending the key, and a computer without the key
+gets no answer, not even that an Amiga is there.
+
+Question, 38 bytes: `AMGT?`, `u8 1`, 16 random bytes, and the first 16 bytes of
+HMAC-SHA-256 (RFC 2104) of the 22 bytes before, under the key (the key line of
+[key](#key), as bytes). The PC sends one per key it holds, to the broadcast
+addresses, and when nothing answers within a second to each address of its
+networks.
+
+Answer: `AMGT!`, `u8 1`, the same 16 random bytes, `u16 port`, `u16 TLS port`
+(`0` when TLS is not listening), `u8 protocol`, `u8 flags` (`1`: plain
+connections from other computers are refused, TLSONLY), `u16 width`, `u16
+height` of the front screen, `u8 n` and `n` bytes of the host name as the TCP
+stack has it, `u8 n` and `n` bytes of the version (`1.8.0`), then the first 16
+bytes of the HMAC of everything before it, under the same key. The PC checks
+the random bytes and the HMAC: the answer comes from the Amiga with that key,
+to this question.
+
+amigentd checks at most 16 questions a second and drops the rest. Without a key
+file it answers none: then any computer may connect anyway, and a PC finds it
+by its address.
+
 ## input during a reply
 
 MOVE, BUTTON, RAWKEY, CHAR and MOVE_REL that arrive while a reply is still
@@ -409,6 +494,14 @@ address of the task the window's messages go to, `00000000` when there is none.
     S  handle  width  height  title  held  mousex  mousey
     W  window  x  y  w  h  flags  title  [owner]
     G  window  gadget  x  y  w  h  type  flags  label
+
+Arg `6` (bits 2 and 4), from amigentd 1.8.0, adds four numbers to each `W`
+line after `owner`: `minwidth`, `minheight`, `maxwidth`, `maxheight` as
+Intuition keeps them (`0` for a maximum: none set), and sends the `G` lines of
+the system gadgets only. That is what a remote desktop needs to drag windows
+itself, see [windows](#windows). Older amigentd ignore bit 4.
+
+    W  window  x  y  w  h  flags  title  owner  minw  minh  maxw  maxh
 
 - `held`, from amigentd 1.3.0: `m` while a menu is open (Intuition locks the
   screen's layers then, also while a window is dragged), `h` while Intuition
@@ -541,7 +634,7 @@ else.
 | 46 | DRAG | 0 zigzag, 1 jumps | x = window length, y = steps (2-512), w = pixels a step (1-64) | window address as hex text | text, see [probes](#probes) |
 | 47 | QUIET | | y = seconds, 0 to end | | amigent-monitor draws nothing meanwhile |
 | 48 | EMU68 | 0 all, 2 counters, 1 set | x = payload length (for 1) | for 1: register, value, mask as three `u32` each | text, see [emu68](#emu68) (amigentd 1.5.0, `emu68` in SYSINFO) |
-| 49 | AUDIO | 0 one shot, 1 stream, 2 stop | y = milliseconds, at most 200, for a one shot | | Apollo build on ApolloOS or a 68080 only (`audio=49` in SYSINFO); not yet run on a V4-SA, see the GUIDE's Apollo section. One shot: status, `u32 rate`, `u32 length`, s16le stereo. A stream pushes the same 8-byte headers until length `0xffffffff`. |
+| 49 | AUDIO | 0 one shot, 1 stream, 2 stop | y = milliseconds, at most 200, for a one shot | | Apollo build on ApolloOS or a 68080 only (`audio=49` in SYSINFO), see the GUIDE's Apollo section. One shot: status, `u32 rate`, `u32 length`, s16le stereo. A stream pushes the same 8-byte headers until length `0xffffffff`. |
 | 52 | DEVICES | bit 0: also try units 0-7 | | | text, see [disks](#disks) (amigentd 1.7.0, `disks` in SYSINFO, only with `ALLOWDISKS`) |
 | 53 | RAWREAD | | x = name length, y = unit | `<offset hex> <length hex> <device>` | `u32 length`, the bytes, `u32 CRC-32`, `u32 Adler-32`; see [disks](#disks) |
 | 54 | BLOCKSUM | | x = name length, y = unit, w/h = group size high/low | as RAWREAD | `u32 length`, 8 bytes per group; see [disks](#disks) |

@@ -175,6 +175,7 @@ enum {
 };
 #define CMD_NOTICE 57  /* "notice=1" in SYSINFO: a line for the notice window (1.7.0) */
 #define CMD_HANDS 58   /* whose turn it is; "hands=1" in SYSINFO, protocol 7 (1.8.0) */
+#define CMD_WINDOW_BOX 59  /* move or size a window in one step, screen link only (1.8.0) */
 #define INPUT_PERSON 1 /* h of an input command: a person at the remote desktop did it (1.8.0) */
 
 const char version[] = "$VER: amigentd 1.8.0 (07.12.2026)";
@@ -197,6 +198,8 @@ static APTR old_window;  /* pr_WindowPtr as the Shell or Workbench gave it */
 static struct timerequest *timer_io;
 
 static LONG listener = -1, client = -1;
+static LONG finder = -1;  /* UDP on the same port: answers key holders who look for us */
+static UWORD plain_port;
 static char trial[33];
 #define TRIAL_TAG "amigent-trial/1"
 static BOOL setup_mode, quit, authed, from_wb, quiet, tls_only, allow_poke;
@@ -215,11 +218,23 @@ static UBYTE keys_down[16];  /* raw keys pressed and not yet let go, one bit eac
 /* The reference: what the clients were last sent, kept across a takeover and
  * freed when the last screen client is gone (free_pictures).
  * valid[] holds one byte per tile: bit 0 once ref has it, SEND while it is queued,
- * DIFF while cur (the screen as last read) differs from ref. */
+ * DIFF while cur (the screen as last read) differs from ref, LOSSY while the
+ * client has it only as RGB332 (full colour, see frame_chunky()). */
 #define SEND 2
 #define DIFF 4
+#define LOSSY 8
 static UBYTE *ref, *cur, *valid, *rgb;
 static LONG ref_w, ref_h, cols, rows;
+/* Bytes a pixel in cur and ref: 1 for RGB332, 3 for full colour, which keeps
+ * three planes of ref_w * ref_h bytes, red, green and blue (FRAME arg 32).
+ * pix_want is what the last frame asked for; fit_frame() follows it when there
+ * is memory to spare. lossy_ok: FRAME arg 64, a tile of many colours may go
+ * as RGB332 while the client is busy, and in full colour once it is quiet. */
+static LONG pix = 1, pix_want = 1;
+static BOOL lossy_ok;
+static ULONG pix_refused;  /* now_ms() when full colour last found no memory */
+#define TC_RESERVE (2L << 20)  /* full colour leaves this much memory free */
+#define TC_RETRY_MS 30000
 
 /* Connections that have not yet asked for the screen or a command channel. */
 static struct newcomer {
@@ -806,6 +821,8 @@ static ULONG wait_ms(LONG ms, ULONG sigs)
     return got;
 }
 
+static BOOL tc_buffers(BOOL on);
+
 static void free_frame(void)
 {
     FreeVec(ref);
@@ -817,26 +834,54 @@ static void free_frame(void)
     ref = cur = valid = rgb = want = NULL;
     stamp = NULL;
     ref_w = ref_h = wanted = 0;
+    tc_buffers(FALSE);
+    pix = 1;
 }
 
-/* A new screen size starts a fresh reference: every tile counts as changed. */
+/* Full colour takes three times the memory of RGB332, twice over: only when
+ * that leaves TC_RESERVE free, and only in pieces the memory has. */
+static BOOL tc_room(LONG w, LONG h)
+{
+    ULONG need = (ULONG)w * h * 3;
+
+    return AvailMem(MEMF_ANY | MEMF_LARGEST) > need && AvailMem(MEMF_ANY) > 2 * need + TC_RESERVE;
+}
+
+/* A new screen size or pixel size starts a fresh reference: every tile counts
+ * as changed. Full colour without the memory for it falls back to RGB332 and
+ * asks again after TC_RETRY_MS. */
 static BOOL fit_frame(LONG w, LONG h)
 {
-    if (w == ref_w && h == ref_h && ref)
+    LONG n = pix_want;
+
+    if (w == ref_w && h == ref_h && ref &&
+        (pix == n || (n == 3 && pix_refused && now_ms() - pix_refused < TC_RETRY_MS)))
         return TRUE;
     free_frame();
-    cols = (w + TILE - 1) / TILE;
-    rows = (h + TILE - 1) / TILE;
-    ref = AllocVec(w * h, MEMF_ANY);
-    cur = AllocVec(w * h, MEMF_ANY);
-    valid = AllocVec(cols * rows, MEMF_ANY | MEMF_CLEAR);
-    want = AllocVec(cols * rows, MEMF_ANY | MEMF_CLEAR);
-    stamp = AllocVec(cols * rows * sizeof(ULONG), MEMF_ANY | MEMF_CLEAR);
-    rgb = AllocVec(RGB_TILES * TILE * TILE * 3, MEMF_ANY);
-    if (!ref || !cur || !valid || !want || !stamp || !rgb) {
-        free_frame();
-        return FALSE;
+    if (n == 3 && !tc_room(w, h)) {
+        n = 1;
+        pix_refused = now_ms();
     }
+    for (;;) {
+        cols = (w + TILE - 1) / TILE;
+        rows = (h + TILE - 1) / TILE;
+        ref = AllocVec(w * h * n, MEMF_ANY);
+        cur = AllocVec(w * h * n, MEMF_ANY);
+        valid = AllocVec(cols * rows, MEMF_ANY | MEMF_CLEAR);
+        want = AllocVec(cols * rows, MEMF_ANY | MEMF_CLEAR);
+        stamp = AllocVec(cols * rows * sizeof(ULONG), MEMF_ANY | MEMF_CLEAR);
+        rgb = AllocVec(RGB_TILES * TILE * TILE * 3, MEMF_ANY);
+        if (ref && cur && valid && want && stamp && rgb && (n == 1 || tc_buffers(TRUE)))
+            break;
+        free_frame();
+        if (n == 1)
+            return FALSE;
+        n = 1;  /* not enough after all: RGB332, and ask again later */
+        pix_refused = now_ms();
+    }
+    if (n == 3)
+        pix_refused = 0;
+    pix = n;
     ref_w = w;
     ref_h = h;
     return TRUE;
@@ -876,6 +921,21 @@ static UBYTE to332[3 * 256];
 static UBYTE *to332_at;
 static UBYTE islot[256];  /* index_tile(): colour to index, 0xFF for none, so again after each tile */
 
+/* RGB332 back to RGB888 as the PC spreads it, k * 255 / 7 and k * 255 / 3
+ * (floored): what a client has of a tile it got as RGB332. */
+static UBYTE from332[3 * 256];
+
+static void from332_init(void)
+{
+    LONG v;
+
+    for (v = 0; v < 256; v++) {
+        from332[v] = (UBYTE)((v & 7) * 255 / 7);
+        from332[256 + v] = (UBYTE)((v >> 3 & 7) * 255 / 7);
+        from332[512 + v] = (UBYTE)((v >> 6 & 3) * 255 / 3);
+    }
+}
+
 static void tables_init(void)
 {
     LONG i;
@@ -887,6 +947,7 @@ static void tables_init(void)
         to332[512 + i] = (UBYTE)(Q3(i) << 6);
     }
     to332_at = to332;
+    from332_init();
 }
 
 /* n RGB888 pixels to RGB332. */
@@ -901,6 +962,20 @@ static void rgb_to_332(const UBYTE *src, UBYTE *dst, LONG n)
         *dst++ = c | b[*src++];
     }
 }
+
+/* n RGB888 pixels into the planes of a full colour picture: red at r, green
+ * at r + plane, blue at r + 2 * plane. */
+static void rgb_split(const UBYTE *src, UBYTE *r, LONG plane, LONG n)
+{
+    UBYTE *g = r + plane, *b = g + plane, *end = r + n;
+
+    while (r < end) {
+        *r++ = *src++;
+        *g++ = *src++;
+        *b++ = *src++;
+    }
+}
+
 
 /* One row of HAM6 or HAM8 pens from the left edge; RGB888 out from pixel skip on.
  * Top two bits: 0 = pen, 1 = blue, 2 = red, 3 = green. The data bits replace the
@@ -1673,6 +1748,8 @@ static BOOL zz_sync(struct Screen *scr, BOOL force)
      * screen: whatever was read the usual way in between may have changed it. */
     zz.live = zz.shown = FALSE;
     zz.scr = NULL;
+    if (pix != 1)  /* the card's encoder speaks RGB332 only: full colour reads the screen */
+        return FALSE;
     if (zz.off_until && (LONG)(ms - zz.off_until) < 0)
         return FALSE;
     zz.off_until = 0;
@@ -1714,23 +1791,26 @@ static BOOL zz_sync(struct Screen *scr, BOOL force)
     return TRUE;
 }
 
-/* Does the tile at x, y differ between cur and ref? Long words where they line up. */
+/* Does the tile at x, y differ between cur and ref? Each plane of a full
+ * colour picture; long words where they line up. */
 static BOOL differs(LONG x, LONG y, LONG tw, LONG th)
 {
-    LONG at = y * ref_w + x, n, i;
+    LONG plane = ref_w * ref_h, p, n, i, at;
+    BOOL longs = !(ref_w & 3) && !(tw & 3);
 
-    for (n = 0; n < th; n++, at += ref_w) {
-        if (!(ref_w & 3) && !(tw & 3)) {
-            const ULONG *a = (const ULONG *)(ref + at), *b = (const ULONG *)(cur + at);
-            for (i = 0; i < tw / 4; i++)
-                if (a[i] != b[i])
-                    return TRUE;
-        } else {
-            for (i = 0; i < tw; i++)
-                if (ref[at + i] != cur[at + i])
-                    return TRUE;
+    for (p = 0; p < pix; p++)
+        for (n = 0, at = p * plane + y * ref_w + x; n < th; n++, at += ref_w) {
+            if (longs) {
+                const ULONG *a = (const ULONG *)(ref + at), *b = (const ULONG *)(cur + at);
+                for (i = 0; i < tw / 4; i++)
+                    if (a[i] != b[i])
+                        return TRUE;
+            } else {
+                for (i = 0; i < tw; i++)
+                    if (ref[at + i] != cur[at + i])
+                        return TRUE;
+            }
         }
-    }
     return FALSE;
 }
 
@@ -1750,7 +1830,10 @@ static void read_tiles(struct Screen *scr, LONG ty, LONG tx0, LONG tx1)
         read_rgb(scr, x0, y0, cw, th, rgb);
         zz.cur = NULL;  /* cur holds what the card's mirror doesn't */
         for (n = 0; n < th; n++, src += 3 * cw)
-            rgb_to_332(src, cur + (y0 + n) * ref_w + x0, cw);
+            if (pix == 1)
+                rgb_to_332(src, cur + (y0 + n) * ref_w + x0, cw);
+            else
+                rgb_split(src, cur + (y0 + n) * ref_w + x0, ref_w * ref_h, cw);
     }
     for (x = tx0; x <= tx1; x++) {
         UBYTE *v = valid + ty * cols + x;
@@ -2012,10 +2095,31 @@ static ULONG prgb[3 * 256];
 #define PENC_LONGS ((8 * 8 * TILE + 8 * 8 * TILE / 128 + 16) / 4)
 static ULONG penc_mem[2][PENC_LONGS], ptile_mem[8 * 8 * TILE / 4];
 static ULONG pwork_mem[8 * 8 * TILE / 4], pold_mem[8 * 8 * TILE / 4];
-#define penc(i) ((UBYTE *)penc_mem[i])
-#define ptile ((UBYTE *)ptile_mem)
-#define pwork ((UBYTE *)pwork_mem)
-#define pold ((UBYTE *)pold_mem)
+/* A full colour tile is three times as big: while one is in use the five
+ * buffers move into tc_mem, so a 68000 without a graphics card never pays
+ * for them. */
+#define TC_BUF (3 * TILE * TILE + 3 * TILE * TILE / 64 + 64)
+static UBYTE *tc_mem;
+static UBYTE *penc_at[2] = {(UBYTE *)penc_mem[0], (UBYTE *)penc_mem[1]};
+static UBYTE *ptile_at = (UBYTE *)ptile_mem, *pwork_at = (UBYTE *)pwork_mem, *pold_at = (UBYTE *)pold_mem;
+#define penc(i) penc_at[i]
+#define ptile ptile_at
+#define pwork pwork_at
+#define pold pold_at
+
+static BOOL tc_buffers(BOOL on)
+{
+    if (on && !tc_mem && (tc_mem = AllocVec(5 * TC_BUF, MEMF_ANY))) {
+        penc_at[0] = tc_mem, penc_at[1] = tc_mem + TC_BUF;
+        ptile_at = tc_mem + 2 * TC_BUF, pwork_at = tc_mem + 3 * TC_BUF, pold_at = tc_mem + 4 * TC_BUF;
+    } else if (!on && tc_mem) {
+        FreeVec(tc_mem);
+        tc_mem = NULL;
+        penc_at[0] = (UBYTE *)penc_mem[0], penc_at[1] = (UBYTE *)penc_mem[1];
+        ptile_at = (UBYTE *)ptile_mem, pwork_at = (UBYTE *)pwork_mem, pold_at = (UBYTE *)pold_mem;
+    }
+    return !on || tc_mem;
+}
 
 static void free_planar(void)
 {
@@ -2392,7 +2496,7 @@ static UBYTE *pack_tile(UBYTE *data, LONG *len, LONG *method)
         z_free(frame_z);
         frame_z = NULL;
     }
-    if (!frame_z && !(frame_z = z_new(frame_level, TILE * TILE + TILE * TILE / 8 + 256)))
+    if (!frame_z && !(frame_z = z_new(frame_level, 3 * TILE * TILE + 3 * TILE * TILE / 8 + 256)))
         return data;
     n = z_pack(frame_z, data, *len);
     if (n + 8 >= *len)
@@ -2588,15 +2692,18 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
  * colours a tile; 1, 2 or 4 bits a pixel say that in a quarter of the bytes. */
 static ULONG cconn;  /* connection whose picture ref is, as pconn for planar */
 
-/* The tile's RGB332 bytes from pic (cur or ref), rows of tw. */
+/* The tile's bytes from pic (cur or ref), rows of tw; in full colour plane
+ * after plane, red, green, blue. */
 static LONG chunky_bytes(const UBYTE *pic, LONG px, LONG py, LONG tw, LONG th, UBYTE *dst)
 {
-    const UBYTE *src = pic + py * ref_w + px;
-    LONG y;
+    LONG plane = ref_w * ref_h, p, y;
 
-    for (y = 0; y < th; y++, src += ref_w, dst += tw)
-        memcpy(dst, src, tw);
-    return tw * th;
+    for (p = 0; p < pix; p++) {
+        const UBYTE *src = pic + p * plane + py * ref_w + px;
+        for (y = 0; y < th; y++, src += ref_w, dst += tw)
+            memcpy(dst, src, tw);
+    }
+    return tw * th * pix;
 }
 
 /* Up to 16 colours: u8 k, k colours, then rows of indices, 1/2/4 bits, top
@@ -2696,10 +2803,35 @@ static LONG idx_colours(const UBYTE *px, LONG n, UBYTE *col, LONG k, UBYTE *slot
     return k;
 }
 
+/* The index rows of a tile whose th rows of tw pixels go through slot to
+ * k colours; their size. */
+static LONG idx_rows(const UBYTE *px, LONG tw, LONG th, LONG k, UBYTE *rows, const UBYTE *slot)
+{
+    LONG y, rb;
+
+    if (k == 1) {  /* one colour: nothing but zeros */
+        rb = (tw + 7) >> 3;
+        memset(rows, 0, rb * th);
+    } else if (k == 2) {
+        rb = (tw + 7) >> 3;
+        for (y = 0; y < th; y++, px += tw)
+            rows = idx_row1(px, tw, rows, slot);
+    } else if (k <= 4) {
+        rb = (tw + 3) >> 2;
+        for (y = 0; y < th; y++, px += tw)
+            rows = idx_row2(px, tw, rows, slot);
+    } else {
+        rb = (tw + 1) >> 1;
+        for (y = 0; y < th; y++, px += tw)
+            rows = idx_row4(px, tw, rows, slot);
+    }
+    return rb * th;
+}
+
 static LONG index_tile(const UBYTE *px, LONG tw, LONG th, UBYTE *dst, LONG *head)
 {
-    UBYTE *rows, *col = dst + 1;
-    LONG k, i, y, rb;
+    UBYTE *col = dst + 1;
+    LONG k, i, n;
 
     col[0] = *px;
     islot[*px] = 0;
@@ -2710,26 +2842,53 @@ static LONG index_tile(const UBYTE *px, LONG tw, LONG th, UBYTE *dst, LONG *head
     }
     dst[0] = (UBYTE)k;
     *head = 1 + k;
-    rows = dst + *head;
-    if (k == 1) {  /* one colour: nothing but zeros */
-        rb = (tw + 7) >> 3;
-        memset(rows, 0, rb * th);
-    } else if (k == 2) {
-        rb = (tw + 7) >> 3;
-        for (y = 0; y < th; y++, px += tw)
-            rows = idx_row1(px, tw, rows, islot);
-    } else if (k <= 4) {
-        rb = (tw + 3) >> 2;
-        for (y = 0; y < th; y++, px += tw)
-            rows = idx_row2(px, tw, rows, islot);
-    } else {
-        rb = (tw + 1) >> 1;
-        for (y = 0; y < th; y++, px += tw)
-            rows = idx_row4(px, tw, rows, islot);
-    }
+    n = idx_rows(px, tw, th, k, dst + *head, islot);
     for (i = 0; i < k; i++)
         islot[col[i]] = 0xFF;
-    return rb * th;
+    return n;
+}
+
+/* index_tile() for a full colour tile, plane after plane: u8 k, k times red,
+ * green, blue, then the same index rows. idx gets a pixel's index on the
+ * way, tw * th bytes. A pixel like the one before costs three compares; the
+ * 17th colour ends it, so a photo gives up within a row or two. */
+static const UBYTE ident16[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+
+static LONG index_tile3(const UBYTE *t, LONG tw, LONG th, UBYTE *dst, LONG *head, UBYTE *idx)
+{
+    LONG n = tw * th, i, j, k = 1;
+    const UBYTE *r = t, *g = t + n, *b = g + n;
+    UBYTE *col = dst + 1, lr = r[0], lg = g[0], lb = b[0], at = 0;
+
+    col[0] = lr, col[1] = lg, col[2] = lb;
+    for (i = 0; i < n; i++) {
+        if (r[i] != lr || g[i] != lg || b[i] != lb) {
+            lr = r[i], lg = g[i], lb = b[i];
+            for (j = 0; j < k && (col[3 * j] != lr || col[3 * j + 1] != lg || col[3 * j + 2] != lb); j++)
+                ;
+            if (j == k) {
+                if (k == 16)
+                    return 0;
+                col[3 * k] = lr, col[3 * k + 1] = lg, col[3 * k + 2] = lb;
+                k++;
+            }
+            at = (UBYTE)j;
+        }
+        idx[i] = at;
+    }
+    dst[0] = (UBYTE)k;
+    *head = 1 + 3 * k;
+    return idx_rows(idx, tw, th, k, dst + *head, ident16);
+}
+
+/* n pixels of a full colour tile (three planes of n bytes) as RGB332. */
+static void planes_to_332(const UBYTE *t, LONG n, UBYTE *q)
+{
+    const UBYTE *r = t, *g = t + n, *b = g + n, *lr = to332_at, *lg = lr + 256, *lb = lr + 512;
+    UBYTE *end = q + n;
+
+    while (q < end)
+        *q++ = lr[*r++] | lg[*g++] | lb[*b++];
 }
 
 /* Did the client have every tile the shifted rows come from? */
@@ -2745,24 +2904,25 @@ static BOOL chunky_shift_ok(LONG tx, LONG py, LONG th, LONG dy)
     return TRUE;
 }
 
-/* The scroll, as find_dy, on RGB332 rows; a row of one colour tells nothing. */
+/* The scroll, as find_dy, on RGB332 rows, in full colour on the green plane;
+ * a row of one colour tells nothing. */
 static LONG chunky_find_dy(const UWORD *order, LONG n)
 {
-    LONG i, r, s, k, tries = 0;
+    LONG i, r, s, k, tries = 0, green = pix == 3 ? ref_w * ref_h : 0;
 
     for (i = 0; i < n && tries < 4; i++) {
         LONG t = order[i], tx = t % cols, py = (t / cols) * TILE;
         LONG tw = tx * TILE + TILE < ref_w ? TILE : ref_w - tx * TILE;
         LONG th = py + TILE < ref_h ? TILE : ref_h - py;
 
-        if (!(valid[t] & 1))
+        if ((valid[t] & (1 | LOSSY)) != 1)  /* a tile the client has as RGB332 matches no row */
             continue;
         tries++;
         for (r = 0; r + SHIFT_ROWS <= th; r++) {
-            const UBYTE *row = cur + (py + r) * ref_w + tx * TILE;
+            const UBYTE *row = cur + green + (py + r) * ref_w + tx * TILE;
             for (k = 1; k < tw && row[k] == row[0]; k++)
                 ;
-            if (k == tw || !memcmp(row, ref + (py + r) * ref_w + tx * TILE, tw))
+            if (k == tw || !memcmp(row, ref + green + (py + r) * ref_w + tx * TILE, tw))
                 continue;
             for (s = 1; s <= SHIFT_MAX; s++) {
                 LONG d, q;
@@ -2770,7 +2930,7 @@ static LONG chunky_find_dy(const UWORD *order, LONG n)
                     for (q = 0; q < SHIFT_ROWS; q++) {
                         LONG sy = py + r + q + d;
                         if (sy < 0 || sy >= ref_h ||
-                            memcmp(row + q * ref_w, ref + sy * ref_w + tx * TILE, tw))
+                            memcmp(row + q * ref_w, ref + green + sy * ref_w + tx * TILE, tw))
                             break;
                     }
                     if (q == SHIFT_ROWS)
@@ -2783,16 +2943,76 @@ static LONG chunky_find_dy(const UWORD *order, LONG n)
     return 0;
 }
 
+/* A full colour tile as RGB332, for a frame that allows it (FRAME arg 64):
+ * the shortest of PackBits, indices, and PackBits of the XOR with the
+ * client's old tile as RGB332, or with its old picture dy rows further down.
+ * Into out; its size, or 0 if that is not below limit. ptile holds the
+ * tile's planes and keeps them; pwork and pold are scratch, three planes'
+ * worth each. */
+static LONG lossy_tile(LONG px, LONG py, LONG tw, LONG th, BOOL had, LONG dy, LONG limit, UBYTE *out,
+                       LONG *pmethod)
+{
+    LONG n = tw * th, best, size, ihead, irows, k, p, yy, plane = ref_w * ref_h;
+    UBYTE *q = pwork, *qold = pwork + n, *x = pwork + 2 * n, *spare = pold + n;
+
+    planes_to_332(ptile, n, q);
+    best = packbits(q, n, out);
+    *pmethod = 64 | 1;
+    if (best >= n) {
+        memcpy(out, q, n);
+        best = n, *pmethod = 64;
+    }
+    if ((irows = index_tile(q, tw, th, pold, &ihead)) && ihead + PB_MIN(irows) < best &&
+        (size = ihead + packbits(pold + ihead, irows, spare)) < best) {
+        memcpy(out, pold, ihead);
+        memcpy(out + ihead, spare, size - ihead);
+        best = size, *pmethod = 64 | 16 | 1;
+    }
+    if (had && PB_MIN(n) < best) {
+        chunky_bytes(ref, px, py, tw, th, pold);
+        planes_to_332(pold, n, qold);
+        for (k = 0; k < n; k++)
+            x[k] = q[k] ^ qold[k];
+        if ((size = packbits(x, n, pold)) < best) {
+            memcpy(out, pold, size);
+            best = size, *pmethod = 64 | 2;
+        }
+    }
+    if (dy && PB_MIN(n) + 2 < best) {  /* scrolled */
+        UBYTE *o = pold;
+        for (p = 0; p < 3; p++)
+            for (yy = 0; yy < th; yy++, o += tw) {
+                LONG sy = py + yy + dy;
+                if (sy < 0 || sy >= ref_h)
+                    memset(o, 0, tw);
+                else
+                    memcpy(o, ref + p * plane + sy * ref_w + px, tw);
+            }
+        planes_to_332(pold, n, qold);
+        for (k = 0; k < n; k++)
+            x[k] = q[k] ^ qold[k];
+        if ((size = packbits(x, n, pold + 2) + 2) < best) {
+            be16(pold, (UWORD)dy);
+            memcpy(out, pold, size);
+            best = size, *pmethod = 64 | 2 | 8;
+        }
+    }
+    return best < limit ? best : 0;
+}
+
 /* Every way we know for the tile at px, py, the shortest wins: its size, and
  * in *pmethod and *pb how it went and which penc() holds it. had: the client
  * has the old tile in ref; dy: it scrolled by that much, 0 for not. A way that
- * cannot beat the best so far (PB_MIN) is not tried. */
+ * cannot beat the best so far (PB_MIN) is not tried. In full colour the same
+ * ways run over the three planes; a tile of more than 16 colours may then go
+ * as RGB332 when the frame allows that and it saves a quarter. */
 static LONG chunky_tile(LONG px, LONG py, LONG tw, LONG th, BOOL had, LONG dy, LONG *pmethod, LONG *pb)
 {
-    LONG raw, best, size, method, k, b = 0, ihead, irows;
+    LONG raw, best, size, method, k, b = 0, ihead, irows, n = tw * th, p, plane = ref_w * ref_h;
 
     raw = chunky_bytes(cur, px, py, tw, th, ptile);
-    if ((irows = index_tile(ptile, tw, th, pold, &ihead))) {
+    if ((irows = pix == 1 ? index_tile(ptile, tw, th, pold, &ihead)
+                          : index_tile3(ptile, tw, th, pold, &ihead, pwork))) {
         /* A few colours: indices win nine times out of ten, so the full
          * bytes don't even get a PackBits pass. Saves the slow CPUs half. */
         UBYTE *o = penc(0);
@@ -2810,7 +3030,8 @@ static LONG chunky_tile(LONG px, LONG py, LONG tw, LONG th, BOOL had, LONG dy, L
         best = packbits(ptile, raw, penc(0));
         method = 1;
         if (best > raw / 4) {  /* as for planar: only where there is room to win */
-            xor_rows(ptile, pwork, tw, th);
+            for (p = 0; p < pix; p++)
+                xor_rows(ptile + p * n, pwork + p * n, tw, th);
             if ((size = packbits(pwork, raw, penc(1 - b))) < best)
                 best = size, method = 1 | 4, b = 1 - b;
         }
@@ -2827,13 +3048,14 @@ static LONG chunky_tile(LONG px, LONG py, LONG tw, LONG th, BOOL had, LONG dy, L
         ULONG *a = (ULONG *)pwork, *c = (ULONG *)ptile, *ol = (ULONG *)pold;
         UBYTE *o = pold;
         LONG yy;
-        for (yy = 0; yy < th; yy++, o += tw) {
-            LONG sy = py + yy + dy;
-            if (sy < 0 || sy >= ref_h)
-                memset(o, 0, tw);
-            else
-                memcpy(o, ref + sy * ref_w + px, tw);
-        }
+        for (p = 0; p < pix; p++)
+            for (yy = 0; yy < th; yy++, o += tw) {
+                LONG sy = py + yy + dy;
+                if (sy < 0 || sy >= ref_h)
+                    memset(o, 0, tw);
+                else
+                    memcpy(o, ref + p * plane + sy * ref_w + px, tw);
+            }
         for (k = (raw + 3) >> 2; k > 0; k--)
             *a++ = *c++ ^ *ol++;
         if ((size = packbits(pwork, raw, penc(1 - b) + 2) + 2) < best) {
@@ -2845,9 +3067,54 @@ static LONG chunky_tile(LONG px, LONG py, LONG tw, LONG th, BOOL had, LONG dy, L
         memcpy(penc(b), ptile, raw);
         best = raw, method = 0;
     }
+    if (pix == 3 && lossy_ok && !irows) {
+        LONG lm;
+        if ((size = lossy_tile(px, py, tw, th, had, dy, best - best / 4, penc(1 - b), &lm)))
+            best = size, method = lm, b = 1 - b;
+    }
     *pmethod = method;
     *pb = b;
     return best;
+}
+
+/* Would the tile at px, py look the same as RGB332 in cur and ref? A tile the
+ * client has as RGB332 needs nothing new in a lossy frame then. */
+static BOOL same_332(LONG px, LONG py, LONG tw, LONG th)
+{
+    LONG plane = ref_w * ref_h, p, y, i, at;
+
+    for (p = 0; p < 3; p++) {
+        const UBYTE *q = to332_at + 256 * p;
+        for (y = 0, at = p * plane + py * ref_w + px; y < th; y++, at += ref_w)
+            for (i = 0; i < tw; i++)
+                if (q[cur[at + i]] != q[ref[at + i]])
+                    return FALSE;
+    }
+    return TRUE;
+}
+
+/* The tile at px, py is out: ref becomes what the client has. As RGB332,
+ * that is cur through RGB332 and back, and the tile stays LOSSY unless that
+ * changed nothing. */
+static void sent(LONG t, LONG px, LONG py, LONG tw, LONG th)
+{
+    LONG plane = ref_w * ref_h, p, y, i, at;
+
+    if (!(valid[t] & LOSSY)) {
+        for (p = 0; p < pix; p++)
+            for (y = 0, at = p * plane + py * ref_w + px; y < th; y++, at += ref_w)
+                memcpy(ref + at, cur + at, tw);
+    } else {
+        for (p = 0; p < 3; p++) {
+            const UBYTE *q = to332_at + 256 * p, *e = from332 + 256 * p;
+            for (y = 0, at = p * plane + py * ref_w + px; y < th; y++, at += ref_w)
+                for (i = 0; i < tw; i++)
+                    ref[at + i] = e[q[cur[at + i]]];
+        }
+        if (!differs(px, py, tw, th))
+            valid[t] &= ~LOSSY;
+    }
+    valid[t] = (valid[t] & ~(SEND | DIFF)) | 1;
 }
 
 static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
@@ -2869,6 +3136,8 @@ static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
         be16(head + 4, 0), be16(head + 6, 0), be32(head + 8, 0);
         return put(head, 12) && flush();
     }
+    if (pix == 3)  /* format 3: full colour; without the memory for it, 2 */
+        head[0] = 3, head[1] = 24;
     if (x1 > sw) x1 = sw;
     if (y1 > sh) y1 = sh;
     want_region(x, y, x1, y1);  /* the reader gets them fresh for next time */
@@ -2876,7 +3145,13 @@ static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
     for (ty = y / TILE; ty <= ty1 && x < x1 && y < y1; ty++)
         for (tx = x / TILE; tx <= tx1; tx++) {
             v = valid + ty * cols + tx;
-            if (force || !(*v & 1) || (*v & DIFF))
+            if (force || !(*v & 1))
+                *v |= SEND;
+            else if (*v & LOSSY) {  /* in a lossy frame only if it changed as RGB332 */
+                if (!lossy_ok || ((*v & DIFF) && !same_332(tx * TILE, ty * TILE,
+                        tx * TILE + TILE < sw ? TILE : sw - tx * TILE, ty * TILE + TILE < sh ? TILE : sh - ty * TILE)))
+                    *v |= SEND;
+            } else if (*v & DIFF)
                 *v |= SEND;
         }
     lock = LockIBase(0);
@@ -2898,6 +3173,10 @@ static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
 
         best = chunky_tile(px, py, tw, th, had, had && dy && chunky_shift_ok(ttx, py, th, dy) ? dy : 0,
                            &method, &b);
+        if (method & 64)
+            valid[t] |= LOSSY;
+        else
+            valid[t] &= ~LOSSY;
         data = pack_tile(penc(b), &best, &method);
         be16(tile_buf, px);
         be16(tile_buf + 2, py);
@@ -2910,13 +3189,10 @@ static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
             goto fail;
     }
     /* All out: ref becomes the client's picture, now and not earlier, so the
-     * shifted rows came from the old one. */
+     * shifted rows and the old tiles came from the old one. */
     for (i = 0; i < n; i++) {
-        LONG t = order[i], px = (t % cols) * TILE, py = (t / cols) * TILE, at;
-        LONG tw = px + TILE < sw ? TILE : sw - px, th = py + TILE < sh ? TILE : sh - py;
-        for (at = py * ref_w + px; at < (py + th) * ref_w; at += ref_w)
-            memcpy(ref + at, cur + at, tw);
-        valid[t] = (valid[t] & ~(SEND | DIFF)) | 1;
+        LONG t = order[i], px = (t % cols) * TILE, py = (t / cols) * TILE;
+        sent(t, px, py, px + TILE < sw ? TILE : sw - px, py + TILE < sh ? TILE : sh - py);
     }
     cconn = conn_serial;
     owner = client_id;
@@ -3400,8 +3676,10 @@ static struct IntuiText *image_text(struct Image *im)
 /* want: a screen handle from SCREENS, or 0 for the front screen; a handle that
  * isn't in the list any more gives the front screen (the S line tells which).
  * windows_only: no gadgets, and after each title the task its messages go to
- * (from 1.7.0), only as an address: the port may be going away. */
-static BOOL ui_tree(ULONG want, BOOL screen_only, BOOL windows_only)
+ * (from 1.7.0), only as an address: the port may be going away. sys_only, with
+ * it (from 1.8.0): each window's size limits after that, and the G lines of its
+ * system gadgets, enough for a remote desktop to drag windows itself. */
+static BOOL ui_tree(ULONG want, BOOL screen_only, BOOL windows_only, BOOL sys_only)
 {
     static const char *const sys[] = {"", "size", "drag", "sdrag", "depth", "sdepth",
                                       "zoom", "", "close"};
@@ -3458,10 +3736,16 @@ static BOOL ui_tree(ULONG want, BOOL screen_only, BOOL windows_only)
 
             t_tab(&t);
             t_hex(&t, port && (port->mp_Flags & PF_ACTION) == PA_SIGNAL ? (ULONG)port->mp_SigTask : 0);
+            if (sys_only) {
+                box[0] = w->MinWidth, box[1] = w->MinHeight, box[2] = w->MaxWidth, box[3] = w->MaxHeight;
+                t_box(&t, box);
+            }
         }
         t_chr(&t, '\n');
-        for (g = windows_only ? NULL : w->FirstGadget; g; g = g->NextGadget, n++) {
+        for (g = windows_only && !sys_only ? NULL : w->FirstGadget; g; g = g->NextGadget, n++) {
             UWORD type = g->GadgetType;
+            if (sys_only && !(type & GTYP_SYSGADGET))
+                continue;
             gadget_box(w, g, box);
             t_chr(&t, 'G');
             t_tab(&t);
@@ -3498,6 +3782,55 @@ static BOOL ui_tree(ULONG want, BOOL screen_only, BOOL windows_only)
     }
     UnlockIBase(lock);
     return send_text(&t);
+}
+
+/* WINDOW_BOX: the window at this address, on any screen, moved by dx, dy
+ * (size FALSE) or made that much wider and taller (TRUE): what a drag of its
+ * drag bar or size gadget does, in one step and without a picture on the way.
+ * By how much, not where to: the PC's picture of the window may be a moment
+ * old, the drag the person made is not. Kept on the screen and within the
+ * window's limits, as Intuition keeps a drag. 1 when the window has gone. */
+static BOOL window_box(ULONG handle, BOOL size, LONG dx, LONG dy)
+{
+    struct Screen *s;
+    struct Window *w = NULL;
+    ULONG lock;
+    LONG a, b, lo, hi;
+
+    lock = LockIBase(0);
+    for (s = IntuitionBase->FirstScreen; s && !w; s = s->NextScreen)
+        for (w = s->FirstWindow; w && (ULONG)w != handle; w = w->NextWindow)
+            ;
+    if (w && !size) {
+        a = w->LeftEdge + dx, b = w->TopEdge + dy;
+        hi = w->WScreen->Width - w->Width, a = a > hi ? hi : a, a = a < 0 ? 0 : a;
+        hi = w->WScreen->Height - w->Height, b = b > hi ? hi : b, b = b < 0 ? 0 : b;
+        dx = a - w->LeftEdge, dy = b - w->TopEdge;
+    } else if (w) {
+        a = w->Width + dx, b = w->Height + dy;
+        hi = w->WScreen->Width - w->LeftEdge;
+        if (w->MaxWidth && (LONG)(UWORD)w->MaxWidth < hi) hi = (UWORD)w->MaxWidth;
+        lo = w->MinWidth;
+        a = a > hi ? hi : a, a = a < lo ? lo : a;
+        hi = w->WScreen->Height - w->TopEdge;
+        if (w->MaxHeight && (LONG)(UWORD)w->MaxHeight < hi) hi = (UWORD)w->MaxHeight;
+        lo = w->MinHeight;
+        b = b > hi ? hi : b, b = b < lo ? lo : b;
+        dx = a - w->Width, dy = b - w->Height;
+    }
+    UnlockIBase(lock);
+    if (!w)
+        return reply(1);
+    /* Intuition must not be called under LockIBase; it carries the change out
+     * itself, between two input events, so a window that closes meanwhile is
+     * the same risk as a click on it. */
+    if (dx || dy) {
+        if (size)
+            SizeWindow(w, dx, dy);
+        else
+            MoveWindow(w, dx, dy);
+    }
+    return reply(0);
 }
 
 static void t_item(struct text *t, struct MenuItem *it, LONG *box)
@@ -4046,6 +4379,201 @@ static void step(LONG i)
 }
 
 /* Adds the listener and the newcomers to r; drops those silent for too long. */
+/* ---- finding the Amiga ---------------------------------------------------- */
+
+/* SHA-256 (FIPS 180-4) and HMAC (RFC 2104), for one thing only: an Amiga that
+ * moved (DHCP) answers a PC that knows its key, and nobody else. The PC sends
+ * "AMGT?", version 1, 16 random bytes and the first 16 bytes of the HMAC of
+ * those 22 under the key, to the broadcast address or each address of its
+ * network, UDP, on amigentd's port. amigentd answers only when that checks out,
+ * so a stranger learns nothing, not even that an Amiga is there, and the key
+ * never travels. The answer carries the same 16 bytes and its own HMAC, so the
+ * PC knows it is this Amiga and the answer is fresh. A block costs a 7 MHz
+ * 68000 a few milliseconds; the key's two pads are hashed once. */
+static const ULONG sha_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+
+struct sha {
+    ULONG h[8], len;  /* len: bytes so far */
+    UBYTE buf[64];
+};
+
+#define SHA_ROR(x, n) ((x) >> (n) | (x) << (32 - (n)))
+
+static void sha_block(ULONG *h, const UBYTE *p)
+{
+    ULONG w[64], a, b, c, d, e, f, g, k, t1, t2;
+    LONG i;
+
+    for (i = 0; i < 16; i++, p += 4)
+        w[i] = (ULONG)p[0] << 24 | (ULONG)p[1] << 16 | (ULONG)p[2] << 8 | p[3];
+    for (; i < 64; i++) {
+        a = w[i - 15], b = w[i - 2];
+        w[i] = w[i - 16] + (SHA_ROR(a, 7) ^ SHA_ROR(a, 18) ^ a >> 3) + w[i - 7] +
+               (SHA_ROR(b, 17) ^ SHA_ROR(b, 19) ^ b >> 10);
+    }
+    a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+    for (i = 0; i < 64; i++) {
+        t1 = k + (SHA_ROR(e, 6) ^ SHA_ROR(e, 11) ^ SHA_ROR(e, 25)) + ((e & f) ^ (~e & g)) + sha_k[i] + w[i];
+        t2 = (SHA_ROR(a, 2) ^ SHA_ROR(a, 13) ^ SHA_ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        k = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+    }
+    h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += k;
+}
+
+static void sha_init(struct sha *s)
+{
+    static const ULONG iv[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    memcpy(s->h, iv, sizeof(iv));
+    s->len = 0;
+}
+
+static void sha_add(struct sha *s, const UBYTE *p, ULONG n)
+{
+    while (n--) {
+        s->buf[s->len++ & 63] = *p++;
+        if (!(s->len & 63))
+            sha_block(s->h, s->buf);
+    }
+}
+
+static void sha_end(struct sha *s, UBYTE *out)
+{
+    ULONG bits = s->len << 3, at = s->len & 63;
+    LONG i;
+
+    s->buf[at++] = 0x80;
+    if (at > 56) {
+        memset(s->buf + at, 0, 64 - at);
+        sha_block(s->h, s->buf);
+        at = 0;
+    }
+    memset(s->buf + at, 0, 60 - at);
+    s->buf[60] = (UBYTE)(bits >> 24), s->buf[61] = (UBYTE)(bits >> 16);
+    s->buf[62] = (UBYTE)(bits >> 8), s->buf[63] = (UBYTE)bits;
+    sha_block(s->h, s->buf);
+    for (i = 0; i < 8; i++)
+        out[4 * i] = (UBYTE)(s->h[i] >> 24), out[4 * i + 1] = (UBYTE)(s->h[i] >> 16),
+        out[4 * i + 2] = (UBYTE)(s->h[i] >> 8), out[4 * i + 3] = (UBYTE)s->h[i];
+}
+
+/* HMAC-SHA-256 of msg under a key of up to 64 bytes (KEY_MAX). pads: the two
+ * hash states after the key's inner and outer pad, made by hmac_pads(). */
+static void hmac_pads(const UBYTE *key, LONG klen, struct sha *pads)
+{
+    UBYTE pad[64];
+    LONG i, j;
+
+    for (j = 0; j < 2; j++) {
+        for (i = 0; i < 64; i++)
+            pad[i] = (UBYTE)((i < klen ? key[i] : 0) ^ (j ? 0x5c : 0x36));
+        sha_init(&pads[j]);
+        sha_add(&pads[j], pad, 64);
+    }
+}
+
+static void hmac(const struct sha *pads, const UBYTE *msg, ULONG n, UBYTE *out)
+{
+    struct sha s = pads[0];
+    UBYTE inner[32];
+
+    sha_add(&s, msg, n);
+    sha_end(&s, inner);
+    s = pads[1];
+    sha_add(&s, inner, 32);
+    sha_end(&s, out);
+}
+
+#define FIND_ASK "AMGT?\1"
+#define FIND_ANSWER "AMGT!\1"
+#define FIND_TAG 16    /* bytes of the HMAC that go on the wire */
+#define FIND_RATE 16   /* questions checked a second at most: a flood costs nothing much */
+
+static void finder_open(UWORD port)
+{
+    struct sockaddr_in addr;
+    LONG one = 1;
+
+    if ((finder = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+        return;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(finder, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        CloseSocket(finder);
+        finder = -1;
+        return;
+    }
+    IoctlSocket(finder, FIONBIO, (char *)&one);
+}
+
+/* One question off the UDP port, answered if it knows our key. */
+static void finder_answer(void)
+{
+    static struct sha pads[2];
+    static LONG pads_for = -1;  /* secret_len the pads were made with */
+    static ULONG second, count;
+    struct sockaddr_in from;
+    LONG len = sizeof(from), n, k;
+    UBYTE in[64], out[128], mac[32], diff = 0, *o;
+    ULONG lock, now = now_ms() / 1000;
+    char name[33];
+
+    n = recvfrom(finder, in, sizeof(in), 0, (struct sockaddr *)&from, AMIGENT_SOCKLEN(&len));
+    if (n != 6 + 16 + FIND_TAG || memcmp(in, FIND_ASK, 6) || !secret_len)
+        return;
+    if (now != second)
+        second = now, count = 0;
+    if (++count > FIND_RATE)
+        return;
+    if (pads_for != secret_len) {  /* the key is read once; a new one comes with a restart */
+        hmac_pads(secret, secret_len, pads);
+        pads_for = secret_len;
+    }
+    hmac(pads, in, 6 + 16, mac);
+    for (k = 0; k < FIND_TAG; k++)  /* the same work whatever matches */
+        diff |= mac[k] ^ in[6 + 16 + k];
+    if (diff)
+        return;
+    memcpy(out, FIND_ANSWER, 6);
+    memcpy(out + 6, in + 6, 16);
+    o = out + 22;
+    be16(o, plain_port), o += 2;
+    be16(o, tls_open ? plain_port + 1 : 0), o += 2;
+    *o++ = PROTOCOL_VERSION;
+    *o++ = tls_only ? 1 : 0;
+    lock = LockIBase(0);
+    be16(o, IntuitionBase->FirstScreen->Width), be16(o + 2, IntuitionBase->FirstScreen->Height);
+    UnlockIBase(lock);
+    o += 4;
+    if (gethostname(name, sizeof(name) - 1) != 0)
+        name[0] = 0;
+    name[sizeof(name) - 1] = 0;
+    *o = (UBYTE)strlen(name);
+    memcpy(o + 1, name, *o);
+    o += 1 + *o;
+    k = strlen(version + 15);  /* "1.8.0 (date)": the number up to the blank */
+    for (n = 0; n < k && version[15 + n] != ' '; n++)
+        ;
+    *o = (UBYTE)n;
+    memcpy(o + 1, version + 15, n);
+    o += 1 + n;
+    hmac(pads, out, o - out, mac);
+    memcpy(o, mac, FIND_TAG);
+    o += FIND_TAG;
+    sendto(finder, out, o - out, 0, (struct sockaddr *)&from, sizeof(from));
+}
+
 static LONG watch(fd_set *r, LONG top)
 {
     LONG i;
@@ -4053,6 +4581,11 @@ static LONG watch(fd_set *r, LONG top)
     FD_SET(listener, r);
     if (listener > top)
         top = listener;
+    if (finder >= 0) {
+        FD_SET(finder, r);
+        if (finder > top)
+            top = finder;
+    }
     for (i = 0; i < PENDING; i++) {
         if (pend[i].fd < 0 || pend[i].screen)
             continue;
@@ -4078,6 +4611,8 @@ static BOOL newcomers(fd_set *r)
             step(i);
     if (FD_ISSET(listener, r))
         accept_pending();
+    if (finder >= 0 && FD_ISSET(finder, r))
+        finder_answer();
     for (i = 0; i < PENDING; i++)
         if (pend[i].fd >= 0 && pend[i].screen)
             wants = TRUE;
@@ -13004,6 +13539,9 @@ static BOOL command(const UBYTE *c)
     switch (c[0]) {
     case CMD_FRAME:
         frame_level = c[1] & 16 ? 2 : c[1] & 8 ? 1 : 0;
+        /* full colour (32) replaces format 2, so it needs bits 2 and 4 */
+        pix_want = (c[1] & (2 | 4 | 32)) == (2 | 4 | 32) ? 3 : 1;
+        lossy_ok = pix_want == 3 && (c[1] & 64);
         if (c[1] & 2)
             return frame_planar(c[1] & 1, (c[1] & 4) != 0, x, y, w, h);
         return frame(c[1] & 1, x, y, w, h);
@@ -13039,9 +13577,16 @@ static BOOL command(const UBYTE *c)
     case CMD_FRAME_RGB:
         return frame_rgb(c[1] & 1, x, y, w, h);
     case CMD_UITREE:
-        return ui_tree((ULONG)x << 16 | y, (c[1] & 1) != 0, (c[1] & 2) != 0);
+        return ui_tree((ULONG)x << 16 | y, (c[1] & 1) != 0, (c[1] & 2) != 0, (c[1] & 6) == 6);
     case CMD_MENUS:
         return menus();
+    case CMD_WINDOW_BOX: {  /* x, y: the window's address; w, h: by how much, signed (arg 1: size) */
+        char why[200];
+        if (scr_kind != 'P' && !(c[1] & 2) && turn_gate(scr_who, scr_kind, why, sizeof(why)))
+            return reply(TURN_REFUSED);
+        mon_say('I', c[1] & 1 ? "size a window" : "move a window", NULL);
+        return window_box((ULONG)x << 16 | y, c[1] & 1, (WORD)w, (WORD)h);
+    }
     case CMD_CLIENT:
         client_id = (ULONG)x << 16 | y;
         return reply(client_id && owner == client_id ? 0 : 1);
@@ -13247,7 +13792,6 @@ int __SSL_pending(__reg("a6") struct Library *, __reg("a0") const SSL *s) = "\tj
 
 static struct Task *volatile tls_task;
 /* tls_ready, declared above: AmiSSL is open, hello flag 2 */
-static UWORD plain_port;
 static LONG tls_pumps;  /* under Forbid */
 static struct Task *pump_task[TLS_PUMPS];  /* under Forbid, for stop_tls() */
 static ULONG pump_addr[TLS_PUMPS], pump_since[TLS_PUMPS];  /* for CLIENTS */
@@ -14587,6 +15131,7 @@ int main(int argc, char **argv)
     }
     plain_port = port;
     if (!trial[0]) {
+        finder_open(port);
         rexx_open(port);
         if (!(LayersBase = OpenLibrary("layers.library", 37)))
             no_text = TRUE;
@@ -14645,6 +15190,8 @@ out:
             close_pending(i);
     if (listener >= 0)
         CloseSocket(listener);
+    if (finder >= 0)
+        CloseSocket(finder);
     /* Channels and runners run our code: wait until the last one is gone. */
     for (;;) {
         Forbid();

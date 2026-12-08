@@ -2,8 +2,9 @@
 
 amigentd sends chipset screens as bitplanes (FRAME arg 2, docs/PROTOCOL.md
 "planar"): no chunky conversion on a 7 MHz box, the PC does the c2p. Graphics
-cards come as RGB332 rows (format 2). Both are a Surface: rows of bytes, one
-set per plane, and one tile pipeline undoes what the Amiga did, step by step:
+cards come as RGB332 rows (format 2), or in full colour as three planes of red,
+green and blue (format 3). All are a Surface: rows of bytes, one set per
+plane, and one tile pipeline undoes what the Amiga did, step by step:
 
     unpack (raw, PackBits)  ->  undo the row XOR  ->  XOR with the partner
     (the old picture, maybe scrolled by dy)       or  look up the index
@@ -22,7 +23,21 @@ HAM, HAS_PALETTE, EHB = 1, 2, 4  # planar header flags
 PACKING = 3  # method bits 0-1: 0 raw, 1 PackBits, 2 PackBits of a delta
 RAW, PACKBITS, DELTA = 0, 1, 2
 ROW_XOR, SHIFTED, INDEXED = 4, 8, 16
+AS_332 = 64  # format 3: this tile came as RGB332, the client was busy
 KNOWN_METHODS = PACKING | ROW_XOR | SHIFTED | INDEXED
+
+
+def _q(v: int, top: int) -> int:
+    return (v * top + 127) // 255
+
+
+# RGB332 as amigentd makes it, a channel at a time, for bytes.translate:
+# red in bits 0-2, green in 3-5, blue in 6-7, each to the nearest level.
+TO_332 = (bytes(_q(v, 7) for v in range(256)), bytes(_q(v, 7) << 3 for v in range(256)),
+          bytes(_q(v, 3) << 6 for v in range(256)))
+# and back, as the PC has always spread the levels
+FROM_332 = (bytes((v & 7) * 255 // 7 for v in range(256)), bytes((v >> 3 & 7) * 255 // 7 for v in range(256)),
+            bytes((v >> 6 & 3) * 255 // 3 for v in range(256)))
 
 
 class PlanarError(ValueError):
@@ -84,6 +99,31 @@ def _index_table(colours: bytes, bits: int) -> list:
     mask = (1 << bits) - 1
     pad = colours.ljust(1 << bits, b"\0")
     return [bytes(pad[b >> (8 - bits * (i + 1)) & mask] for i in range(per)) for b in range(256)]
+
+
+def _indexed_rows(w: int, h: int, packing: int, row_xor: int, data: bytes, size: int) -> tuple[bytes, list]:
+    """u8 k, k colours of size bytes, then rows of 1, 2 or 4 bit indices, each
+    row on a fresh byte: the colours, and the index of each pixel."""
+    if packing == DELTA:
+        raise PlanarError("indexed tiles are never deltas")
+    k = data[0]
+    if not 1 <= k <= 16:
+        raise PlanarError(f"{k} colours in an indexed tile")
+    colours, data = data[1:1 + k * size], data[1 + k * size:]
+    bits = 1 if k <= 2 else 2 if k <= 4 else 4
+    row = (w * bits + 7) // 8
+    raw = _unpack(packing, data, row * h)
+    if row_xor:
+        raw = _undo_row_xor(raw, row)
+    table = _index_table(bytes(range(k)), bits)
+    index = b"".join(b"".join(map(table.__getitem__, raw[at:at + row]))[:w] for at in range(0, len(raw), row))
+    return colours, index
+
+
+def _join(a: bytes, b: bytes, c: bytes) -> bytes:
+    """Three byte strings whose bits don't overlap, ORed."""
+    n = len(a)
+    return (int.from_bytes(a, "big") | int.from_bytes(b, "big") | int.from_bytes(c, "big")).to_bytes(n, "big")
 
 
 class Surface:
@@ -173,20 +213,8 @@ class Chunky(Surface):
 
     def _indexed(self, w, h, packing, row_xor, data) -> bytes:
         """u8 k, k colours, then rows of 1, 2 or 4 bit indices, each row on a fresh byte."""
-        if packing == DELTA:
-            raise PlanarError("indexed tiles are never deltas")
-        k = data[0]
-        if not 1 <= k <= 16:
-            raise PlanarError(f"{k} colours in an indexed tile")
-        colours, data = data[1:1 + k], data[1 + k:]
-        bits = 1 if k <= 2 else 2 if k <= 4 else 4
-        row = (w * bits + 7) // 8
-        raw = _unpack(packing, data, row * h)
-        if row_xor:
-            raw = _undo_row_xor(raw, row)
-        table = _index_table(colours, bits)
-        return b"".join(b"".join(map(table.__getitem__, raw[at:at + row]))[:w]
-                        for at in range(0, len(raw), row))
+        colours, index = _indexed_rows(w, h, packing, row_xor, data, 1)
+        return index.translate(colours.ljust(256, b"\0"))
 
     def paint(self, x: int, y: int, w: int, h: int, pixels: bytes) -> None:
         """Plain RGB332 rows, as a classic frame's tile unpacks to."""
@@ -196,6 +224,66 @@ class Chunky(Surface):
         picture = Image.frombytes("P", (self.width, self.height), bytes(self.planes[0]))
         picture.putpalette(palette)
         return picture
+
+
+class Truecolour(Surface):
+    """Format 3: full colour, three planes of a byte a pixel, red, green, blue.
+
+    A tile with method bit 64 came as RGB332, the way format 2 sends it, while
+    the client was busy; a later frame sends it again in full colour. Its
+    partner for an XOR is the old picture made RGB332 the way amigentd does,
+    which is what amigentd compares against too."""
+
+    def __init__(self, width: int, height: int):
+        super().__init__(3, width, height, width)
+        self.rough: set = set()  # tiles that came as RGB332 and wait for their full colour
+
+    def span(self, x: int, w: int) -> tuple[int, int]:
+        return x, w
+
+    def apply(self, x: int, y: int, w: int, h: int, method: int, data: bytes) -> None:
+        if not method & AS_332:
+            super().apply(x, y, w, h, method, data)
+            self.rough.discard((x, y))
+            return
+        self.rough.add((x, y))
+        method &= ~AS_332
+        if method & ~KNOWN_METHODS or (method & PACKING) == 3:
+            raise PlanarError(f"RGB332 tile method {method} not known here")
+        packing = method & PACKING
+        n = w * h
+        dy = 0
+        if method & SHIFTED:
+            if packing != DELTA:
+                raise PlanarError("a shifted tile without a delta")
+            dy = struct.unpack(">h", data[:2])[0]
+            data = data[2:]
+        if method & INDEXED:
+            colours, index = _indexed_rows(w, h, packing, method & ROW_XOR, data, 1)
+            q = index.translate(colours.ljust(256, b"\0"))
+        else:
+            q = _unpack(packing, data, n)
+            if method & ROW_XOR:
+                q = _undo_row_xor(q, w)
+            if packing == DELTA:
+                old = self._partner(x, y, w, h, dy)
+                q = _xor(q, _join(*(old[p * n:(p + 1) * n].translate(TO_332[p]) for p in range(3))))
+        self._store(x, y, w, h, b"".join(q.translate(FROM_332[p]) for p in range(3)))
+
+    def _indexed(self, w, h, packing, row_xor, data) -> bytes:
+        """u8 k, k colours as red, green, blue, then the index rows; out plane after plane."""
+        colours, index = _indexed_rows(w, h, packing, row_xor, data, 3)
+        return b"".join(index.translate(colours[p::3].ljust(256, b"\0")) for p in range(3))
+
+    def image(self, x: int = 0, y: int = 0, w: int | None = None, h: int | None = None) -> Image.Image:
+        w = self.width - x if w is None else w
+        h = self.height - y if h is None else h
+        if (x, y, w, h) == (0, 0, self.width, self.height):
+            bands = [Image.frombytes("L", (w, h), bytes(p)) for p in self.planes]
+        else:
+            bands = [Image.frombytes("L", (w, h), b"".join(p[r * self.stride + x:r * self.stride + x + w]
+                                                          for r in range(y, y + h))) for p in self.planes]
+        return Image.merge("RGB", bands)
 
 
 def _layer(bit: int) -> list:

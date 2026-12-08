@@ -54,9 +54,30 @@ Versions follow [semver](https://semver.org). The number lives in
   mouse buttons already were.
 - The remote desktop's status bar shows the response: the time from a click or key
   press to the next change on the screen.
+- Graphics card screens come in full colour, in the remote desktop and in
+  `amiga_screenshot`, instead of 256 colours. A tile travels as three planes, red,
+  green and blue, with the same tricks as before (PackBits, XOR with the old tile,
+  scrolls, up to 16 colours as indices, deflate), so a desktop costs little more.
+  The remote desktop chooses in the status bar or the ⋯ menu: *Automatic* sends
+  parts with many colours as RGB332 while someone works over a slow line and makes
+  them exact once the screen is still (the chip shows how far), *Always exact*, or
+  *Economical* with 256 colours. Without 2 MB to spare for it the Amiga sends 256
+  colours, and the chip says so.
+- Windows dragged in the remote desktop: an outline follows the mouse, and the
+  window moves or changes size on the Amiga once, when the button comes up. Over a
+  slow line a window no longer crawls across the screen picture by picture. Esc lets
+  go without moving it; a click on a title bar stays a click.
+- `amiga_window` moves or resizes a window in one step, by its id or title.
+- A moved Amiga is found by its key: amigentd answers on its UDP port only a
+  question made with its key, and proves in its answer that it holds it
+  (HMAC-SHA-256). The key never leaves the PC and other computers get no answer.
+  The search used to send the key to every amigentd on the network that asked
+  for one; for an amigentd from 1.8.0 on it no longer does. *Manage Amigas… →
+  Search the network* asks for every saved Amiga at once.
 - amigentd speaks protocol 7: HANDS (58), status `3` for "not your turn", and
-  `h` = 1 on input from a person. Older PCs and older amigentds keep working
-  together as before.
+  `h` = 1 on input from a person; FRAME arg bits 32 and 64 with format 3, UITREE
+  arg 6 with window limits and system gadgets, WINDOW_BOX (59), and the UDP
+  question. Older PCs and older amigentds keep working together as before.
 - `bin/amigentd.080`, the build for a Vampire's 68080, is current again; it had stayed
   at 1.4.0. A release is now refused when any prebuilt Amiga program is not built from
   the current source (`src/native/amiga/BUILT.txt`, `scripts/binaries_current.py`).

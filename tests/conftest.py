@@ -25,6 +25,7 @@ def private_config(tmp_path, monkeypatch):
     monkeypatch.setattr(secret, "FOLDER", folder)
     monkeypatch.setattr(tls, "FOLDER", folder)
     monkeypatch.setattr(machines, "scan", lambda: [])
+    monkeypatch.setattr(machines.finder, "search", lambda keys, **kw: [])  # no UDP questions either
     monkeypatch.delenv("AMIGENT_HOST", raising=False)
     machines._searched.clear()
     return folder
