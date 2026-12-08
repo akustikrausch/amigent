@@ -79,11 +79,11 @@ class ReadOnlyRefused(AmigaError):
                          "list and was not sent", READ_ONLY_CODE)
 
 
-def read_only_allows(protocol: int, cmd: int) -> bool:
+def read_only_allows(protocol: int, cmd: int, arg: int = 0) -> bool:
     if cmd in READ_ONLY_COMMANDS:
         return True
     if protocol >= turns.HANDS_PROTOCOL and cmd == turns.HANDS:
-        return True  # naming a connection and asking whose turn it is change nothing
+        return arg in (turns.ASK, turns.NAME)  # naming and asking change nothing; taking a turn does
     return protocol >= LOADED_PROTOCOL and cmd in READ_ONLY_COMMANDS_6
 
 
@@ -495,13 +495,13 @@ class AmigaChannel(VolumeFlush):
             n -= piece
         return b"".join(parts)
 
-    def _allow(self, cmd: int) -> None:
-        if self.read_only and not read_only_allows(self.protocol, cmd):
+    def _allow(self, cmd: int, arg: int = 0) -> None:
+        if self.read_only and not read_only_allows(self.protocol, cmd, arg):
             raise ReadOnlyRefused(cmd)
 
     def _header(self, cmd: int, arg: int = 0, x: int = 0, y: int = 0, w: int = 0, h: int = 0) -> None:
         assert self._sock
-        self._allow(cmd)
+        self._allow(cmd, arg)
         self._sock.sendall(struct.pack(">BBHHHH", cmd, arg, x, y, w, h))
 
     def _send(self, data: bytes) -> None:
@@ -519,7 +519,7 @@ class AmigaChannel(VolumeFlush):
 
     def _put(self, req: Request) -> None:
         """Fire one request at the Amiga without waiting for its answer."""
-        self._allow(req.cmd)
+        self._allow(req.cmd, req.arg)
         if self.pacer and req.cmd in (READ, WRITE):
             self.pacer.gate()  # a pause falls between requests, never inside one
         raw = req.path.encode(ENCODING)
@@ -611,7 +611,7 @@ class AmigaChannel(VolumeFlush):
         if not self._sock:
             self.connect()
         for req in requests:  # all or nothing: a refusal halfway would leave answers in flight
-            self._allow(req.cmd)
+            self._allow(req.cmd, req.arg)
         results: list = [None] * len(requests)
         asked = [0.0] * len(requests)
         sent = got = 0

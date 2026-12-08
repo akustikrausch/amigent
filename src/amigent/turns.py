@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import os
 import socket
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from .errors import AmigaError
@@ -29,6 +31,34 @@ KIND_WORDS = {"A": "agent", "P": "person", "S": "script on the Amiga", "-": "unn
 
 _name = ""
 _kind = AGENT
+_local = threading.local()
+
+
+def sleep(seconds: float) -> None:
+    """Wait for a turn or for the person. A caller that holds a lock on this PC
+    lets it go meanwhile (see letting_go), so other agents can look and the
+    remote desktop keeps its picture."""
+    hook = getattr(_local, "sleep", None)
+    (hook or time.sleep)(seconds)
+
+
+@contextmanager
+def letting_go(release, acquire):
+    """While waiting inside the with-block, release() before and acquire() after each sleep."""
+    old = getattr(_local, "sleep", None)
+
+    def pause(seconds: float) -> None:
+        release()
+        try:
+            time.sleep(seconds)
+        finally:
+            acquire()
+
+    _local.sleep = pause
+    try:
+        yield
+    finally:
+        _local.sleep = old
 
 
 def set_identity(name: str = "", kind: str = AGENT) -> None:
@@ -43,7 +73,7 @@ def identity() -> tuple[str, str]:
     name = os.environ.get("AMIGENT_NAME", "").strip() or _name
     if not name:
         what = "Remote desktop" if _kind == PERSON else "AI agent"
-        name = f"{what} on {socket.gethostname().split('.')[0]} ({os.getpid() % 10000})"
+        name = f"{what} on {socket.gethostname().split('.')[0]} ({os.getpid()})"
     clean = " ".join(name.replace("\t", " ").split())
     return clean[:NAME_MAX], _kind
 
@@ -67,6 +97,10 @@ class TurnRefused(AmigaError):
         """person, handsoff, busy or taken: the first word of amigentd's text."""
         text = str(self)
         return text.split(":", 1)[0] if ":" in text.split(" ", 1)[0] else "busy"
+
+    def passing(self) -> bool:
+        """A refusal that goes away by itself: the person was busy a moment ago."""
+        return self.reason == "person" or bool(getattr(self, "transient", False))
 
     def wait_hint(self) -> float:
         """For "person": the seconds amigentd named, else 0."""
@@ -167,7 +201,7 @@ def take(channel, seconds: int = 0, priority: int = 50, why: str = "", wait: boo
             if wait and report.state != "turn":
                 channel.hands(LEAVE)
             return report
-        time.sleep(poll)
+        sleep(poll)
 
 
 def patient(call, patience: float = PERSON_PATIENCE):
@@ -177,6 +211,6 @@ def patient(call, patience: float = PERSON_PATIENCE):
         try:
             return call()
         except TurnRefused as e:
-            if e.reason != "person" or time.monotonic() >= end:
+            if not e.passing() or time.monotonic() >= end:
                 raise
-            time.sleep(min(max(e.wait_hint(), 1.0), 5.0, max(end - time.monotonic(), 0.1)))
+            sleep(min(max(e.wait_hint(), 1.0), 5.0, max(end - time.monotonic(), 0.1)))

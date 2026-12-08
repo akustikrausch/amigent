@@ -1176,7 +1176,7 @@ settings and menu entries; see
 | `AMIGENT_GDB` | | `host:port` of WinUAE's GDB server, when not set as `"gdb"` in `amigas.json` |
 | `AMIGENT_WINUAE` | | WinUAE's program, when not set as `"winuae"` in `amigas.json` |
 | `AMIGENT_NO_UPDATE_CHECK` | | `1` stops looking for new releases (also `python -m amigent.update off`) |
-| `AMIGENT_POWER_STATE_CMD` | `AMIGENT_POWER_CMD` with `state` | a command whose last line says the power state, noted with a hang by `amiga_watchdog` |
+| `AMIGENT_POWER_STATE_CMD` | none | a command whose last line says the power state, noted with a hang by `amiga_watchdog` |
 | `AMIGENT_NAME` | `AI agent on <PC> (<number>)` | the name this agent's connections give amigentd, shown to others waiting for a turn |
 
 An Amiga's entry in `amigas.json` can also hold `"gdb"`, `"winuae"`,

@@ -535,12 +535,17 @@ class Amigentd:
 
     def _refused(self) -> turns.TurnRefused:
         """Mouse and keys answered 3: ask amigentd why, in words."""
+        transient = False
         try:
             report = self._hands(turns.ASK)
             text = report.message or "busy: not this connection's turn"
+            # Free again by the time we asked: the person's moment is over, so try again.
+            transient = not report.message and report.state in ("free", "turn")
         except (OSError, AmigentdError):
             text = "busy: not this connection's turn"
-        return turns.TurnRefused(text, turns.REFUSED)
+        err = turns.TurnRefused(text, turns.REFUSED)
+        err.transient = transient
+        return err
 
     def _ok(self, *args) -> None:
         def call():
@@ -735,17 +740,19 @@ class Amigentd:
         self.move(x1, y1)
         time.sleep(0.05)
         self.button(button, True)
-        time.sleep(0.1)
-        if relative is False:
-            self.move(x2, y2)
-        else:
-            self.walk_relative(dx, dy)
+        try:
+            time.sleep(0.1)
+            if relative is False:
+                self.move(x2, y2)
+            else:
+                self.walk_relative(dx, dy)
+                time.sleep(0.05)
+                at = self.pointer()
+                if relative is None and (at is None or abs(at[0] - x2) > 1 or abs(at[1] - y2) > 1):
+                    self.move(x2, y2)  # icons and menus go by where the pointer is
             time.sleep(0.05)
-            at = self.pointer()
-            if relative is None and (at is None or abs(at[0] - x2) > 1 or abs(at[1] - y2) > 1):
-                self.move(x2, y2)  # icons and menus go by where the pointer is
-        time.sleep(0.05)
-        self.button(button, False)
+        finally:
+            self.button(button, False)  # letting go is always allowed, also when a move was refused
 
     def calibrate_walk(self, x: int, y: int, dx: int, dy: int, rounds: int = 3) -> tuple[int, int]:
         """The distance to walk so that the pointer really covers dx, dy.
@@ -1018,10 +1025,12 @@ class Amigentd:
             try:
                 start += self._retry(call)
             except turns.TurnRefused as e:  # the person came in halfway: wait, then go on from there
-                if e.reason != "person" or time.monotonic() > patience:
-                    raise
                 start += getattr(e, "done", 0)
-                time.sleep(min(max(e.wait_hint(), 1.0), 5.0))
+                if not e.passing() or time.monotonic() > patience:
+                    typed = sum(1 for c, a, *_ in commands[:start] if c == CMD_CHAR or a == 0)
+                    raise turns.TurnRefused(f"{e}. {typed} of {len(text)} characters were typed; "
+                                            f"type only the rest", e.code) from None
+                turns.sleep(min(max(e.wait_hint(), 1.0), 5.0))
 
     def press(self, combo: str) -> None:
         """Press a combination such as 'lamiga+n', 'return' or 'shift+f1'."""

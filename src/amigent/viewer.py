@@ -1453,7 +1453,9 @@ def _main() -> None:
 
 
 def main() -> None:
+    from . import turns
     from .roster import RegistryError
+    turns.set_identity(kind=turns.PERSON)  # this process is a remote desktop: its connections are a person's
     try:
         _main()
     except RegistryError as e:  # a damaged amigas.json: say what is wrong, not a traceback

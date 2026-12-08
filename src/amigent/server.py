@@ -6,11 +6,13 @@ import asyncio
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from mcp.server.fastmcp import FastMCP, Image as McpImage
@@ -376,12 +378,37 @@ def amiga_machines() -> str:
 
 def _exclusive():
     """Serialise access across all amigent processes and threads on this PC."""
-    return locks.machine(_session().lock_file)
+    return _letting_go(lambda: locks.machine(_session().lock_file))
 
 
 def _screen_lock():
     """The screen service has its own lock, so the viewer keeps running during commands."""
-    return locks.machine(_session().lock_file, screen=True)
+    return _letting_go(lambda: locks.machine(_session().lock_file, screen=True))
+
+
+@contextmanager
+def _letting_go(make):
+    """Hold a lock; while waiting for a turn or for the person (turns.sleep) let it
+    go, so other agents can look and the remote desktop keeps its picture."""
+    held = [make(), False]
+    held[0].__enter__()
+    held[1] = True
+
+    def release():
+        held[1] = False
+        held[0].__exit__(None, None, None)
+
+    def acquire():
+        held[0] = make()
+        held[0].__enter__()
+        held[1] = True
+
+    try:
+        with turns.letting_go(release, acquire):
+            yield
+    finally:
+        if held[1]:
+            held[0].__exit__(None, None, None)
 
 
 def _with_ctl(fn):
@@ -882,6 +909,9 @@ def amiga_break(command: str = "", signal: str = "C", job: int = 0) -> str:
     return f"sent Ctrl-{signal.upper()} to {wanted} (process {', '.join(hits)})"
 
 
+_REXX_NUMBER = itertools.count(1)
+
+
 @mcp.tool()
 def amiga_arexx(program: str, port: str = "") -> str:
     """Run ARexx on the Amiga and return rc and output.
@@ -900,9 +930,13 @@ def amiga_arexx(program: str, port: str = "") -> str:
     else:
         script = program if program.lstrip().startswith("/*") else f"/* amigent */\n{program}\n"
     # script and rx in one batch: one round trip instead of two
-    wrote, result = _with_ctl(lambda: perform(_session().ctl, [
-        Request.write("RAM:amigent.rexx", script.encode("iso-8859-1")),
-        Request.exec("rx RAM:amigent.rexx", timeout=60)]))
+    # A name of its own: on a shared Amiga a refused write must not leave rx
+    # running the script another agent wrote a moment ago.
+    path = f"RAM:amigent-{os.getpid()}-{next(_REXX_NUMBER)}.rexx"
+    wrote, result, _ = _with_ctl(lambda: perform(_session().ctl, [
+        Request.write(path, script.encode("iso-8859-1")),
+        Request.exec(f"rx {path}", timeout=60),
+        Request.exec(f"Delete >NIL: {path} QUIET")]))
     for answer in (wrote, result):
         if isinstance(answer, AmigaError):
             raise answer
@@ -1058,11 +1092,15 @@ def _start_job(command: str, title: str = "") -> int:
     answers = _with_ctl(lambda: perform(_session().ctl, extra + [
         Request.write(_job_file(number, "cmd"), (title or "; ".join(lines)).encode("iso-8859-1", "replace")),
         Request.write(out, b""),
-        Request.write(_job_file(number, "script"), script.encode("iso-8859-1")),
-        Request.exec(f"Run >{cli} Execute {_job_file(number, 'script')}")]))
+        Request.write(_job_file(number, "script"), script.encode("iso-8859-1"))]))
     for answer in answers:
         if isinstance(answer, AmigaError):
             raise answer
+    # Started only once every file is there: on a shared Amiga a refused write
+    # must not leave Execute running an older script of the same number.
+    started = _with_ctl(lambda: perform(_session().ctl, [Request.exec(f"Run >{cli} Execute {_job_file(number, 'script')}")]))
+    if isinstance(started[0], AmigaError):
+        raise started[0]
     _session().last_started = command
     return number
 
@@ -2537,7 +2575,8 @@ def amiga_watchdog(action: str = "start", every: float = 2, keep: int = 30, sile
 
         dog = blackbox.Watchdog(str(session.host), grab, every=max(0.5, min(every, 60)),
                                 keep=max(1, min(int(keep), 300)), silent=max(2, min(silent, 600)),
-                                on_hang=hang, on_back=back)
+                                on_hang=hang, on_back=back,
+                                power=blackbox.power_state if _process_target() else None)
         session.watchdog = dog
         dog.start()
         return [f"watching {name}: a picture every {dog.every:g} s, the last {dog.frames.maxlen} kept; "
@@ -5209,6 +5248,8 @@ def _turn_for(steps: list) -> bool:
     """On a shared Amiga (amigentd 1.8.0) a sequence holds a short turn, so another
     agent's clicks cannot land in the middle of it. True if one was taken here."""
     ctl = _session().ctl
+    if getattr(ctl, "read_only", False):
+        return False  # a read-only session takes no turns
     try:
         if not ctl.connected:
             _with_ctl(lambda: None)

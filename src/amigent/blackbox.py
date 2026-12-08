@@ -36,11 +36,12 @@ def folder(host: str) -> Path:
 
 
 def power_state() -> str:
-    """What AMIGENT_POWER_STATE_CMD (or AMIGENT_POWER_CMD with "state") says; "" when unknown."""
+    """What AMIGENT_POWER_STATE_CMD says; "" when it is not set or fails.
+
+    Only this variable: AMIGENT_POWER_CMD takes on or off, and a script written
+    for that could switch the Amiga off when asked anything else."""
     command = os.environ.get("AMIGENT_POWER_STATE_CMD")
     args = shlex.split(command) if command else []
-    if not args and os.environ.get("AMIGENT_POWER_CMD"):
-        args = [*shlex.split(os.environ["AMIGENT_POWER_CMD"]), "state"]
     if not args:
         return ""
     try:
@@ -62,11 +63,11 @@ class Watchdog:
     """grab() returns a PIL picture or raises; on_hang(record) and on_back(record, seconds) tell."""
 
     def __init__(self, host: str, grab, every: float = EVERY, keep: int = KEEP, silent: float = SILENT,
-                 on_hang=None, on_back=None, clock=time.time):
+                 on_hang=None, on_back=None, clock=time.time, power=power_state):
         self.host, self.grab = host, grab
         self.every, self.silent = max(0.5, every), max(2.0, silent)
         self.frames: deque = deque(maxlen=max(1, keep))
-        self.on_hang, self.on_back, self.clock = on_hang, on_back, clock
+        self.on_hang, self.on_back, self.clock, self.power = on_hang, on_back, clock, power
         self.last_ok = 0.0
         self.last_error = ""
         self.down: Path | None = None
@@ -76,9 +77,9 @@ class Watchdog:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
+        if self._thread and self._thread.is_alive() and not self._stop.is_set():
             return
-        self._stop.clear()
+        self._stop = threading.Event()  # an old thread still in grab() keeps its own, set one
         self._thread = threading.Thread(target=self._run, name=f"amigent watchdog {self.host}", daemon=True)
         self._thread.start()
 
@@ -90,9 +91,13 @@ class Watchdog:
         return bool(self._thread and self._thread.is_alive() and not self._stop.is_set())
 
     def _run(self) -> None:
-        while not self._stop.is_set():
-            self.step()
-            self._stop.wait(self.every)
+        stop = self._stop
+        while not stop.is_set():
+            try:
+                self.step()
+            except Exception as e:  # noqa: BLE001 - a full disk or a failed notice must not end the watch
+                self.last_error = f"watchdog: {e}"[:300]
+            stop.wait(self.every)
 
     def step(self) -> None:
         now = self.clock()
@@ -126,7 +131,7 @@ class Watchdog:
             names.append(name)
         self._note(where, {"machine": self.host, "last_answer": _iso(self.last_ok), "noticed": _iso(now),
                            "silent_seconds": round(now - self.last_ok), "error": self.last_error,
-                           "power": power_state(), "pictures": names})
+                           "power": self.power() if self.power else "", "pictures": names})
         self.records.append(where)
         return where
 

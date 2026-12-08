@@ -77,3 +77,26 @@ def test_a_failure_before_the_first_answer_is_not_a_hang(private_config, monkeyp
         dog.step()
         clock.t += 5
     assert dog.records == []
+
+
+def test_the_on_off_power_command_is_never_asked_for_a_state(monkeypatch, tmp_path):
+    """A script made for on and off could switch the Amiga off when asked anything else."""
+    flag = tmp_path / "called"
+    monkeypatch.delenv("AMIGENT_POWER_STATE_CMD", raising=False)
+    monkeypatch.setenv("AMIGENT_POWER_CMD", f"touch {flag}")
+    assert blackbox.power_state() == "" and not flag.exists()
+
+
+def test_a_failing_record_does_not_end_the_watch(monkeypatch, private_config):
+    monkeypatch.setattr(blackbox.paths, "FOLDER", private_config)
+    dog = blackbox.Watchdog("X", lambda: None, every=0.5)
+
+    def broken():
+        raise OSError("disk full")
+
+    dog.step = broken
+    dog.start()
+    import time
+    time.sleep(1.2)
+    assert dog.running and "disk full" in dog.last_error
+    dog.stop()
