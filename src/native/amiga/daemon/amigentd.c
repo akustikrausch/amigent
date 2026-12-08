@@ -562,8 +562,8 @@ static void hw_buttons(UBYTE mask)
                 FreePotBits(pot_bits);
             pot_bits = 0;
         }
-    if (pot_bits)
-        WritePotgo(mask & 2 ? 0x0800 : 0, POT_RIGHT);
+    if (pot_bits)  /* let go: OUTLY and DATLY set, as the system keeps POTGO ($FF00) */
+        WritePotgo(mask & 2 ? 0x0800 : POT_RIGHT, POT_RIGHT);
     own_until = now_ms() + 300;  /* gameport's event from these pins is ours */
     hw_down = mask;
 }
@@ -573,7 +573,7 @@ static void hw_release(void)
     if (hw_down)
         hw_buttons(0);
     if (pot_bits) {
-        WritePotgo(0, POT_RIGHT);
+        WritePotgo(POT_RIGHT, POT_RIGHT);
         FreePotBits(pot_bits);
         pot_bits = 0;
     }
@@ -12172,6 +12172,8 @@ static BOOL skip_payload(struct link *l, const UBYTE *c)
     return !n || l_skip(l, n, IO_SECONDS);
 }
 
+static void cx_wake(void);
+
 static void set_hands_off(BOOL on, const char *by)
 {
     char line[NOTICE_TEXT + 1];
@@ -12179,6 +12181,8 @@ static void set_hands_off(BOOL on, const char *by)
     Forbid();
     hands_off = on;
     Permit();
+    if (!on && strcmp(by, "Exchange") != 0)
+        cx_wake();  /* made inactive in Exchange, let go elsewhere: Exchange shows it active again */
     mon_say('C', on ? "hands off by" : "hands on again by", by);
     if (!on) {
         strcpy(line, "The AI agents may go on.");
@@ -12215,10 +12219,11 @@ static void hands_parse(char *payload, char **name, UBYTE *kind, char **why)
 /* The answer to every HANDS: who has the turn, the line, hands off, the person. */
 static void turn_report(struct text *t, const char *who, LONG status, const char *msg)
 {
-    ULONG now = now_ms();
+    ULONG now;
     LONG i, place;
 
     Forbid();
+    now = now_ms();  /* inside: the input handler may set person_ms just before */
     turn_expire(now);
     place = who[0] ? turn_place(who) : 0;
     t_str(t, (const UBYTE *)"you", FALSE);
@@ -12425,6 +12430,12 @@ static void cx_close(void)
     CxBase = NULL;
 }
 
+static void cx_wake(void)
+{
+    if (cx_broker)
+        ActivateCxObj(cx_broker, 1);
+}
+
 static void cx_open(void)
 {
     static char descr[48];
@@ -12464,8 +12475,10 @@ static void cx_open(void)
             AttachCxObj(hot, tell);
         if (eat)
             AttachCxObj(hot, eat);
-        AttachCxObj(cx_broker, hot);
-        if (!tell || !eat || CxObjError(hot)) {
+        if (tell && eat && !CxObjError(hot))
+            AttachCxObj(cx_broker, hot);
+        else {  /* half a hotkey would swallow the keys and tell nobody */
+            DeleteCxObjAll(hot);  /* takes tell and eat along when they were made */
             mon_say('E', "HANDSKEY not understood:", hands_key);
             hands_key[0] = 0;
         }
@@ -12831,10 +12844,11 @@ static UBYTE do_input(const UBYTE *c)
 
     /* A person at the remote desktop marks its input with h = 1 (INPUT_PERSON),
      * as the viewer may share one connection with an agent. Letting go of
-     * buttons and keys is always allowed, so nothing stays pressed. */
+     * buttons and keys is always allowed, so nothing stays pressed: a BUTTON
+     * that presses nothing new (3 to 1 lets go of the right one) passes. */
     BOOL person = scr_kind == 'P' || (c[8] << 8 | c[9]) == INPUT_PERSON;
 
-    if (!person && !(c[0] == CMD_BUTTON && !(c[1] & 7)) && !(c[0] == CMD_RAWKEY && !(c[1] & 1)) &&
+    if (!person && !(c[0] == CMD_BUTTON && !((c[1] & 7) & ~mon_b)) && !(c[0] == CMD_RAWKEY && !(c[1] & 1)) &&
         turn_gate(scr_who, scr_kind, why, sizeof(why)))
         return TURN_REFUSED;
     input_ms = now_ms();
@@ -12955,9 +12969,12 @@ static BOOL command(const UBYTE *c)
     case CMD_PING:
         return reply(0);
     case CMD_PUT:
-        return put_file(x, (ULONG)w << 16 | h);
-    case CMD_RUN:
-        return run_command(x);
+    case CMD_RUN: {  /* they write and run as a channel's WRITE and EXEC do: same turns */
+        char why[200];
+        if (scr_kind != 'P' && turn_gate(scr_who, scr_kind, why, sizeof(why)))
+            return skip(x) && (c[0] != CMD_PUT || skip((ULONG)w << 16 | h)) && reply(TURN_REFUSED);
+        return c[0] == CMD_PUT ? put_file(x, (ULONG)w << 16 | h) : run_command(x);
+    }
     case CMD_SETUP_END:
         setup_mode = FALSE;
         return reply(0);
@@ -13928,8 +13945,9 @@ static void rexx_messages(void)
             while (*p == ' ' || *p == '\t')
                 p++;
             if (dbg_ring) {
+                LONG n;  /* 256 at most: interrupts are off meanwhile */
                 Disable();
-                for (; *p; p++)
+                for (n = 0; *p && n < 256; p++, n++)
                     dbg_ring[dbg_total++ & (DBG_SIZE - 1)] = *p;
                 dbg_ring[dbg_total++ & (DBG_SIZE - 1)] = '\n';
                 Enable();
@@ -13996,6 +14014,72 @@ static void keep_sum(void)
     SysBase->KickCheckSum = (APTR)SumKickData();
 }
 
+/* Did exec give the block back at boot? Memory that an expansion adds after
+ * exec went through the KickMem list (or one that refused it) keeps the old
+ * bytes, magic and all, while being free: then no chunk of free memory may lie
+ * in it. Callers hold Forbid. */
+static BOOL keep_owned(const struct keep *k, ULONG size)
+{
+    struct MemHeader *mh;
+    struct MemChunk *mc;
+    ULONG lo = (ULONG)k, hi = lo + size, n;
+
+    for (mh = (struct MemHeader *)SysBase->MemList.lh_Head; mh->mh_Node.ln_Succ;
+         mh = (struct MemHeader *)mh->mh_Node.ln_Succ) {
+        if (lo < (ULONG)mh->mh_Lower || hi > (ULONG)mh->mh_Upper)
+            continue;
+        for (mc = mh->mh_First, n = 0; mc && n < 200000; mc = mc->mc_Next, n++)
+            if ((ULONG)mc < hi && (ULONG)mc + mc->mc_Bytes > lo)
+                return FALSE;
+        return n < 200000;
+    }
+    return FALSE;
+}
+
+/* Takes the block off exec's list; frees it only when it is really ours. */
+static void keep_drop(struct keep *k, BOOL owned)
+{
+    struct MemList **at;
+    LONG i;
+
+    Forbid();
+    for (at = (struct MemList **)&SysBase->KickMemPtr, i = 0; *at && i < 64;
+         at = (struct MemList **)&(*at)->ml_Node.ln_Succ, i++) {
+        if (((ULONG)*at & 1) || !TypeOfMem(*at))
+            break;
+        if (*at == &k->ml) {
+            *at = (struct MemList *)k->ml.ml_Node.ln_Succ;
+            break;
+        }
+    }
+    keep_sum();
+    Permit();
+    if (owned)
+        FreeMem(k, k->ml.ml_ME[0].me_Length);
+}
+
+/* The flight ring from before a crash is read only when its numbers make sense. */
+static BOOL keep_ring_ok(struct fl_ring *r)
+{
+    LONG i;
+
+    if (r->head < 0 || r->head >= FL_RING || r->count < 0 || r->count > FL_RING)
+        return FALSE;
+    for (i = 0; i < FL_RING; i++) {
+        struct fl_snap *s = &r->snap[i];
+        LONG j;
+
+        if (s->ntasks > FL_TASKS)
+            return FALSE;
+        s->front[sizeof(s->front) - 1] = s->active[sizeof(s->active) - 1] = 0;
+        s->last[sizeof(s->last) - 1] = s->devices[sizeof(s->devices) - 1] = 0;
+        s->stuck[sizeof(s->stuck) - 1] = 0;
+        for (j = 0; j < FL_TASKS; j++)
+            s->tasks[j].name[FL_NAME - 1] = 0;
+    }
+    return TRUE;
+}
+
 static void keep_open(void)
 {
     struct MemList *ml;
@@ -14019,16 +14103,23 @@ static void keep_open(void)
             break;
         }
     }
-    Permit();
+    if (k && !keep_owned(k, ml->ml_ME[0].me_Length)) {
+        Permit();
+        keep_drop(k, FALSE);  /* exec did not give it back: not ours to touch */
+        k = NULL;
+    } else
+        Permit();
     if (k && (k->magic != KEEP_MAGIC || k->version != KEEP_VERSION || k->size != sizeof(*k))) {
-        keep = k;   /* an older amigentd's: let it go, then make our own */
-        keep_close();
+        keep_drop(k, TRUE);   /* an older amigentd's: let it go, then make our own */
         k = NULL;
     }
     if (k) {
         keep = k;
         keep_reused = TRUE;
         k->starts++;
+        k->dbg_bytes &= 0x7FFFFFFFUL;
+        if (!keep_ring_ok(&k->ring))
+            k->ring.count = 0;
         if (k->ring.count) {  /* the snapshots from before, as the file would have them */
             struct text t = {0};
 
@@ -14045,12 +14136,14 @@ static void keep_open(void)
                 fl_before_len = t.len;
             } else
                 FreeVec(t.buf);
-            memset(&k->ring, 0, sizeof(k->ring));
         }
+        memset(&k->ring, 0, sizeof(k->ring));
         for (i = 0; mark[i]; i++)
             k->dbg[k->dbg_bytes++ & (DBG_SIZE - 1)] = (UBYTE)mark[i];
     } else {
-        if (!(k = AllocMem(sizeof(*k), MEMF_PUBLIC | MEMF_CLEAR)))
+        /* Memory exec can hand out again before expansions add theirs. */
+        if (!(k = AllocMem(sizeof(*k), MEMF_PUBLIC | MEMF_CLEAR |
+                                       (SysBase->LibNode.lib_Version >= 39 ? MEMF_KICK : MEMF_CHIP))))
             return;
         k->ml.ml_Node.ln_Type = NT_MEMORY;
         strcpy(k->name, "amigentd keep");
@@ -14077,19 +14170,9 @@ static void keep_open(void)
 /* Off exec's list, and freed: nothing of ours runs any more. */
 static void keep_close(void)
 {
-    struct MemList **at;
-
     if (!keep)
         return;
-    Forbid();
-    for (at = (struct MemList **)&SysBase->KickMemPtr; *at; at = (struct MemList **)&(*at)->ml_Node.ln_Succ)
-        if (*at == &keep->ml) {
-            *at = (struct MemList *)keep->ml.ml_Node.ln_Succ;
-            break;
-        }
-    keep_sum();
-    Permit();
-    FreeMem(keep, keep->size ? keep->size : sizeof(*keep));
+    keep_drop(keep, TRUE);
     keep = NULL;
     keep_dbg = NULL;
     dbg_count = &dbg_own_total;

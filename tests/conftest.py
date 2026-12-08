@@ -43,3 +43,12 @@ def machine_session(private_config, monkeypatch):
             ctl.close()
         screen.close()
         session.lookout._pool.shutdown(wait=True)
+
+
+@pytest.fixture(autouse=True)
+def _agent_identity():
+    """amigent-viewer's main() names its process a person; no test leaks that to the next."""
+    from amigent import turns
+    turns.set_identity()
+    yield
+    turns.set_identity()

@@ -419,10 +419,11 @@ int main(int argc, char **argv)
             while ((im = GT_GetIMsg(win->UserPort))) {
                 ULONG cls = im->Class;
                 UWORD code = im->Code;
+                UWORD gid = cls == IDCMP_GADGETUP ? ((struct Gadget *)im->IAddress)->GadgetID : 0;
                 GT_ReplyIMsg(im);
                 if (cls == IDCMP_CLOSEWINDOW || (cls == IDCMP_VANILLAKEY && (code == 27 || code == 'q')))
                     done = TRUE;
-                else if ((cls == IDCMP_GADGETUP || (cls == IDCMP_VANILLAKEY && (code | 0x20) == 'h')) &&
+                else if (((cls == IDCMP_GADGETUP && gid == 2) || (cls == IDCMP_VANILLAKEY && (code | 0x20) == 'h')) &&
                          turns_known) {
                     char answer[16];
                     ask(hands_off ? "HANDSON" : "HANDSOFF", answer, sizeof(answer));
