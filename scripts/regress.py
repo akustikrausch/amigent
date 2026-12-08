@@ -151,8 +151,12 @@ class Run:
         time.sleep(2.5)
         early = self.s.amiga_job_output(number, 0)
         assert "rwed" in early and "omega" not in early and "still running" in early, early[-300:]
-        time.sleep(6)
-        late = self.s.amiga_job_output(number)
+        end = time.monotonic() + 40  # a busy or throttled Amiga lists SYS:C slowly
+        while True:
+            time.sleep(2)
+            late = self.s.amiga_job_output(number)
+            if "ended" in late or time.monotonic() > end:
+                break
         assert "omega" in late and "ended" in late, late[-300:]
         return "output of a running job read while it ran"
 
