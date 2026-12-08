@@ -236,6 +236,8 @@
  "st_screen": "Screen",
  "st_link": "Link",
  "st_ping": "Ping",
+ "st_lag": "Response",
+ "st_lag_title": "From a click or key to the next change on the screen",
  "st_free": "Free",
  "status_open": "Connection details",
  "tab_mouse": "Mouse & games",

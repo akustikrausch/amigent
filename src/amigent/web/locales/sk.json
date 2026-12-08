@@ -237,6 +237,8 @@
  "st_screen": "Obrazovka",
  "st_link": "Linka",
  "st_ping": "Ping",
+ "st_lag": "Odozva",
+ "st_lag_title": "Od kliknutia alebo klávesu po ďalšiu zmenu obrazu",
  "st_free": "Voľné",
  "status_open": "Podrobnosti o pripojení",
  "tab_mouse": "Myš a hry",

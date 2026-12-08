@@ -237,6 +237,8 @@
  "st_screen": "Képernyő",
  "st_link": "Kapcsolat",
  "st_ping": "Ping",
+ "st_lag": "Válasz",
+ "st_lag_title": "A kattintástól vagy billentyűtől a kép következő változásáig",
  "st_free": "Szabad",
  "status_open": "A kapcsolat részletei",
  "tab_mouse": "Egér és játékok",

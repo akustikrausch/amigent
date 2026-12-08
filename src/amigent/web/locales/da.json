@@ -237,6 +237,8 @@
  "st_screen": "Skærm",
  "st_link": "Forbindelse",
  "st_ping": "Ping",
+ "st_lag": "Respons",
+ "st_lag_title": "Fra klik eller tast til næste ændring på skærmen",
  "st_free": "Ledig",
  "status_open": "Forbindelsesdetaljer",
  "tab_mouse": "Mus og spil",

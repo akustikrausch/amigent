@@ -210,6 +210,7 @@ static UBYTE secret[KEY_MAX];
 static LONG secret_len;
 static UWORD buttons;
 static UBYTE prev_code[2], prev_qual[2];
+static UBYTE keys_down[16];  /* raw keys pressed and not yet let go, one bit each */
 
 /* The reference: what the clients were last sent, kept across a takeover and
  * freed when the last screen client is gone (free_pictures).
@@ -488,6 +489,30 @@ static void write_event(struct InputEvent *ev)
     own_end();
 }
 
+#ifndef IND_ADDEVENT
+#define IND_ADDEVENT (CMD_NONSTD + 15)
+#endif
+
+/* Buttons go through IND_ADDEVENT where input.device has it (V47, OS 3.2):
+ * only then it keeps the button state as if the mouse had pressed it, and
+ * PeekQualifier() tells programs that ask (Directory Opus and MagicMenu tell a
+ * held right button from a short click that way). Keys stay on WRITEEVENT, as
+ * ADDEVENT would repeat a held key by itself. */
+static void write_button_event(struct InputEvent *ev)
+{
+    if (input_io->io_Device->dd_Library.lib_Version < 47) {
+        write_event(ev);
+        return;
+    }
+    input_io->io_Command = IND_ADDEVENT;
+    input_io->io_Data = ev;
+    input_io->io_Length = sizeof(*ev);
+    input_io->io_Flags = 0;
+    own_begin();
+    DoIO((struct IORequest *)input_io);
+    own_end();
+}
+
 static UWORD button_qualifiers(void)
 {
     UWORD q = IEQUALIFIER_RELATIVEMOUSE;
@@ -593,7 +618,7 @@ static void set_buttons(UWORD mask)
             ev.ie_Class = IECLASS_RAWMOUSE;
             ev.ie_Code = codes[i] | (buttons & bit ? 0 : IECODE_UP_PREFIX);
             ev.ie_Qualifier = button_qualifiers();
-            write_event(&ev);
+            write_button_event(&ev);
         }
     }
 }
@@ -642,6 +667,10 @@ static void key(UBYTE code, BOOL down, UWORD qualifier)
     ev.ie_position.ie_dead.ie_prev2DownCode = prev_code[1];
     ev.ie_position.ie_dead.ie_prev2DownQual = prev_qual[1];
     write_event(&ev);
+    if (down)
+        keys_down[code >> 3 & 15] |= 1 << (code & 7);
+    else
+        keys_down[code >> 3 & 15] &= ~(1 << (code & 7));
     if (down) {
         prev_code[1] = prev_code[0];
         prev_qual[1] = prev_qual[0];
@@ -649,6 +678,16 @@ static void key(UBYTE code, BOOL down, UWORD qualifier)
         prev_qual[0] = qualifier;
     }
     note_reset_chord(code, down);
+}
+
+/* A client that broke off while holding a key must not leave it down. */
+static void keys_let_go(void)
+{
+    UBYTE code;
+
+    for (code = 0; code < 128; code++)
+        if (keys_down[code >> 3] & 1 << (code & 7))
+            key(code, FALSE, 0);
 }
 
 static BOOL type_char(UWORD ch, UWORD extra)
@@ -3631,6 +3670,7 @@ static void drop_client(void)
     in_have = nacks = 0;
     aim = 0;
     set_buttons(0);
+    keys_let_go();
     if (hw_down)
         hw_buttons(0);
     ObtainSemaphore(&picture);

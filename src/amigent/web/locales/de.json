@@ -236,6 +236,8 @@
  "st_screen": "Bild",
  "st_link": "Leitung",
  "st_ping": "Ping",
+ "st_lag": "Reaktion",
+ "st_lag_title": "Vom Klick oder Tastendruck bis zur nächsten Änderung im Bild",
  "st_free": "Frei",
  "status_open": "Details zur Verbindung",
  "tab_mouse": "Maus & Spiele",

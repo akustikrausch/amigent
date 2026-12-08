@@ -538,8 +538,30 @@
   // asynchronously, so everything after it waits for it.
   let drawing = Promise.resolve();
 
+  // Response: from a click or a key press to the next picture change, as a hand
+  // feels it (link, Amiga and drawing together). A press that changes nothing
+  // within LAG_GIVE_UP is not counted.
+  const LAG_GIVE_UP = 3000;
+  let lagFrom = 0;
+  let lagShown = 0;
+
+  function inputSent() {
+    if (!lagFrom) lagFrom = performance.now();
+  }
+
+  function pictureCame() {
+    if (!lagFrom) return;
+    const ms = performance.now() - lagFrom;
+    lagFrom = 0;
+    if (ms > LAG_GIVE_UP) return;
+    lagShown = lagShown ? lagShown * 0.6 + ms * 0.4 : ms;
+    $("st-lag").textContent = `${lagShown.toFixed(0)} ms`;
+    $("st-lag-box").hidden = false;
+  }
+
   function onBinary(buffer) {
     const kind = new Uint8Array(buffer, 0, 1)[0];
+    if (kind === 1 || kind === 2 || kind === 3) pictureCame();
     if (kind === 1) {
       drawing = drawing.then(() => drawTiles(buffer));
     } else if (kind === 3) {
@@ -782,6 +804,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       send({ t: "move", ...amigaPoint(event) });
     }
     send({ t: "buttons", mask: buttons(event) });
+    inputSent();
     event.preventDefault();
   });
 
@@ -1010,6 +1033,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       event.preventDefault();
       if (isDown) down.add(raw); else down.delete(raw);
       send({ t: "key", code: raw, down: isDown, q: held | locked, repeat: event.repeat });
+      if (isDown && !event.repeat) inputSent();
       return;
     }
 
@@ -1020,6 +1044,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       const raw = shifted ? SHIFTED[code] : SPECIAL[code];
       const q = qualifiers(event) | (shifted ? Q.lshift : 0) | (isDown ? useSticky() : locked);
       send({ t: "key", code: raw, down: isDown, q, repeat: event.repeat });
+      if (isDown && !event.repeat) inputSent();
       return;
     }
     if (!isDown || event.key.length !== 1) return;

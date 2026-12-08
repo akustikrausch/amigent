@@ -47,6 +47,13 @@ Versions follow [semver](https://semver.org). The number lives in
   the right), for programs that read the hardware instead of the input stream, such
   as ProTracker and many games. amigentd pulls a line low, as the button does, and
   leaves it as the system keeps it when it lets go.
+- On OS 3.2, mouse buttons go into input.device so that it keeps their state, as for
+  the real mouse: programs that ask input.device whether a button is held
+  (`PeekQualifier`) get the same answer as with the mouse.
+- Keys still held down when a remote desktop connection breaks off are let go, as the
+  mouse buttons already were.
+- The remote desktop's status bar shows the response: the time from a click or key
+  press to the next change on the screen.
 - amigentd speaks protocol 7: HANDS (58), status `3` for "not your turn", and
   `h` = 1 on input from a person. Older PCs and older amigentds keep working
   together as before.

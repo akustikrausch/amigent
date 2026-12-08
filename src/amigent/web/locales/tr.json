@@ -236,6 +236,8 @@
  "st_screen": "Ekran",
  "st_link": "Bağlantı",
  "st_ping": "Ping",
+ "st_lag": "Tepki",
+ "st_lag_title": "Tıklamadan veya tuştan ekrandaki bir sonraki değişikliğe kadar",
  "st_free": "Boş",
  "status_open": "Bağlantı ayrıntıları",
  "tab_mouse": "Fare ve oyunlar",

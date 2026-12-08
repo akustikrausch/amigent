@@ -237,6 +237,8 @@
  "st_screen": "Näyttö",
  "st_link": "Yhteys",
  "st_ping": "Ping",
+ "st_lag": "Vaste",
+ "st_lag_title": "Napsautuksesta tai näppäimestä seuraavaan muutokseen näytöllä",
  "st_free": "Vapaana",
  "status_open": "Yhteyden tiedot",
  "tab_mouse": "Hiiri ja pelit",

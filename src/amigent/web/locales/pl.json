@@ -237,6 +237,8 @@
  "st_screen": "Ekran",
  "st_link": "Łącze",
  "st_ping": "Ping",
+ "st_lag": "Reakcja",
+ "st_lag_title": "Od kliknięcia lub klawisza do następnej zmiany obrazu",
  "st_free": "Wolne",
  "status_open": "Szczegóły połączenia",
  "tab_mouse": "Mysz i gry",
