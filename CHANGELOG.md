@@ -3,6 +3,16 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
+## Unreleased
+
+- amigentd checks pointers before it follows them: a Shell's CLI and command name, a
+  seglist array, a window without a title (it used to read address 0), and library id
+  strings, now shown only from RAM or from the Kickstart ROM range up to 16 MB. When the
+  68k build runs on AmigaOS 4 it skips the flight recorder's stack scan and treats the ROM
+  range and the low page as absent: that avoids the two Grim Reapers seen there (flight
+  recorder, LOADED). Under OS4's 68k emulation TypeOfMem() cannot tell mapped memory from
+  unmapped, so pointers can't be fully checked there and other crashes remain possible.
+
 ## 1.7.0 (2026-12-06)
 
 - Flight recorder: amigentd keeps a ring of snapshots (load per task with priorities,
