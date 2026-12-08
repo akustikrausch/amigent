@@ -45,13 +45,20 @@ Versions follow [semver](https://semver.org). The number lives in
 - Clicks through the mouse port: `amiga_click(..., hardware=True)` and `amiga_button`
   press the left or right button on the port's own pins (CIA-A for the left, potgo for
   the right), for programs that read the hardware instead of the input stream, such
-  as ProTracker and many games. amigentd only pulls a line low, as the button does, and
-  never drives it high.
+  as ProTracker and many games. amigentd pulls a line low, as the button does, and
+  leaves it as the system keeps it when it lets go.
 - amigentd speaks protocol 7: HANDS (58), status `3` for "not your turn", and
   `h` = 1 on input from a person. Older PCs and older amigentds keep working
   together as before.
 - `bin/amigentd.080`, the build for a Vampire's 68080, is current again; it had stayed
-  at 1.4.0.
+  at 1.4.0. A release is now refused when any prebuilt Amiga program is not built from
+  the current source (`src/native/amiga/BUILT.txt`, `scripts/binaries_current.py`).
+- The live picture rounds each colour to the nearest of its 256-colour levels instead of
+  cutting the low bits off, which gave graphics card screens a green-yellow cast and
+  black shadows. Thanks to Grassinix for the report. (#84)
+- `amiga_arexx` writes each script under a name of its own, and a job starts only once
+  its files are written, so on a shared Amiga neither runs another agent's script.
+- `amigent-monitor` is built from its current source again.
 - A screen connection no longer sends an empty FRAME to find out about planar
   pictures on protocol 4 and newer, and amigentd does not wake the ZZ9000's
   encoder for an empty region; on an A4000 with a ZZ9000 that probe reset the
