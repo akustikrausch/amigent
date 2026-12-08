@@ -8702,7 +8702,8 @@ static void handler_scan(void)
 /* How long handler k has left its first request alone, 0 when none waits. */
 static ULONG hs_stuck_ms(LONG k, ULONG now)
 {
-    return hs[k].port && hs[k].head ? now - hs[k].since : 0;
+    /* since can be newer than now: handler_scan() ran after now was read */
+    return hs[k].port && hs[k].head && (LONG)(now - hs[k].since) > 0 ? now - hs[k].since : 0;
 }
 
 #define HS_STUCK_MS 15000  /* a request untouched this long: the handler hangs */
