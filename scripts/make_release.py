@@ -219,8 +219,10 @@ NEW IN THIS VERSION
   buttons from the hardware, such as ProTracker and many games.
 - A remote desktop no longer asks a newer amigentd for an empty picture
   when it connects, which reset an A4000 with a ZZ9000.
+- Truer colours in the live picture of graphics card screens: no more
+  green-yellow cast and black shadows.
 
-Thanks to midwan for the ZZ9000 fix.
+Thanks to midwan for the ZZ9000 fix and to Grassinix for the colour report.
 
 TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
 
