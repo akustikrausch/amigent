@@ -692,7 +692,9 @@ def _system_facts() -> dict:
             facts = system.reconcile_system(facts, _with_ctl(_session().ctl.sysinfo))
         except AmigaError:
             pass
-        if system.native_ppc(facts):
+        if facts.pop("native_daemon", False):
+            facts["note"] = system.NATIVE_OS4_NOTE
+        elif system.native_ppc(facts):
             facts["note"] = system.EMULATED_NOTE
         else:
             ppc = system.ppc_software(run)

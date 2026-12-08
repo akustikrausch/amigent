@@ -65,7 +65,12 @@
  * cybergraphx headers; the values below are from cybergraphx/cybergraphics.h.
  * GCC takes the headers that come with its toolchain, and the inline macros
  * it uses for the library calls declared in this file. */
-#ifdef __VBCC__
+#if defined(__amigaos4__)
+/* AmigaOS 4: the SDK's own headers; calls go through interfaces, see os4compat.h. */
+#include <proto/cybergraphics.h>
+#include <cybergraphx/cybergraphics.h>
+#include <proto/layers.h>
+#elif defined(__VBCC__)
 extern struct Library *CyberGfxBase;
 #include <inline/cybergraphics_protos.h>
 
@@ -105,6 +110,10 @@ BOOL apollo_mmio_hit(ULONG at, ULONG n);
 static volatile LONG audio_hold;
 static volatile LONG audio_wait;
 static struct Task *volatile audio_task;
+#endif
+
+#ifdef __amigaos4__
+#include "os4compat.h"
 #endif
 
 #define PROTOCOL_VERSION 7
@@ -1272,7 +1281,15 @@ struct zz_async {
     UBYTE spare[16];  /* room, should the library's alignment differ from ours */
 };
 
-#ifdef __VBCC__
+#if defined(__amigaos4__)
+/* No ZZ9000 under AmigaOS 4: zz9k.library never opens, these never run. */
+#define ZZ9KQueryService(id, info) ((void)(id), (void)(info), -1L)
+#define ZZ9KAllocShared(length, align, flags, buf) ((void)(buf), -1L)
+#define ZZ9KFreeShared(handle) ((void)(handle), -1L)
+#define ZZ9KMapFramebufferSurface(surface) ((void)(surface), -1L)
+#define ZZ9KCallAsyncMsg(async, req, port) ((void)(async), -1L)
+#define ZZ9KCancelAsync(async) ((void)(async), -1L)
+#elif defined(__VBCC__)
 LONG __ZZ9KQueryService(__reg("a6") struct Library *, __reg("d0") ULONG id,
                         __reg("a0") struct zz_service *info) = "\tjsr\t-36(a6)";
 LONG __ZZ9KAllocShared(__reg("a6") struct Library *, __reg("d0") ULONG length, __reg("d1") ULONG align,
@@ -2172,7 +2189,17 @@ static BOOL fit_planar(struct Screen *scr)
 /* n longs side by side; -1 if all equal, else n-1 minus the index of the first
  * that differs. cmpm.l and dbne: the tightest compare loop a 68000 knows,
  * 30 cycles a long. dbne counts a word, so n stays below 32768. */
-#ifdef __VBCC__
+#if defined(__amigaos4__)
+static inline LONG cmp_longs(const ULONG *a, const ULONG *b, LONG n)
+{
+    LONG i;
+
+    for (i = 0; i < n; i++)
+        if (a[i] != b[i])
+            return n - 1 - i;
+    return -1;
+}
+#elif defined(__VBCC__)
 LONG cmp_longs(__reg("a0") const ULONG *a, __reg("a1") const ULONG *b, __reg("d0") LONG n) =
     "\tsubq.w\t#1,d0\n\tcmpm.l\t(a0)+,(a1)+\n\tdbne\td0,*-2\n\text.l\td0";
 #else
@@ -6099,6 +6126,10 @@ static BOOL c_sysinfo(struct link *l)
                           f & AFF_68020 ? 68020 : f & AFF_68010 ? 68010 : 68000);
         t_pair(&t, "attn_flags", f);  /* raw, for bits newer than the NDK, such as a 68080's */
 #endif
+#ifdef __amigaos4__
+        t_str(&t, (const UBYTE *)"arch=ppc", FALSE);  /* a native AmigaOS 4 build, not the 68k one */
+        t_chr(&t, '\n');
+#endif
     }
     /* From protocol 5: how fast this Amiga packs, in KB/s, so the PC can tell
      * whether packing beats the line; and what amigentd records. */
@@ -6122,8 +6153,8 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "note", 1);  /* NOTE is understood */
     t_pair(&t, "readfrom", 1);  /* READ takes a start offset */
     t_pair(&t, "loaded", 1);  /* protocol 6: LOADED, PEEK, TASKS, TASKCTL, TRACE */
-#ifdef AMIGENT_APOLLO
-    t_pair(&t, "trace", 0);  /* TRACE set refused on Apollo/68080 until validated */
+#if defined(AMIGENT_APOLLO) || defined(__amigaos4__)
+    t_pair(&t, "trace", 0);  /* TRACE set refused on Apollo/68080 until validated, and on OS4 */
 #else
     t_pair(&t, "trace", 1);
 #endif
@@ -7207,7 +7238,11 @@ struct hookset {
 
 static struct hookset *hooks;
 static BOOL hooks_owned, no_text, no_debug;
+#ifdef __amigaos4__
+struct Library *LayersBase;  /* the SDK declares it */
+#else
 static struct Library *LayersBase;
+#endif
 
 static struct Library *hook_lib(LONG i)
 {
@@ -7829,6 +7864,14 @@ static void hooks_start(void)
     ULONG lock;
     LONG i, n = 0, size;
 
+#ifdef __amigaos4__
+    /* The hooks are 68k stubs in front of 68k jump table entries: native OS4
+     * callers go through interfaces and would never pass. TEXT and DEBUGLOG
+     * stay off here (SYSINFO says text=0, debug=0) until they are done with
+     * IExec->SetMethod(). */
+    (void)s; (void)w; (void)lock; (void)i; (void)n; (void)size;
+    return;
+#endif
     Forbid();
     hooks = (struct hookset *)FindSemaphore((STRPTR)HOOKS_NAME);
     if (!hooks && (hooks = AllocMem(sizeof(*hooks), MEMF_PUBLIC | MEMF_CLEAR))) {
@@ -8830,16 +8873,25 @@ struct prog {
  * there is no Kickstart ROM at 0xF80000. */
 static BOOL os4_here(void)
 {
+#ifdef __amigaos4__
+    return TRUE;
+#else
     static BYTE known = -1;
 
     if (known < 0)
         known = SysBase->LibNode.lib_Version >= 52 && !FindResident("MorphOS");
     return known;
+#endif
 }
 
 static BOOL ram_ok(ULONG at, ULONG n)
 {
+#ifdef __amigaos4__
+    /* TypeOfMem() also says yes for pages that are not mapped: ask the MMU too. */
+    return at >= 0x400 && TypeOfMem((APTR)at) && TypeOfMem((APTR)(at + n - 1)) && os4_readable(at, n);
+#else
     return at >= 0x400 && TypeOfMem((APTR)at) && TypeOfMem((APTR)(at + n - 1));
+#endif
 }
 
 /* The BSTR of the command a Shell process runs, checked all the way; NULL if
@@ -8925,10 +8977,12 @@ static void prog_of(struct Process *pr, struct prog *pg)
                 copy_name(pg->cmd, sizeof(pg->cmd), cmd + 1, cmd[0]);
         }
     } else if (task != SysBase->ThisTask &&
+#ifndef __amigaos4__
                /* Under OS4's 68k emulation ram_ok() can't ask the MMU, and a
                 * stray word on a stack that looks like a pointer into an
                 * unmapped page is a DSI: no scan there (amigentd 1.7.0 crashed so). */
                !os4_here() &&
+#endif
                task->tc_SPReg >= task->tc_SPLower &&
                task->tc_SPReg < task->tc_SPUpper) {
         ULONG hi = (ULONG)task->tc_SPUpper, lo = (ULONG)task->tc_SPReg;
@@ -8947,12 +9001,19 @@ static void prog_of(struct Process *pr, struct prog *pg)
             lock_volume(arg->wa_Lock, pg->from, sizeof(pg->from));
         }
     }
+#ifdef __amigaos4__
+    if (!pg->seg && pr->pr_CurrentSeg) {  /* OS4 keeps the running code's seglist here */
+        pg->seg = pr->pr_CurrentSeg;
+        pg->how = pr->pr_CLI ? "cli" : "proc";
+    }
+#else
     if (!pg->seg && pr->pr_SegList) {  /* CreateNewProc(), also a program that detached */
         BPTR *array = BADDR(pr->pr_SegList);
         if (ram_ok((ULONG)array, 16) && array[0] >= 3 && array[0] < 16)
             pg->seg = array[3];
         pg->how = pr->pr_CLI ? "cli" : "proc";
     }
+#endif
     if (!pg->from[0])
         lock_volume(pr->pr_HomeDir, pg->from, sizeof(pg->from));
 }
@@ -9132,6 +9193,10 @@ static BOOL peek_allowed(ULONG at, ULONG n)
             break;
         }
     Permit();
+#ifdef __amigaos4__
+    if (ok && !os4_readable(at, n))  /* inside a MemHeader, but not mapped */
+        ok = FALSE;
+#endif
     return ok;
 }
 
@@ -10043,7 +10108,10 @@ static ULONG trace_count;
 static UBYTE cpu_cache;  /* 0 none, 1 68020/030, 2 68040/060 */
 
 /* Clear the caches from supervisor mode, where CacheClearU() is no help. */
-#ifdef __VBCC__
+#if defined(__amigaos4__)
+static inline void sv_flush030(void) {}  /* never called: TRACE is refused on OS4 */
+static inline void sv_flush040(void) {}
+#elif defined(__VBCC__)
 void sv_flush030(void) = "\tdc.w\t$4e7a,$0002\n\tdc.w\t$0040,$0808\n\tdc.w\t$4e7b,$0002";
 void sv_flush040(void) = "\tdc.w\t$f4f8";
 #else
@@ -10112,11 +10180,16 @@ static struct Task *code_owner(ULONG at)
             continue;
         if (pr->pr_CLI && ram_ok((ULONG)BADDR(pr->pr_CLI), sizeof(struct CommandLineInterface)))
             seg = ((struct CommandLineInterface *)BADDR(pr->pr_CLI))->cli_Module;
+#ifdef __amigaos4__
+        if (!seg)
+            seg = pr->pr_CurrentSeg;
+#else
         if (!seg && pr->pr_SegList) {
             BPTR *array = BADDR(pr->pr_SegList);
             if (ram_ok((ULONG)array, 16) && array[0] >= 3 && array[0] < 16)
                 seg = array[3];
         }
+#endif
         for (hunk = 0; seg && hunk < 64; hunk++) {
             ULONG *p = BADDR(seg);
 
@@ -10216,6 +10289,11 @@ static BOOL c_trace(struct link *l, UBYTE op, UWORD len)
     /* 68080 trap stub not hardware-validated: refuse before patching code or tc_TrapCode. */
     (void)at;
     return c_fail(l, 1, "tracepoints are not supported on this Apollo build yet");
+#endif
+#ifdef __amigaos4__
+    /* The trap stub is 68k code for a 68k tc_TrapCode. */
+    (void)at;
+    return c_fail(l, 1, "tracepoints are not supported on the AmigaOS 4 build yet");
 #endif
     if (at & 1)
         return c_fail(l, 1, "code starts at an even address");
@@ -13745,13 +13823,32 @@ static void serve(void)
  * from the AmiSSL 5.27 SDK (inline/amissl_protos.h, inline/amisslmaster_protos.h,
  * amissl/tags.h, libraries/amisslmaster.h), so building needs no SDK. */
 
+#if defined(__amigaos4__)
+/* AmigaOS 4: the SDK's AmiSSL headers. AmiSSL wants the interface of the
+ * caller's bsdsocket.library and hands out its own interface. */
+#include <proto/amisslmaster.h>
+#include <proto/amissl.h>
+#include <amissl/tags.h>
+#include <libraries/amisslmaster.h>
+#include <openssl/ssl.h>
+struct Library *AmiSSLMasterBase, *AmiSSLBase, *AmiSSLExtBase;
+struct AmiSSLIFace *IAmiSSL;
+#undef IAmiSSLMaster
+#define IAmiSSLMaster ((struct AmiSSLMasterIFace *)os4_iface(AmiSSLMasterBase))
+#define AMIGENT_SSL_SOCKET(base) AmiSSL_ISocket, (ULONG)os4_iface(base)
+#define AMIGENT_SSL_IFACE AmiSSL_GetIAmiSSL, (ULONG)&IAmiSSL,
+#else
 typedef struct ssl_st SSL;
 typedef struct ssl_ctx_st SSL_CTX;
 typedef struct ssl_method_st SSL_METHOD;
 
 struct Library *AmiSSLMasterBase, *AmiSSLBase;
+#define AMIGENT_SSL_SOCKET(base) AmiSSL_SocketBase, (ULONG)(base)
+#define AMIGENT_SSL_IFACE
+#endif
 
-#ifdef __VBCC__
+#if defined(__amigaos4__)
+#elif defined(__VBCC__)
 LONG __OpenAmiSSLTags(__reg("a6") struct Library *, __reg("d0") LONG APIVersion, Tag tag, ...) =
     "\tmove.l\ta0,-(a7)\n\tlea\t4(a7),a0\n\tjsr\t-60(a6)\n\tmovea.l\t(a7)+,a0";
 #define OpenAmiSSLTags(v, ...) __OpenAmiSSLTags(AmiSSLMasterBase, (v), __VA_ARGS__)
@@ -13825,13 +13922,15 @@ int __SSL_pending(__reg("a6") struct Library *, __reg("a0") const SSL *s) = "\tj
 #define SSL_pending(s) LP1(8352, int, SSL_pending, const SSL *, (s), a0, struct Library *, AmiSSLBase)
 #endif
 
-#define AMISSL_V303 21  /* AmiSSL 5.1, the first on OpenSSL 3 */
 #define AMISSLMASTER_MIN_VERSION 5
+#ifndef __amigaos4__
+#define AMISSL_V303 21  /* AmiSSL 5.1, the first on OpenSSL 3 */
 #define AmiSSL_SocketBase (TAG_USER + 0x01)
 #define AmiSSL_ErrNoPtr (TAG_USER + 0x0b)
 #define AmiSSL_UsesOpenSSLStructs (TAG_USER + 0x0c)
 #define AmiSSL_GetAmiSSLBase (TAG_USER + 0x0d)
 #define SSL_FILETYPE_PEM 1
+#endif
 
 #define TLS_FILE "S:amigent-tls.pem"
 #define TLS_CHECK_SECONDS 10
@@ -13947,7 +14046,7 @@ static void AMIGENT_SAVEDS pump_main(void)
     }
     Permit();
     if ((SocketBase = OpenLibrary("bsdsocket.library", 4))) {
-        if (buf && InitAmiSSL(AmiSSL_SocketBase, (ULONG)SocketBase, AmiSSL_ErrNoPtr, (ULONG)&err, TAG_DONE) == 0) {
+        if (buf && InitAmiSSL(AMIGENT_SSL_SOCKET(SocketBase), AmiSSL_ErrNoPtr, (ULONG)&err, TAG_DONE) == 0) {
             if ((fd = ObtainSocket(p->id, AF_INET, SOCK_STREAM, 0)) < 0)
                 fd = ObtainSocket(p->id, AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (fd >= 0) {
@@ -14080,8 +14179,8 @@ static void AMIGENT_SAVEDS tls_main(void)
     if ((tls_gone = AllocSignal(-1)) >= 0 && (SocketBase = OpenLibrary("bsdsocket.library", 4))) {
         if ((AmiSSLMasterBase = OpenLibrary("amisslmaster.library", AMISSLMASTER_MIN_VERSION))) {
             if (OpenAmiSSLTags(AMISSL_V303, AmiSSL_UsesOpenSSLStructs, FALSE,
-                               AmiSSL_GetAmiSSLBase, (ULONG)&AmiSSLBase,
-                               AmiSSL_SocketBase, (ULONG)SocketBase,
+                               AmiSSL_GetAmiSSLBase, (ULONG)&AmiSSLBase, AMIGENT_SSL_IFACE
+                               AMIGENT_SSL_SOCKET(SocketBase),
                                AmiSSL_ErrNoPtr, (ULONG)&err, TAG_DONE) == 0) {
                 tls_ready = TRUE;
                 for (;;) {
@@ -14165,7 +14264,12 @@ static void stop_tls(void)
 /* Port AMIGENT, or AMIGENT.<port> when a first copy has it. The main process
  * answers between two looks at the network, so a reply takes a few ms; while a
  * frame goes out, between two tiles. See "arexx" in docs/PROTOCOL.md. */
+#ifdef __amigaos4__
+struct Library *RexxSysBase;  /* the OS4 SDK declares it so */
+#define RxsLib Library
+#else
 struct RxsLib *RexxSysBase;
+#endif
 static struct MsgPort *rexx_port;
 static char rexx_name[20];
 

@@ -21,6 +21,10 @@ EMULATED_NOTE = ("amigentd is a 68k program and runs here under the system's 68k
                  "Commands, files, mouse and keys should work; screen text and other parts that "
                  "hook into the system may not. Not tested on this system.")
 
+NATIVE_OS4_NOTE = ("amigentd runs here as a native AmigaOS 4 PowerPC program. Commands, files, "
+                   "screen, mouse and keys work; screen text, the debug log and tracepoints are "
+                   "not in this build yet.")
+
 
 def describe_system(version: str, cpu: str) -> dict:
     """Turn the output of the Version and CPU commands into a few named facts."""
@@ -97,6 +101,12 @@ def reconcile_system(facts: dict, info: dict | None) -> dict:
     """
     if not info:
         return facts
+    if str(info.get("arch") or "") == "ppc":  # the native AmigaOS 4 amigentd
+        out = dict(facts)
+        out["native_daemon"] = True
+        if not out.get("os", "").startswith(("AmigaOS 4", "MorphOS")):
+            out["os"] = "AmigaOS 4"
+        return out
     sys_os = str(info.get("os") or "")
     sys_cpu = str(info.get("cpu") or "")
     # amigentd says ApolloOS only for exec 51+ with the 68080 bit; a 68080 or bit 10

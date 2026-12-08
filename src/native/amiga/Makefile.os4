@@ -1,0 +1,36 @@
+# Native AmigaOS 4 (PowerPC) build of amigentd, with ppc-amigaos-gcc and the
+# OS4 SDK (newlib), for example the walkero/amigagccondocker:os4-gcc11 image:
+#   docker run --rm -v "$PWD:/src" -w /src/src/native/amiga \
+#       walkero/amigagccondocker:os4-gcc11 make -f Makefile.os4
+# Writes build/os4/amigentd under the repository root.
+HERE := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+ROOT := $(abspath $(HERE)/../../..)
+BUILD := $(ROOT)/build/os4
+
+CC := ppc-amigaos-gcc
+STRIP := ppc-amigaos-strip
+CFLAGS := -O2 -std=gnu11 -mcrt=newlib -D__USE_INLINE__ -D__USE_BASETYPE__ -D__USE_OLD_TIMEVAL__ -Wall -Wno-pointer-sign \
+	-Wno-unused-function -fno-strict-aliasing
+LDFLAGS := -mcrt=newlib
+
+OBJS := $(BUILD)/amigentd.o $(BUILD)/os4compat.o
+
+.PHONY: all clean
+
+all: $(BUILD)/amigentd
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(BUILD)/amigentd: $(OBJS)
+	$(CC) $(LDFLAGS) -o $@.debug $(OBJS)
+	$(STRIP) -o $@ $@.debug
+
+$(BUILD)/amigentd.o: $(HERE)/daemon/amigentd.c $(HERE)/daemon/os4compat.h | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $(HERE)/daemon/amigentd.c
+
+$(BUILD)/os4compat.o: $(HERE)/daemon/os4compat.c $(HERE)/daemon/os4compat.h | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $(HERE)/daemon/os4compat.c
+
+clean:
+	rm -rf $(BUILD)
