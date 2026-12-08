@@ -401,3 +401,14 @@ def test_a_job_that_redirects_itself_keeps_its_file():
     assert server._redirect("BoingCast >RAM:cli.txt <NIL: LIST", ">PIPE:j") == (
         "BoingCast >RAM:cli.txt <NIL: LIST", True)
     assert server._redirect("Play16 <NIL: >RAM:p.txt f", ">PIPE:j") == ("Play16 <NIL: >RAM:p.txt f", True)
+
+
+def test_resolve_takes_a_number():
+    """An MCP client may send 0x09A3D9D4 as a number, not as text."""
+    import pytest
+
+    from amigent import memory
+
+    assert memory.resolve(0x09A3D9D4, None) == 0x09A3D9D4
+    with pytest.raises(ValueError):
+        memory.resolve(-1, None)

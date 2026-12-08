@@ -1250,7 +1250,7 @@ def amiga_loaded(kind: str = "all", name: str = "") -> str:
 
 
 @mcp.tool()
-def amiga_where(address: str) -> str:
+def amiga_where(address: str | int) -> str:
     """Name the code or data at an address: program and hunk, library function,
     resident module or ROM. For a guru's address, a debugger's or CacheCop's PC.
     Needs amigentd 1.4.0."""
@@ -1263,7 +1263,7 @@ def amiga_where(address: str) -> str:
 
 
 @mcp.tool()
-def amiga_memory(address: str = "", size: int = 256, show: str = "hex", a6: str = "",
+def amiga_memory(address: str | int = "", size: int = 256, show: str = "hex", a6: str = "",
                  task: str = "", hunk: int | None = None, offset: str = "") -> str:
     """Read the Amiga's memory, without changing anything.
 
@@ -1279,6 +1279,8 @@ def amiga_memory(address: str = "", size: int = 256, show: str = "hex", a6: str 
     and boards are refused, since reading them can change what they do.
     Needs amigentd 1.4.0.
     """
+    if isinstance(address, int):
+        address = f"${address:X}"  # a client sent the number itself
     namer = _namer()
     cut = ""
     try:
@@ -2489,7 +2491,7 @@ def _pick_window(wins: list[dict], which: str) -> dict | None:
 
 
 @mcp.tool()
-def amiga_memory_write(address: str, hex_bytes: str) -> str:
+def amiga_memory_write(address: str | int, hex_bytes: str) -> str:
     """Write bytes into the Amiga's RAM (not ROM, not chips), e.g. to patch a test
     program. Off unless amigentd runs with ALLOWPOKE (command line or tool type):
     a wrong byte can crash the Amiga. hex_bytes like '4e71 4e71'. Needs amigentd 1.4.0."""
@@ -2505,7 +2507,7 @@ def amiga_memory_write(address: str, hex_bytes: str) -> str:
 
 
 @mcp.tool()
-def amiga_trace(action: str = "list", address: str = "") -> str:
+def amiga_trace(action: str = "list", address: str | int = "") -> str:
     """Tracepoints in a running program: where it gets to, and its registers then.
 
     action set: put one at address (in a running program's code, e.g. from

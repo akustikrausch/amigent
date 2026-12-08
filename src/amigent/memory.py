@@ -380,9 +380,14 @@ def find_hunk(loaded: Loaded, who: str, number: int, task: TaskInfo | None = Non
     raise ValueError(f"{who} has hunks 0 to {hunks[-1].number}, no hunk {number}")
 
 
-def resolve(text: str, namer: Namer) -> int:
+def resolve(text: str | int, namer: Namer) -> int:
     """'$0A12B4C0', '0x...', '12345', 'dos.library' (its base) or 'dos.library/Write'
-    (where Write's code starts, from the jump table), or 'prog hunk 4 +$10'."""
+    (where Write's code starts, from the jump table), or 'prog hunk 4 +$10'.
+    A number is taken as the address itself: MCP clients send one for 0x0A12B4C0."""
+    if isinstance(text, int):
+        if not 0 <= text <= 0xFFFFFFFF:
+            raise ValueError(f"{text} is not a 32 bit address")
+        return text
     t = text.strip()
     if parts := split_hunk(t):
         who, number, off = parts
