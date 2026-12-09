@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import secrets
 import tempfile
 from pathlib import Path
@@ -187,9 +188,11 @@ def _os4_by_channel(channel) -> bool:
     if _reported(info):
         return amigaos4(info)
     try:
-        return channel.exec("Version >NIL: exec.library 52").rc == 0
+        text = channel.exec("Version exec.library").output
     except (AmigaError, AttributeError):
         return False
+    found = re.search(r"exec\.library (\d+)\.", text or "")
+    return bool(found) and int(found.group(1)) >= 52
 
 
 def _apollo_packaged() -> bool:

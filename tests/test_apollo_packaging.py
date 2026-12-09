@@ -74,6 +74,8 @@ class SetupLink:
         self.commands.append(command)
         if command.startswith("CPU"):
             return self.cpu
+        if command.startswith("Version") and "exec.library 52" in command:
+            return 5  # a classic Amiga: exec is older than AmigaOS 4's
         if "amigent-apollo-probe" in command and not command.startswith("Protect"):
             return self.probe
         return 0

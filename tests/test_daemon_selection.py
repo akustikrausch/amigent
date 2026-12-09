@@ -257,3 +257,18 @@ def test_amigaos4_is_told_by_the_daemon_or_by_exec(monkeypatch):
 
     assert setup.build_for_channel(Running({"exec_version": "53.89", "arch": "ppc"})) == "amigentd.os4"
     assert setup.build_for_channel(Running({"exec_version": "47.99", "attn_flags": "32895"})) == "amigentd"
+
+
+def test_without_sysinfo_exec_s_version_text_tells_amigaos4():
+    class Old(Channel):
+        def __init__(self, text):
+            super().__init__(b"")
+            self.text = text
+
+        def exec(self, command):
+            if command == "Version exec.library":
+                return ExecResult(0, self.text)
+            return super().exec(command)
+
+    assert setup.build_for_channel(Old("exec.library 53.89\n")) == "amigentd.os4"
+    assert setup.build_for_channel(Old("exec.library 47.99\n")) == "amigentd"
