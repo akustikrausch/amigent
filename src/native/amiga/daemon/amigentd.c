@@ -479,7 +479,10 @@ static void own_end(void)
     Permit();
 }
 
-#ifdef __VBCC__
+#if defined(__amigaos4__)
+/* A native input handler gets its arguments the PowerPC way. */
+static struct InputEvent *watch_input(struct InputEvent *list, APTR data)
+#elif defined(__VBCC__)
 static struct InputEvent *watch_input(__reg("a0") struct InputEvent *list, __reg("a1") APTR data)
 #else
 static struct InputEvent *watch_input(register struct InputEvent *list __asm("a0"),
@@ -593,9 +596,22 @@ static void move_to(WORD x, WORD y)
 #define CIAA_PRA ((volatile UBYTE *)0xBFE001)
 #define CIAA_DDRA ((volatile UBYTE *)0xBFE201)
 #define POT_RIGHT 0x0C00  /* OUTLY and DATLY */
+static UBYTE hw_down;  /* 1 left, 2 right held through the pins */
+
+#ifdef __amigaos4__
+/* No CIA or POTGO on AmigaOS 4 hardware, where a write there is a DSI: the
+ * buttons go through input events only (SYSINFO hwbuttons=0). */
+static void hw_buttons(UBYTE mask)
+{
+    (void)mask;
+}
+
+static void hw_release(void)
+{
+}
+#else
 struct Library *PotgoBase;
 static UWORD pot_bits;
-static UBYTE hw_down;  /* 1 left, 2 right held through the pins */
 
 static void hw_buttons(UBYTE mask)
 {
@@ -629,6 +645,7 @@ static void hw_release(void)
         pot_bits = 0;
     }
 }
+#endif
 
 static void set_buttons(UWORD mask)
 {
@@ -6168,7 +6185,11 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "hands", 1);  /* 1.8.0: HANDS (58), turns, status 3 for "not your turn" */
     t_pair(&t, "keep", keep != NULL);  /* 1.8.0: flight and kprintf rings survive a warm restart */
     t_pair(&t, "keep_reused", keep_reused);
+#ifdef __amigaos4__
+    t_pair(&t, "hwbuttons", 0);  /* no port pins to drive there */
+#else
     t_pair(&t, "hwbuttons", 1);  /* BUTTON arg bit 8: left and right through the port's pins */
+#endif
     t_pair(&t, "presence", presence_ms / 1000);
     t_pair(&t, "handsoff", hands_off);
     t_pair(&t, "filewait", file_wait);
@@ -14824,7 +14845,8 @@ static void keep_open(void)
     static const char mark[] = "\n--- amigentd started again; what is above came before the restart ---\n";
     LONG i;
 
-    if (SysBase->LibNode.lib_Version < 36)
+    /* AmigaOS 4 keeps no KickMem list across a reset. */
+    if (SysBase->LibNode.lib_Version < 36 || os4_here())
         return;
     Forbid();
     /* At most 64 entries, each in real memory: a list that a crash left

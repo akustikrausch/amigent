@@ -8,9 +8,10 @@ Everything the [README](../README.md) leaves out. The measurements behind the sp
 Amiga: AmigaOS 2.04 or newer (encryption needs OS 3.0 and AmiSSL), a TCP/IP
 stack with `bsdsocket.library` such as
 Roadshow, and a network connection. A plipbox on the parallel port is enough.
-`amigentd` comes in builds for the 68020 and up and, as `amigentd.000`, for a
-plain 68000; `amigent-setup` picks the right one. A Vampire's 68080 runs the
-plain `amigentd`. An RTG graphics card is optional: chipset screens, HAM included, are
+`amigentd` comes in builds for the 68020 and up, as `amigentd.000` for a
+plain 68000 and as `amigentd.os4` for AmigaOS 4 (native PowerPC); `amigent-setup`
+picks the right one. A Vampire's 68080 runs the plain `amigentd`. The AmigaOS 4
+build does not read screen text, the debug log or tracepoints yet. An RTG graphics card is optional: chipset screens, HAM included, are
 read too. A plain 68000 at 7 MHz sends a whole 640×256 Workbench screen in
 about 0.6 s; a faster CPU mainly helps with large graphics-card screens.
 
@@ -27,7 +28,7 @@ Copy [`amigentd`](../src/amigent/amiga/bin/amigentd) to the Amiga, or unpack
 no other way in, `amigent-setup --serve` (see below) offers both builds on the
 network for 30 minutes and prints the address to open. Then start it:
 double-click the icon, or `amigentd SETUP` in a Shell (`amigentd.000 SETUP` on a
-68000).
+68000, `amigentd.os4 SETUP` on AmigaOS 4).
 
 ### Windows
 
@@ -1306,6 +1307,10 @@ only after you type `upload` on a terminal. Tests for the PC side: `python3 -m p
 A cross compiler on the PC works too: `m68k-amigaos-gcc -O2 -m68020 -noixemul -s
 -o amigentd src/native/amiga/daemon/amigentd.c` (GCC 16 from the `amigadev/crosstools:m68k-amigaos`
 Docker image; `-m68000` for the 68000 build). The released binaries are vbcc's and stay in `src/amigent/amiga/bin/`.
+The AmigaOS 4 build comes from `src/native/amiga/Makefile.os4` with ppc-amigaos-gcc 11 and the
+OS4 SDK, for example in the `walkero/amigagccondocker:os4-gcc11` Docker image:
+`docker run --rm -v "$PWD:/src" -w /src/src/native/amiga walkero/amigagccondocker:os4-gcc11 make -f Makefile.os4`
+writes `build/os4/amigentd`, which is released as `amigentd.os4`.
 The `amiga` workflow builds amigentd, amigent-status and amigent-monitor this way
 whenever something in `src/native/amiga/` changes and keeps them as an artifact of the run.
 

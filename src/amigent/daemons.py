@@ -9,6 +9,10 @@ specialisation, and only among supported builds that can actually run.
 excluded from the Python package and is never selected automatically. A Vampire
 runs the plain ``amigentd``.
 
+``amigentd.os4`` is the native AmigaOS 4 (PowerPC) build. It is picked only where
+AmigaOS 4 runs, and an installed one is never replaced by a 68k build, which
+would run there only under the system's emulation.
+
 amigactld is not one of these files. It is the older command transport used
 before protocol 3, fetched separately, and it does not change TLS.
 """
@@ -24,6 +28,8 @@ CPU_68000, CPU_68010 = 68000, 68010
 CPU_68020, CPU_68030, CPU_68040, CPU_68060, CPU_68080 = 68020, 68030, 68040, 68060, 68080
 
 HUNK_HEADER = b"\x00\x00\x03\xf3"  # an Amiga executable starts with HUNK_HEADER
+ELF_HEADER = b"\x7fELF"  # an AmigaOS 4 executable is ELF
+AMIGAOS4 = "AmigaOS 4"
 
 SUPPORTED, EXPERIMENTAL = "supported", "experimental"
 
@@ -37,7 +43,7 @@ class Spec:
     family: str
     target: str
     label: str
-    system: str = ""  # an OS the build needs, such as ApolloOS; "" for any
+    system: str = ""  # an OS the build needs, such as ApolloOS or AmigaOS 4; "" for any
 
     @property
     def verified(self) -> bool:
@@ -53,6 +59,8 @@ SPECS: tuple[Spec, ...] = (
     # optional, not shipped in upstream release packages (build from src/native/amiga/);
     # picked only where ApolloOS is recognised, and never replaced by a less specialised build
     Spec("amigentd.apollo", CPU_68080, 2, SUPPORTED, "apollo", "68080", "ApolloOS", "ApolloOS"),
+    # ppc-amigaos-gcc, src/native/amiga/Makefile.os4; the CPU number does not apply
+    Spec("amigentd.os4", CPU_68000, 3, SUPPORTED, "os4", "PowerPC", "AmigaOS 4 (PowerPC)", AMIGAOS4),
 )
 
 
@@ -60,12 +68,15 @@ SPECS: tuple[Spec, ...] = (
 class Machine:
     cpu: int | None
     apollo: bool = False  # ApolloOS runs here
+    os4: bool = False  # AmigaOS 4 runs here
 
 
 def fits(spec: Spec, machine: Machine) -> bool:
     """True when this build's instructions can run on the machine."""
     if spec.system == "ApolloOS" and not machine.apollo:
         return False
+    if spec.system == AMIGAOS4:
+        return machine.os4
     if machine.cpu is None:
         return spec.min_cpu <= CPU_68000
     return machine.cpu >= spec.min_cpu
@@ -120,6 +131,15 @@ def apollo_spec() -> Spec:
     return next(spec for spec in SPECS if spec.family == "apollo")
 
 
+def is_os4_daemon(data: bytes) -> bool:
+    """True when ``data`` is a native AmigaOS 4 amigentd, whether or not it is packaged."""
+    return data.startswith(ELF_HEADER) and b"$VER: amigentd " in data
+
+
+def os4_spec() -> Spec:
+    return next(spec for spec in SPECS if spec.family == "os4")
+
+
 def installed_specialisation(data: bytes, directory: Path) -> tuple[int, str]:
     """(specialisation, label) of a supported installed daemon, or (-1, "") when unknown.
 
@@ -128,17 +148,16 @@ def installed_specialisation(data: bytes, directory: Path) -> tuple[int, str]:
     """
     spec = identify(data, directory)
     best = (spec.specialisation, spec.label) if spec and spec.verified else (-1, "")
-    if is_apollo_daemon(data):
-        apollo = apollo_spec()
-        if apollo.specialisation > best[0]:
-            best = (apollo.specialisation, apollo.label)
+    for found, spec_of in ((is_apollo_daemon(data), apollo_spec), (is_os4_daemon(data), os4_spec)):
+        if found and spec_of().specialisation > best[0]:
+            best = (spec_of().specialisation, spec_of().label)
     return best
 
 
 def specialisation_guard(installed: bytes | None, candidate_name: str, directory: Path) -> str:
     """Why the installed daemon must stay, or "" when it may be replaced.
 
-    A more specialised installed daemon (ApolloOS) is not replaced by a less
+    A more specialised installed daemon (ApolloOS, AmigaOS 4) is not replaced by a less
     specialised candidate (classic amigentd) on a normal update, whatever the version
     numbers say. This keeps an installed Apollo daemon when the package has no
     amigentd.apollo, or selection falls back to classic because detection failed.

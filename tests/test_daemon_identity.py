@@ -118,7 +118,8 @@ def test_the_catalogue_is_the_tips_and_describe_adds_no_second_one():
     source = Path(daemons.__file__).read_text(encoding="utf-8")
     assert source.count("SPECS: tuple[Spec, ...]") == 1
     assert source.count("def identify(") == 1 and source.count("def describe_connected(") == 1
-    assert [s.name for s in SPECS] == ["amigentd.000", "amigentd", "amigentd.080", "amigentd.apollo"]
+    assert [s.name for s in SPECS] == ["amigentd.000", "amigentd", "amigentd.080", "amigentd.apollo",
+                                      "amigentd.os4"]
     # the selection side the tip owns is still there
     assert callable(daemons.choose) and callable(daemons.fits)
 

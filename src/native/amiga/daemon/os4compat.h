@@ -42,6 +42,8 @@ BOOL os4_readable(ULONG at, ULONG n);
 #define IRexxSys ((struct RexxSysIFace *)os4_iface((struct Library *)RexxSysBase))
 #undef ILayers
 #define ILayers ((struct LayersIFace *)os4_iface(LayersBase))
+#undef ICommodities
+#define ICommodities ((struct CommoditiesIFace *)os4_iface(CxBase))
 #undef ITimer
 #define ITimer ((struct TimerIFace *)os4_iface((struct Library *)TimerBase))
 /* IAmiSSLMaster is defined next to the AmiSSL headers in amigentd.c; IAmiSSL

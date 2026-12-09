@@ -23,11 +23,13 @@ HEADER = ("# Which source each prebuilt program in src/amigent/amiga/bin is buil
           "# of the source, sha256 of the program. Written by scripts/binaries_current.py --built NAME\n"
           "# right after a rebuild; never by hand.")
 
-# program in bin -> its C source (relative to src/native/amiga)
+# program in bin -> its C source (relative to src/native/amiga); a tuple when more
+# sources go into it, the first one carrying $VER
 SOURCES = {
     "amigentd": "daemon/amigentd.c",
     "amigentd.000": "daemon/amigentd.c",
     "amigentd.080": "daemon/amigentd.c",
+    "amigentd.os4": ("daemon/amigentd.c", "daemon/os4compat.c", "daemon/os4compat.h"),  # Makefile.os4
     "amigent-status": "tools/amigent-status.c",
     "amigent-monitor": "tools/amigent-monitor.c",
     "amigent-bench": "tools/amigent-bench.c",
@@ -49,6 +51,16 @@ def blob(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
+def _sources(name: str) -> tuple[str, ...]:
+    source = SOURCES[name]
+    return (source,) if isinstance(source, str) else source
+
+
+def source_blob(name: str, native: Path = NATIVE) -> str:
+    """blob() of the source; of all of them one after the other when there are more."""
+    return blob(b"".join((native / part).read_bytes() for part in _sources(name)))
+
+
 def read_record(record: Path = RECORD) -> dict:
     """name -> (source blob, sha256 of the program) from BUILT.txt."""
     out = {}
@@ -64,7 +76,7 @@ def note(names, bin_dir: Path = BIN, native: Path = NATIVE, record: Path = RECOR
     """After a rebuild: write which source each program is built from."""
     known = read_record(record)
     for name in names:
-        known[name] = (blob((native / SOURCES[name]).read_bytes()),
+        known[name] = (source_blob(name, native),
                        hashlib.sha256((bin_dir / name).read_bytes()).hexdigest())
     lines = [HEADER] + [f"{n} {s} {b}" for n, (s, b) in sorted(known.items())]
     record.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
@@ -74,9 +86,10 @@ def problems(bin_dir: Path = BIN, native: Path = NATIVE, record: Path = RECORD) 
     """Everything that says a program in bin_dir is not built from its current source."""
     found = []
     known = read_record(record)
-    for name, source in SOURCES.items():
+    for name in SOURCES:
+        source = _sources(name)[0]
         program, src = bin_dir / name, native / source
-        if not program.exists() or not src.exists():
+        if not program.exists() or not all((native / part).exists() for part in _sources(name)):
             continue
         code = src.read_bytes()
         want = version_of(code)
@@ -87,8 +100,8 @@ def problems(bin_dir: Path = BIN, native: Path = NATIVE, record: Path = RECORD) 
         if name not in known:
             found.append(f"{name}: not in {record.name}; rebuild it, then binaries_current.py --built {name}")
             continue
-        source_blob, program_sum = known[name]
-        if source_blob != blob(code):
+        recorded_blob, program_sum = known[name]
+        if recorded_blob != source_blob(name, native):
             found.append(f"{name}: {source} changed since the program was built; rebuild it, "
                          f"then binaries_current.py --built {name}")
         elif program_sum != hashlib.sha256(program.read_bytes()).hexdigest():

@@ -99,6 +99,12 @@ Versions follow [semver](https://semver.org). The number lives in
   recorder, LOADED). Under OS4's 68k emulation TypeOfMem() cannot tell mapped memory from
   unmapped, so pointers can't be fully checked there and other crashes remain possible.
   Thanks to kaffeine1. (#86)
+- AmigaOS 4 gets a native PowerPC amigentd, `amigentd.os4`: it asks the MMU before it
+  follows a pointer, and needs about a third of the CPU time the 68k build needs under
+  emulation for continuous screen pictures. `amigent-setup`, its update and Amigent-Update on the
+  Amiga pick it on AmigaOS 4 and never replace an installed one with a 68k build. Screen
+  text, the debug log, tracepoints and buttons through the port's pins are not in this
+  build yet. Built with `src/native/amiga/Makefile.os4`. Thanks to kaffeine1. (#87)
 
 ## 1.7.0 (2026-12-06)
 

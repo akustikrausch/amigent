@@ -44,7 +44,8 @@ What it needs: a 68020 or better for `bin/amigentd`, any 68000 for
 `bin/amigentd.000` (built with `build-amigentd CPU 68000 TO amigentd.000`; no
 68020 instructions, no word or long access at odd addresses), and for a Vampire
 `bin/amigentd.080`, built by vbcc for the 68080 (`CPU 68080`; `bin/amigentd` runs
-there as well), OS 2.04 or newer, and a TCP stack with
+there as well), for AmigaOS 4 `bin/amigentd.os4`, a native PowerPC build
+(`Makefile.os4`; SYSINFO says `arch=ppc`, and `text`, `debug`, `trace` and `hwbuttons` are 0), OS 2.04 or newer, and a TCP stack with
 `bsdsocket.library` 4. Graphics cards are optional: chipset screens are read
 through `graphics.library`, `cybergraphics.library` is only used when it is there. AmiSSL 5 is
 only needed for [TLS](#tls).

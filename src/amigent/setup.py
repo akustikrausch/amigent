@@ -91,6 +91,27 @@ def _chosen(machine: Machine) -> str:
     return chosen.name
 
 
+def amigaos4(info: dict | None = None) -> bool:
+    """AmigaOS 4, by what a running amigentd says: a native build (arch=ppc), or the
+    68k one with exec 52 or later. MorphOS (exec 50) and AROS (up to 51) stay below."""
+    info = info or {}
+    if info.get("arch") == "ppc":
+        return True
+    try:
+        return int(str(info.get("exec_version", "0")).split(".", 1)[0]) >= 52
+    except ValueError:
+        return False
+
+
+def _os4_packaged() -> bool:
+    return (AMIGA / "bin" / "amigentd.os4").is_file()
+
+
+def _os4_machine() -> Machine:
+    """AmigaOS 4 runs the 68k builds under emulation too; the CPU number does not matter."""
+    return Machine(CPU_68020, os4=True)
+
+
 def _machine(cpu: int | None, apollo: bool) -> Machine:
     """ApolloOS only runs on a 68080; CPU CHECK 68020 tells no more than 68020 or better."""
     if apollo and cpu is not None and cpu >= CPU_68020:
@@ -117,8 +138,11 @@ def amigentd_build(link: Amigentd) -> str:
     A missing 68020 build falls back to the 68000 build when that file is
     packaged. An unknown CPU may take only the 68000 build on a fresh install.
     ApolloOS is selected only when the probe says so and the Apollo daemon is
-    already in this package.
+    already in this package. AmigaOS 4 gets its native build when the package
+    has it: Version answers 0 for exec 52 or later.
     """
+    if _os4_packaged() and link.run("Version >NIL: exec.library 52") == 0:
+        return _chosen(_os4_machine())
     cpu = detect_cpu(link.run)
     if cpu is None:
         print("C:CPU did not say whether this is a 68020 or better (it may be missing), so the "
@@ -132,8 +156,11 @@ def build_for_channel(channel) -> str:
     """The build an Amiga that already runs amigentd should get.
 
     An unknown CPU keeps the installed daemon. A fresh install may still use the
-    68000 build, because there is no installed daemon to preserve.
+    68000 build, because there is no installed daemon to preserve. AmigaOS 4
+    gets the native build when the package has it.
     """
+    if _os4_packaged() and _os4_by_channel(channel):
+        return _chosen(_os4_machine())
     cpu = detect_cpu(lambda command: channel.exec(command).rc)
     if cpu is None:
         raise SystemExit("the CPU could not be identified, so the installed amigentd was left in place.")
@@ -149,6 +176,20 @@ APOLLO_KEPT = ("{name} runs ApolloOS, and this package has no amigentd.apollo, s
 def apollo_without_build(channel) -> bool:
     """ApolloOS, but no Apollo daemon in this package: an update must not swap the one there."""
     return not _apollo_packaged() and _apollo_by_channel(channel)
+
+
+def _os4_by_channel(channel) -> bool:
+    """AmigaOS 4 by what the running amigentd says, else by exec's version."""
+    try:
+        info = channel.sysinfo() or {}
+    except (AmigaError, AttributeError):
+        info = {}
+    if _reported(info):
+        return amigaos4(info)
+    try:
+        return channel.exec("Version >NIL: exec.library 52").rc == 0
+    except (AmigaError, AttributeError):
+        return False
 
 
 def _apollo_packaged() -> bool:

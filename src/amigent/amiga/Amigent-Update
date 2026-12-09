@@ -18,6 +18,13 @@ CPU CHECK 68020 >NIL:
 If WARN
   Set build amigentd.000
 EndIf
+; AmigaOS 4 (exec 52 or later) takes its native build when this drawer has it
+Version >NIL: exec.library 52
+If NOT WARN
+  If EXISTS amigentd.os4
+    Set build amigentd.os4
+  EndIf
+EndIf
 If NOT EXISTS $build
   Echo "$build is missing in this drawer."
   Skip done

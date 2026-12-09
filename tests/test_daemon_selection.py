@@ -208,3 +208,52 @@ def test_update_keeps_a_newer_unknown_daemon(tmp_path, monkeypatch):
     assert channel.files["C:amigentd"] == installed
     assert "C:amigentd.new" not in channel.files
     assert folders == [installed]  # the scripts are still renewed, next to the amigentd that runs
+
+
+def test_amigaos4_gets_the_native_build_and_keeps_it():
+    """The native AmigaOS 4 build goes only where AmigaOS 4 runs; a 68k build never replaces it."""
+    from amigent.daemons import is_os4_daemon, specialisation_guard
+
+    present = available_names(BIN)
+    assert "amigentd.os4" in present
+    assert choose(Machine(CPU_68020, os4=True), present).name == "amigentd.os4"
+    for cpu in (CPU_68000, CPU_68020, CPU_68080, None):
+        assert choose(Machine(cpu), present).name != "amigentd.os4"
+    native = (BIN / "amigentd.os4").read_bytes()
+    assert is_os4_daemon(native) and not is_os4_daemon((BIN / "amigentd").read_bytes())
+    # an installed native daemon stays, also one this package does not carry
+    other_build = native.replace(b"$VER: amigentd ", b"$VER: amigentd ") + b"own build"
+    for installed in (native, other_build):
+        assert "AmigaOS 4" in specialisation_guard(installed, "amigentd", BIN)
+    keep, reason = consider_replacement(other_build, (BIN / "amigentd").read_bytes(), "amigentd", BIN)
+    assert not keep and "AmigaOS 4" in reason
+
+
+def test_amigaos4_is_told_by_the_daemon_or_by_exec(monkeypatch):
+    assert setup.amigaos4({"arch": "ppc"}) and setup.amigaos4({"exec_version": "53.89"})
+    assert not setup.amigaos4({"exec_version": "50.78"})  # MorphOS
+    assert not setup.amigaos4({"exec_version": "47.99"}) and not setup.amigaos4({})
+
+    class Link:
+        def __init__(self, exec_rc):
+            self.exec_rc, self.asked = exec_rc, []
+
+        def run(self, command):
+            self.asked.append(command)
+            return self.exec_rc if command.startswith("Version") else 0
+
+    assert setup.amigentd_build(Link(0)) == "amigentd.os4"
+    classic = Link(5)
+    assert setup.amigentd_build(classic) == "amigentd"
+    assert classic.asked[0] == "Version >NIL: exec.library 52"
+
+    class Running(Channel):
+        def __init__(self, info):
+            super().__init__(b"")
+            self.info = info
+
+        def sysinfo(self):
+            return self.info
+
+    assert setup.build_for_channel(Running({"exec_version": "53.89", "arch": "ppc"})) == "amigentd.os4"
+    assert setup.build_for_channel(Running({"exec_version": "47.99", "attn_flags": "32895"})) == "amigentd"

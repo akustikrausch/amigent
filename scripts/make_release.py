@@ -4,7 +4,7 @@ Usage: make_release.py [--date YYYY-MM-DD] [--offline] [--on-amiga HOST]
                        [--pack-on-amiga HOST] [--upload]
 
 Writes dist/amigent.lha with an Amigent drawer: amigentd (68020), amigentd.000
-(68000) if built, amigent-status and amigent-monitor if built, the icons,
+(68000) and amigentd.os4 (AmigaOS 4, PowerPC) if built, amigent-status and amigent-monitor if built, the icons,
 Amigent-Update, ReadMe, Amigent.guide and the licence. Next to it: the same
 archive as amigent-<version>.lha for the GitHub release, amigent.readme for
 Aminet, release-notes-<version>.md from CHANGELOG.md and
@@ -64,7 +64,7 @@ On the Amiga
 
 1. Copy this drawer to the Amiga, for example to RAM:.
 2. Double-click amigentd, or run "amigentd SETUP" in a Shell.
-   On a plain 68000 take amigentd.000 instead.
+   On a plain 68000 take amigentd.000 instead, on AmigaOS 4 amigentd.os4.
 
 On the PC or Mac
 
@@ -240,7 +240,8 @@ and keys are carried out at once, even while a picture is still on its way.
 INSTALLATION
 
 1. Unpack the archive, e.g.  LhA x amigent.lha RAM:
-2. Double-click amigentd (amigentd.000 on a plain 68000), or in a Shell:
+2. Double-click amigentd (amigentd.000 on a plain 68000, amigentd.os4 on
+   AmigaOS 4), or in a Shell:
        RAM:Amigent/amigentd SETUP
 3. On the PC or Mac: pipx install amigent, then amigent-setup.
    It copies amigentd to C:, adds it to S:User-Startup and gives it a key.
@@ -329,7 +330,7 @@ https://github.com/akustikrausch/amigent
 
 1. Copy this drawer to the Amiga, for example to RAM:.
 2. Double-click amigentd, or run "amigentd SETUP" in a Shell.
-   On a plain 68000 take amigentd.000 instead.
+   On a plain 68000 take amigentd.000 instead, on AmigaOS 4 amigentd.os4.
 
 It now waits for the PC. Nothing is installed yet.
 
@@ -403,8 +404,8 @@ Tool types of the icon, and the same words as Shell arguments:
 Ctrl-C ends it, and so does QUIT on its @{"ARexx port" link AREXX},
 and Remove in Exchange.
 
-amigentd.000 is the build for a plain 68000. A Vampire's 68080 runs the
-plain amigentd.
+amigentd.000 is the build for a plain 68000, amigentd.os4 the native one
+for AmigaOS 4. A Vampire's 68080 runs the plain amigentd.
 """),
     ("AREXX", "ARexx", """
 amigentd answers on the port @{b}AMIGENT@{ub}:
@@ -621,9 +622,10 @@ def release_entries(date: tuple, bin_dir: Path = BIN, amiga: Path = AMIGA, root:
         if (bin_dir / name).exists():
             files[name] = bin_dir / name
             files[f"{name}.info"] = bin_dir / f"{name}.info"
-    if (bin_dir / "amigentd.000").exists():
-        files["amigentd.000"] = bin_dir / "amigentd.000"
-        files["amigentd.000.info"] = bin_dir / "amigentd.info"
+    for name in ("amigentd.000", "amigentd.os4"):
+        if (bin_dir / name).exists():
+            files[name] = bin_dir / name
+            files[f"{name}.info"] = bin_dir / "amigentd.info"
     for name in ("Amigent-Update", "Amigent-Update.info", "amigent-update.rexx", "Amigent.guide.info"):
         files[name] = amiga / name
     data = {name: path.read_bytes() for name, path in files.items()}

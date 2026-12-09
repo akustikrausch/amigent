@@ -17,7 +17,7 @@ Amigent connects your PC or Mac to your real Amiga over the home network.
 ## Set up in three steps
 
 **1. On the Amiga:** copy [`amigentd`](https://github.com/akustikrausch/amigent/blob/main/src/amigent/amiga/bin/amigentd)
-over (`amigentd.000` on a 68000) and start it with `amigentd SETUP` in a Shell.
+over (`amigentd.000` on a 68000, `amigentd.os4` on AmigaOS 4) and start it with `amigentd SETUP` in a Shell.
 
 **2. On the PC or Mac:** paste this into your AI agent:
 
