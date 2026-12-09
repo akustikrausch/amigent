@@ -622,13 +622,21 @@ static UWORD pot_bits;
 
 static void hw_buttons(UBYTE mask)
 {
+    UBYTE ddra;
+
     mask &= 3;
+    /* One read and one write of DDRA, the new value worked out in between:
+     * vbcc 0.9 -O2 merged "PRA &= ~0x40" in the press branch with
+     * "DDRA &= ~0x40" in the release branch, ran the first always and dropped
+     * the second, so the left button never let go again. */
     Disable();
+    ddra = *CIAA_DDRA;
     if (mask & 1) {
-        *CIAA_PRA &= ~0x40;
-        *CIAA_DDRA |= 0x40;
+        *CIAA_PRA = (UBYTE)(*CIAA_PRA & ~0x40);  /* the latch at 0 before the pin drives */
+        ddra |= 0x40;
     } else
-        *CIAA_DDRA &= ~0x40;
+        ddra &= (UBYTE)~0x40;
+    *CIAA_DDRA = ddra;
     Enable();
     if ((mask & 2) && !pot_bits && (PotgoBase || (PotgoBase = OpenResource((STRPTR)POTGONAME))))
         if ((pot_bits = AllocPotBits(POT_RIGHT)) != POT_RIGHT) {

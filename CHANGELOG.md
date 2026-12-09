@@ -46,7 +46,9 @@ Versions follow [semver](https://semver.org). The number lives in
   press the left or right button on the port's own pins (CIA-A for the left, potgo for
   the right), for programs that read the hardware instead of the input stream, such
   as ProTracker and many games. amigentd pulls a line low, as the button does, and
-  leaves it as the system keeps it when it lets go.
+  leaves it as the system keeps it when it lets go. amigentd reads the port's direction register
+  once and writes it once: vbcc had merged the release into the press, so a left
+  click through the port never let go again.
 - Mouse moves through the port: `amiga_mouse_relative(..., hardware=True)` moves the
   mouse port's own counters (JOYTEST), for programs that read them instead of the
   input stream; together with the hardware clicks a requester that only takes the
