@@ -441,6 +441,15 @@ those, the screen the chipset output shows. A graphics card screen never has
 monitor is visible next to the chipset output. A copper list written straight
 to the hardware leaves `ActiView` alone and does not show here.
 
+From 1.8.0, `0x1000` on every screen: a program's own view is on display and
+the picture (FRAME, INFO) is that view, not the front screen. amigentd takes the
+view's largest visible ViewPort, from its scroll offset (`RxOffset` a multiple of
+8), as long as a graphics card does not show the front screen. Sprites and copper
+colour changes are not in it. A program that writes its copper list straight to
+the hardware (`ActiView` empty) is pictured by the PC instead: it finds the list
+in the program's chip hunks with PEEK and plays it through
+(`amiga_screenshot(copper=...)`, `src/amigent/copper.py`).
+
 SCREENS with arg `1` (from 1.6.0) adds each screen's display mode: `0x2000` is
 set on every screen, and after its title come `u32 mode ID` (as `GetVPModeID`
 gives it) and `u8 name length`, then the name from the display database
@@ -575,6 +584,10 @@ MOVE_REL and SCREEN_FRONT says a person at a remote desktop did it; see
   way to type it.
 - MOVE_REL moves the pointer by dx, dy as a raw mouse event with the buttons
   held so far, for programs that read mouse movement and ignore positions.
+  From 1.8.0, arg bit 8 moves the mouse port's own counters instead (JOYTEST),
+  for programs that read JOY0DAT: steps of 4 counts, at most 64 a frame with a
+  WaitTOF between them; port 2's counters get the same value. SYSINFO says
+  `hwmove=1`, and `view=1` when the picture follows a program's own view.
 - A short right click on the DOpus desktop leaves its pop-up menu open. While a
   menu is open Intuition holds back every new window and screen, so programs
   seem to hang on opening. Esc (rawkey `0x45`) closes it. For menus, hold the

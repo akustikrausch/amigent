@@ -28,9 +28,12 @@ CMD_AUTH, CMD_CLIENT, CMD_PAUSE = 17, 18, 19
 CMD_WINDOW_BOX = 59  # amigentd 1.8.0: move or size a window by so much, in one step
 WINDOW_PERSON = 2  # WINDOW_BOX arg bit: a person at the remote desktop did it
 HARDWARE_BUTTONS = 8  # BUTTON arg bit: through the mouse port's pins (amigentd 1.8.0)
+HARDWARE_MOVE = 8  # MOVE_REL arg bit: through the mouse port's counters (amigentd 1.8.0)
+HARDWARE_MOVE_MAX = 4096  # counts a way; amigentd moves 64 a frame, so about a second at most
 AIM = 1  # SCREEN_FRONT arg, when SCREENS carries DISPLAY_KNOWN: FRAME_RGB reads that screen
 # SCREENS flags from 1.5.0: what the display shows. See "screens" in PROTOCOL.md.
 CHIP_SHOWN, IN_VIEW, FOREIGN_VIEW, DISPLAY_KNOWN = 16, 32, 0x4000, 0x8000
+VIEW_PICTURED = 0x1000  # amigentd 1.8.0: the picture is the program's own view
 MODES_KNOWN = 0x2000  # SCREENS arg 1 (1.6.0): mode ID and name follow each title
 PAUSE_PROTOCOL = 4  # INFO tells the seconds of screen pause left, PAUSE sets them
 PLANAR_PROTOCOL = 4  # all daemons from here understand FRAME arg bits 2 and 4
@@ -501,6 +504,7 @@ class Amigentd:
                           "chip_shown": bool(flags & CHIP_SHOWN) if flags & DISPLAY_KNOWN else None,
                           "in_view": bool(flags & IN_VIEW) if flags & DISPLAY_KNOWN else None,
                           "foreign_view": bool(flags & FOREIGN_VIEW) if flags & DISPLAY_KNOWN else None,
+                          "view_pictured": bool(flags & VIEW_PICTURED),
                           "title": (yield size).decode("iso-8859-1") if size else ""})
             if flags & MODES_KNOWN:
                 mode, n = struct.unpack(">IB", (yield 5))
@@ -965,10 +969,19 @@ class Amigentd:
             self.walk_relative(x - at[0], y - at[1])
         return at
 
-    def move_relative(self, dx: int, dy: int) -> None:
-        """Mouse movement as deltas, for programs that ignore where the pointer is put."""
+    def move_relative(self, dx: int, dy: int, hardware: bool = False) -> None:
+        """Mouse movement as deltas, for programs that ignore where the pointer is put.
+
+        hardware=True (amigentd 1.8.0) moves the mouse port's own counters, for
+        programs that read them (JOY0DAT): steps of 4 counts, one a frame."""
         self._need(2)
-        self._ok(CMD_MOVE_REL, 0, dx & 0xFFFF, dy & 0xFFFF)
+        if hardware:
+            if self.protocol < turns.HANDS_PROTOCOL:
+                raise AmigentdError("mouse moves through the mouse port need amigentd 1.8.0; "
+                                    "run amigent-setup --update")
+            if not (-HARDWARE_MOVE_MAX <= dx <= HARDWARE_MOVE_MAX and -HARDWARE_MOVE_MAX <= dy <= HARDWARE_MOVE_MAX):
+                raise AmigentdError(f"a move through the mouse port is at most {HARDWARE_MOVE_MAX} counts a way")
+        self._ok(CMD_MOVE_REL, HARDWARE_MOVE if hardware else 0, dx & 0xFFFF, dy & 0xFFFF)
 
     def window_layout(self, handle: int = 0) -> list[dict]:
         """The screen, its windows front to back with their size limits, and only

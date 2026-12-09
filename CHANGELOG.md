@@ -47,6 +47,17 @@ Versions follow [semver](https://semver.org). The number lives in
   the right), for programs that read the hardware instead of the input stream, such
   as ProTracker and many games. amigentd pulls a line low, as the button does, and
   leaves it as the system keeps it when it lets go.
+- Mouse moves through the port: `amiga_mouse_relative(..., hardware=True)` moves the
+  mouse port's own counters (JOYTEST), for programs that read them instead of the
+  input stream; together with the hardware clicks a requester that only takes the
+  mouse can be answered from afar.
+- What the monitor shows when a program brings its own display: a view loaded with
+  LoadView is the picture in screenshots and the remote desktop, its largest part as
+  shown, instead of the Intuition screen behind it. A program that writes its copper
+  list straight to the hardware, such as ProTracker, is pictured with
+  `amiga_screenshot(copper="auto")` or the program's name: the PC finds the list in the
+  program's chip memory, plays it through line by line, colour changes and a second
+  list included, and reads the bitplanes it points at. Sprites are not in it.
 - On OS 3.2, mouse buttons go into input.device so that it keeps their state, as for
   the real mouse: programs that ask input.device whether a button is held
   (`PeekQualifier`) get the same answer as with the mouse.

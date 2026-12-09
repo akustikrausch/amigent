@@ -55,6 +55,10 @@ def test_a_view_of_its_own_is_said_instead_of_the_workbench():
     assert "no Intuition screen" in note and "LoadView" in note and "'Tracker'" in note
     note = server.display_note([screen(WB, "Workbench", 1920, 1080, front=True, rtg=True, foreign=True)])
     assert "chipset output shows a display that is no Intuition screen" in note
+    pictured = screen(PT, "Tracker", 640, 256, front=True, foreign=True)
+    pictured["view_pictured"] = True
+    note = server.display_note([pictured])
+    assert "this picture is that view" in note and "copper" in note
 
 
 def test_a_front_screen_outside_the_view_is_said():

@@ -23,7 +23,7 @@ try:
 except ImportError:  # mcp before 1.7: no annotations, the allowlist below works all the same
     ToolAnnotations = None
 
-from . import aminet, files, install, inventory, locks, machines, notes, others, pack, pictures, screentext
+from . import aminet, copper, files, install, inventory, locks, machines, notes, others, pack, pictures, screentext
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
 from . import capture, copyplan, display, emu68net, flight, hangs, noos, notices, pace, serial_log
@@ -3836,7 +3836,7 @@ def amiga_inventory(max_wait: float = 1800) -> str:
 @mcp.tool()
 def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
                      changed: bool = False, text: bool = False, screen: str = "",
-                     window: str = "", jpeg_quality: int | None = None) -> list:
+                     window: str = "", jpeg_quality: int | None = None, copper: str = "") -> list:
     """Capture the Amiga screen, or a region of it to read small text.
 
     Transfers only what changed since the last call, so repeated shots are
@@ -3854,7 +3854,17 @@ def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
     pictures that window's rectangle on the screen, whatever lies on top of it
     there included; x and y are then counted from its corner. jpeg_quality
     (1-100) answers a JPEG, smaller for photographs. The reply says where.
+
+    copper= pictures what a program that drives the chipset itself shows
+    (ProTracker, many games and demos): no Intuition screen holds that, and the
+    reply to a plain screenshot says so. "auto" looks in every running program,
+    a name (as amiga_loaded lists it) in that one, an address ($33058, or
+    'ProTracker41 hunk 2 +$a660') takes the copper list there. The list is played
+    through as the copper does, colour changes included; sprites are missing.
+    x, y, width, height cut a region out of it.
     """
+    if copper:
+        return _copper_shot(copper, (x, y, width, height))
     if window or jpeg_quality is not None:
         if changed:
             raise AmigaError("changed screenshots use the front screen and PNG")
@@ -3991,6 +4001,60 @@ def _screen_name(s: dict) -> str:
             f"{s['handle']:#010x})")
 
 
+def _copper_lists_start(where: str) -> tuple:
+    """The copper list to play: an address, or the richest list in a program's chip hunks."""
+    loaded = _loaded()
+    groups = [g for g in memory.programs(loaded) if any(h.start < copper.CHIP_END for h in g)
+              and "amigentd" not in (g[0].command or g[0].task).lower()]
+    chip = copper.Chip(lambda spans: _with_ctl(lambda: _session().ctl.peek_many(spans)))
+    text = where.strip()
+    if text.lower() != "auto":
+        try:
+            return memory.resolve(text, _namer()), "", chip
+        except ValueError:
+            pass
+        want = text.lower()
+        groups = [g for g in groups if want in ((g[0].command or "").lower(), g[0].task.lower(),
+                                                (g[0].command or "").lower().rsplit("/", 1)[-1].rsplit(":", 1)[-1])]
+        if not groups:
+            raise AmigaError(f"no running program {text} with chip memory; amiga_loaded('programs') "
+                             "lists them with their hunks")
+    best, owner = None, ""
+    for g in groups:
+        try:
+            start = copper.best_list([(h.start, h.size) for h in g if h.start < copper.CHIP_END], chip)
+        except copper.CopperError:
+            continue
+        best, owner = start, g[0].command or g[0].task
+        break
+    if best is None:
+        raise AmigaError("no copper list with bitplanes found in "
+                         + ("any running program's chip memory" if text.lower() == "auto" else text))
+    return best, owner, chip
+
+
+def _copper_shot(where: str, region: tuple) -> list:
+    start, owner, chip = _copper_lists_start(where)
+    try:
+        w, h, rgb = copper.render(start, chip)
+    except copper.CopperError as e:
+        raise AmigaError(f"the copper list at ${start:08X}: {e}") from None
+    from PIL import Image
+
+    image = Image.frombytes("RGB", (w, h), rgb)
+    x, y, width, height = region
+    if x or y or width or height:
+        image = image.crop((x, y, min(w, x + (width or w)), min(h, y + (height or h))))
+    size = image.size
+    small, scale = pictures.fit(image)
+    _session().last_look = time.monotonic()
+    who = f" of {owner}" if owner else ""
+    return [f"the display{who} rebuilt from its copper list at ${start:08X}: {w}x{h}; region "
+            f"{size[0]}x{size[1]} at ({x},{y}), {scale:.3f} display pixels per image pixel. Sprites are "
+            "not in it; pointer positions of programs like this are their own, not Intuition's",
+            McpImage(data=pictures.png(small), format="png")]
+
+
 def display_note(found: list) -> str:
     """What the display shows besides the front Intuition screen; "" when nothing.
 
@@ -4014,10 +4078,18 @@ def display_note(found: list) -> str:
             lines.append(f"the chipset output shows {_screen_name(chip)}, not in this picture; "
                          f"amiga_screenshot(screen='{chip['handle']:#010x}') shows it")
     else:
-        if foreign:
+        if foreign and found[0].get("view_pictured"):
+            lines.append("a program loaded a view of its own (LoadView); this picture is that view, "
+                         "its largest part, as the monitor shows it (sprites and copper colour "
+                         "changes are not in it); the front Intuition screen is "
+                         f"{_screen_name(front)}")
+        elif foreign:
             lines.append(f"the display shows something that is no Intuition screen: a program loaded "
-                         f"a view of its own (LoadView); this picture is the front Intuition screen "
-                         f"{_screen_name(front)}, which is not what the monitor shows")
+                         f"a view of its own (LoadView) or drives the chipset itself; this picture is "
+                         f"the front Intuition screen "
+                         f"{_screen_name(front)}, which is not what the monitor shows. "
+                         f"amiga_screenshot(copper='auto') rebuilds the display from the program's "
+                         f"copper list")
         elif chip is not front:
             if chip:
                 lines.append(f"the front screen is not in the chipset's view; the chipset output "
@@ -4353,7 +4425,7 @@ def amiga_pointer() -> str:
 
 
 @mcp.tool()
-def amiga_mouse_relative(dx: int, dy: int, exact: bool = False) -> str:
+def amiga_mouse_relative(dx: int, dy: int, exact: bool = False, hardware: bool = False) -> str:
     """Move the mouse by a distance, as a real mouse does.
 
     For games and other programs that read mouse movement and keep their own
@@ -4362,8 +4434,22 @@ def amiga_mouse_relative(dx: int, dy: int, exact: bool = False) -> str:
     takes dx, dy as screen pixels and moves in small steps, then corrects by
     where the pointer really is, so the pointer lands on the spot. The answer
     says where Intuition has the pointer afterwards.
+
+    hardware=True (amigentd 1.8.0) moves the mouse port's own counters instead,
+    for programs that read them and not the input stream, such as ProTracker's
+    requesters and many games: dx, dy are mouse counts (on a lowres screen about
+    a pixel each), taken in steps of 4, at most 64 a frame and 4096 a way. Pair
+    it with amiga_button(hardware=True) to click there.
     """
+    if hardware and exact:
+        raise AmigaError("exact=True corrects by Intuition's pointer; a program that reads the "
+                         "mouse port keeps its own, so use one or the other")
+
     def move():
+        if hardware:
+            _session().screen.move_relative(dx, dy, hardware=True)
+            time.sleep(0.05)
+            return _session().screen.pointer()
         if not exact:
             _session().screen.move_relative(dx, dy)
             time.sleep(0.05)
@@ -4374,7 +4460,7 @@ def amiga_mouse_relative(dx: int, dy: int, exact: bool = False) -> str:
 
     at = _with_screen(move)
     where = f"; pointer now at ({at[0]},{at[1]})" if at else ""
-    return f"moved by ({dx},{dy}){where}"
+    return f"moved by ({dx},{dy})" + (" through the mouse port" if hardware else "") + where
 
 
 @mcp.tool()

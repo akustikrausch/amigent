@@ -50,7 +50,7 @@ def state(found: list) -> dict:
     if chipset and (s.get("mode") or 0) & DUALPF_KEY and s.get("mode") != INVALID_ID:
         limits.append("dualpf")
     if chipset and foreign:
-        limits.append("own_view")
+        limits.append("own_view_shown" if found[0].get("view_pictured") else "own_view")
     return {"output": "chipset" if chipset else "card", "mode": mode_label(s),
             "title": s.get("title", ""), "card": card, "moved": chipset and card,
             "limits": limits}

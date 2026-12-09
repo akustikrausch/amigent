@@ -242,7 +242,7 @@ starts the old one again.
 | `amiga_mkdir`, `amiga_move`, `amiga_delete` | manage files |
 | `amiga_screen_text` | the text on the screen, window by window, with positions; far cheaper than a picture |
 | `amiga_click_text` | click on visible text, such as a button label |
-| `amiga_screenshot` | look at the screen, a part of it or one window (`window=`), PNG or JPEG; or only what changed. Exact colours; an amigentd before 1.8.0 sends graphics card screens with 256 |
+| `amiga_screenshot` | look at the screen, a part of it or one window (`window=`), PNG or JPEG; or only what changed. A program's own view (LoadView) is pictured as the monitor shows it; `copper="auto"` or a program name rebuilds the display of a program that drives the chipset itself (ProTracker, games) from its copper list. Exact colours; an amigentd before 1.8.0 sends graphics card screens with 256 |
 | `amiga_screenshot_color` | a region in full colour, for small text and exact colours |
 | `amiga_wait_change` | wait until something on the screen, or in a window, changes, matches a checksum or has been still for a while, without sending pictures |
 | `amiga_wait_window`, `amiga_wait_text` | wait on the Amiga until a window or a text appears or goes |
@@ -259,7 +259,7 @@ starts the old one again.
 | `amiga_menus`, `amiga_menu_select` | menus as text, pick an item by name |
 | `amiga_click`, `amiga_drag`, `amiga_mouse_move`, `amiga_button` | mouse, including menus and icons; `hardware=True` presses left or right through the mouse port's pins, for programs that read the hardware (ProTracker, games) |
 | `amiga_type`, `amiga_key` | keyboard, through the Amiga's keymap |
-| `amiga_mouse_relative` | mouse movement for games that ignore the pointer position |
+| `amiga_mouse_relative` | mouse movement for games that ignore the pointer position; `hardware=True` moves the mouse port's own counters, for programs that read them (ProTracker, games) |
 | `amiga_arexx`, `amiga_rexx_ports` | ARexx commands to any program with an ARexx port |
 | `amiga_arexx_sample` | one ARexx command every few seconds, sent on the Amiga itself, all results in one reply |
 | `amiga_break` | Ctrl-C (or D, E, F) for a running command or a job by its number |

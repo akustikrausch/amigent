@@ -163,6 +163,7 @@
  "output_limit_dualpf": "A dual playfield képernyők itt csak részben látszanak.",
  "output_limit_planar": "A sprite-ok és a kép közbeni színváltások (copper) itt nem látszanak.",
  "output_limit_own_view": "A program saját megjelenítést mutat; ez a kép a mögötte lévő Intuition-képernyő.",
+ "output_limit_own_view_shown": "A program saját megjelenítést mutat; ez a kép az a megjelenítés, spriteok és copper-színváltások nélkül.",
  "noos_title": "Operációs rendszer nélküli program fut",
  "noos_state": "Operációs rendszer nélkül",
  "noos_body": "{program}, indítva {time}. Az Amiga hálózata ki van kapcsolva, amíg ki nem lép; az Amigent utána magától újracsatlakozik. Minden rendben.",

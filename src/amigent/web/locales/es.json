@@ -163,6 +163,7 @@
  "output_limit_dualpf": "Las pantallas dual playfield se ven aquí solo en parte.",
  "output_limit_planar": "Los sprites y los cambios de color durante la imagen (copper) no se ven aquí.",
  "output_limit_own_view": "El programa muestra una pantalla propia; esta imagen es la pantalla de Intuition que hay detrás.",
+ "output_limit_own_view_shown": "El programa muestra una pantalla propia; esta imagen es esa pantalla, sin sprites ni cambios de color del copper.",
  "noos_title": "Se está ejecutando un programa sin sistema operativo",
  "noos_state": "Sin sistema operativo",
  "noos_body": "{program}, iniciado a las {time}. La red del Amiga está apagada hasta que termine; Amigent se reconecta solo. Todo está bien.",

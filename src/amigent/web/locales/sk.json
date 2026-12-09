@@ -163,6 +163,7 @@
  "output_limit_dualpf": "Obrazovky s dual playfield sa tu zobrazia len čiastočne.",
  "output_limit_planar": "Sprity a zmeny farieb počas snímky (copper) sa tu nezobrazia.",
  "output_limit_own_view": "Program ukazuje vlastné zobrazenie; tento obraz je obrazovka Intuition za ním.",
+ "output_limit_own_view_shown": "Program ukazuje vlastné zobrazenie; tento obraz je toto zobrazenie, bez spritov a zmien farieb copperu.",
  "noos_title": "Beží program bez operačného systému",
  "noos_state": "Bez operačného systému",
  "noos_body": "{program}, spustené {time}. Sieť Amigy je vypnutá, kým neskončí; Amigent sa potom pripojí sám. Všetko je v poriadku.",

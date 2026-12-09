@@ -163,6 +163,7 @@
  "output_limit_dualpf": "Dual playfield -näytöt näkyvät tässä vain osittain.",
  "output_limit_planar": "Spritet ja kuvan aikana tehdyt värinvaihdot (copper) eivät näy tässä.",
  "output_limit_own_view": "Ohjelma näyttää oman näkymänsä; tämä kuva on sen takana oleva Intuition-näyttö.",
+ "output_limit_own_view_shown": "Ohjelma näyttää oman näkymänsä; tämä kuva on se näkymä ilman spritejä ja copperin värivaihtoja.",
  "noos_title": "Käynnissä on ohjelma ilman käyttöjärjestelmää",
  "noos_state": "Ilman käyttöjärjestelmää",
  "noos_body": "{program}, käynnistetty {time}. Amigan verkko on poissa, kunnes se päättyy; Amigent yhdistää sitten itse. Kaikki on kunnossa.",

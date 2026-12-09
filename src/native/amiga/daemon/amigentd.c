@@ -609,6 +609,13 @@ static void hw_buttons(UBYTE mask)
 static void hw_release(void)
 {
 }
+
+static void move_by(WORD dx, WORD dy);
+
+static void hw_move_by(WORD dx, WORD dy)
+{
+    move_by(dx, dy);  /* no port counters there: the input stream is all there is */
+}
 #else
 struct Library *PotgoBase;
 static UWORD pot_bits;
@@ -643,6 +650,43 @@ static void hw_release(void)
         WritePotgo(POT_RIGHT, POT_RIGHT);
         FreePotBits(pot_bits);
         pot_bits = 0;
+    }
+}
+
+/* MOVE_REL with arg bit 8 (1.8.0): the mouse moved in the port's own counters,
+ * for programs that read JOY0DAT and not the input stream (ProTracker's
+ * requesters, games). JOYTEST writes the upper six bits of each counter, so a
+ * step is a multiple of 4 counts and the two low bits stay. At most 64 counts a
+ * frame, half of what a reader can tell from a wrap, and WaitTOF between
+ * steps, so a program reading once a frame sees every one. The counters of
+ * port 2 get the same value: a joystick there may see a direction for a frame.
+ * input.device reads the same counters, so Intuition's pointer moves along. */
+#define JOY0DAT ((volatile UWORD *)0xDFF00A)
+#define JOYTEST ((volatile UWORD *)0xDFF036)
+#define HW_STEP 64
+
+static void hw_move_by(WORD dx, WORD dy)
+{
+    LONG left_x = dx, left_y = dy, i;
+
+    for (i = 0; (left_x / 4 || left_y / 4) && i < 512; i++) {
+        LONG sx = left_x > HW_STEP ? HW_STEP : left_x < -HW_STEP ? -HW_STEP : left_x;
+        LONG sy = left_y > HW_STEP ? HW_STEP : left_y < -HW_STEP ? -HW_STEP : left_y;
+        UWORD now;
+        UBYTE x, y;
+
+        sx -= sx % 4;  /* toward 0: the counters move in fours */
+        sy -= sy % 4;
+        Disable();
+        now = *JOY0DAT;
+        x = (UBYTE)((now & 0xFF) + sx);
+        y = (UBYTE)((now >> 8) + sy);
+        *JOYTEST = (UWORD)((y & 0xFC) << 8 | (x & 0xFC));
+        Enable();
+        left_x -= sx;
+        left_y -= sy;
+        own_until = now_ms() + 300;  /* input.device's event from these counters is ours */
+        WaitTOF();
     }
 }
 #endif
@@ -915,20 +959,111 @@ static BOOL fit_frame(LONG w, LONG h)
     return TRUE;
 }
 
+/* ---- a program's own view (1.8.0) -------------------------------------- */
+
+/* A program that loads a view of its own (LoadView: ProTracker, many games and
+ * demos) puts that on the chipset's output, not Intuition's front screen. Then
+ * the picture comes from the view: its largest visible ViewPort, dressed up as
+ * a screen, so every reader below works on it unchanged. The BitMap is a copy
+ * whose planes start at the ViewPort's scroll offset (RxOffset, RyOffset), so
+ * the reader sees exactly the part on display. Not when a graphics card shows
+ * the front screen: that is what the card's monitor has. Sprites and copper
+ * colour changes are not in a view's bitplanes, as with chipset screens. */
+static struct Screen view_scr;
+static struct BitMap view_bm;
+static APTR view_was;  /* the ViewPort and bitmap pictured last, to tell a new view */
+static BOOL is_rtg(struct Screen *scr);
+
+static struct ViewPort *largest_viewport(struct View *v)
+{
+    struct ViewPort *vp, *best = NULL;
+    LONG i, area = 0;
+
+    for (vp = v->ViewPort, i = 0; vp && i < 16; vp = vp->Next, i++) {
+        if (!ram_ok((ULONG)vp, sizeof(*vp)))
+            return NULL;
+        if (!(vp->Modes & VP_HIDE) && (LONG)vp->DWidth * vp->DHeight > area) {
+            area = (LONG)vp->DWidth * vp->DHeight;
+            best = vp;
+        }
+    }
+    return best;
+}
+
+/* The view a program loaded, as a screen; NULL for Intuition's own view or one
+ * that can't be read. Callers hold LockIBase; nothing here waits. */
+static struct Screen *program_view(struct Screen *front_scr)
+{
+    struct View *v = GfxBase->ActiView;
+    struct ViewPort *vp;
+    struct RasInfo *ri;
+    struct BitMap *bm;
+    struct Screen *s;
+    LONG w, h, p, skip;
+
+    if (os4_here() || !v || v == &IntuitionBase->ViewLord || is_rtg(front_scr) ||
+        !ram_ok((ULONG)v, sizeof(*v)) || !(vp = largest_viewport(v)))
+        return NULL;
+    for (s = IntuitionBase->FirstScreen; s; s = s->NextScreen)
+        if (&s->ViewPort == vp)
+            return NULL;  /* a screen's own ViewPort: Intuition's picture is right */
+    ri = vp->RasInfo;
+    if (!vp->ColorMap || !ram_ok((ULONG)vp->ColorMap, sizeof(struct ColorMap)) || !ri ||
+        !ram_ok((ULONG)ri, sizeof(*ri)) || !(bm = ri->BitMap) || !ram_ok((ULONG)bm, sizeof(*bm)) ||
+        bm->Depth < 1 || bm->Depth > 8 || ri->RxOffset < 0 || ri->RyOffset < 0 || (ri->RxOffset & 7))
+        return NULL;
+    w = vp->DWidth;
+    h = vp->DHeight;
+    if (w > bm->BytesPerRow * 8 - ri->RxOffset)
+        w = bm->BytesPerRow * 8 - ri->RxOffset;
+    if (h > bm->Rows - ri->RyOffset)
+        h = bm->Rows - ri->RyOffset;
+    if (w < 16 || h < 8)
+        return NULL;
+    view_bm = *bm;
+    skip = (LONG)ri->RyOffset * bm->BytesPerRow + ri->RxOffset / 8;
+    for (p = 0; p < bm->Depth; p++)
+        if (bm->Planes[p] && bm->Planes[p] != (PLANEPTR)-1)  /* V39 constant planes stay */
+            view_bm.Planes[p] = bm->Planes[p] + skip;
+    view_bm.Rows = h;
+    memset(&view_scr, 0, sizeof(view_scr));
+    InitRastPort(&view_scr.RastPort);
+    view_scr.RastPort.BitMap = &view_bm;
+    view_scr.ViewPort = *vp;
+    view_scr.Width = w;
+    view_scr.Height = h;
+    view_scr.MouseX = IntuitionBase->FirstScreen->MouseX;
+    view_scr.MouseY = IntuitionBase->FirstScreen->MouseY;
+    return &view_scr;
+}
+
+/* What the picture shows: the front screen, or a program's own view. Callers
+ * hold LockIBase. */
+static struct Screen *pictured(void)
+{
+    struct Screen *v = program_view(IntuitionBase->FirstScreen);
+
+    return v ? v : IntuitionBase->FirstScreen;
+}
+
 /* Locks Intuition and fits the buffers to the front screen; NULL without memory. */
 static struct Screen *front(ULONG *lock)
 {
     struct Screen *scr;
+    APTR was;
 
     *lock = LockIBase(0);
-    scr = IntuitionBase->FirstScreen;
+    scr = pictured();
     if (!fit_frame(scr->Width, scr->Height)) {
         UnlockIBase(*lock);
         return NULL;
     }
-    if (scr != seen) {  /* same size, other screen: nothing read so far counts */
+    /* A program's view always comes as view_scr: its ViewPort and planes tell one from the next. */
+    was = scr == &view_scr ? (APTR)((ULONG)GfxBase->ActiView ^ (ULONG)view_bm.Planes[0]) : NULL;
+    if (scr != seen || was != view_was) {  /* same size, other screen: nothing read so far counts */
         memset(stamp, 0, cols * rows * sizeof(ULONG));
         seen = scr;
+        view_was = was;
     }
     return scr;
 }
@@ -2605,7 +2740,7 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
     BOOL ok, known;
 
     lock = LockIBase(0);
-    scr = IntuitionBase->FirstScreen;
+    scr = pictured();
     if (!planar_ok(scr) || !fit_planar(scr)) {
         UnlockIBase(lock);
         ObtainSemaphore(&picture);
@@ -3257,8 +3392,8 @@ static BOOL info(void)
     ULONG lock;
 
     lock = LockIBase(0);
-    be16(msg, IntuitionBase->FirstScreen->Width);
-    be16(msg + 2, IntuitionBase->FirstScreen->Height);
+    be16(msg, pictured()->Width);
+    be16(msg + 2, pictured()->Height);
     UnlockIBase(lock);
     be16(msg + 4, TILE);
     be16(msg + 6, pause_left());  /* protocol 4; was always 0 before */
@@ -3407,6 +3542,7 @@ static BOOL screens(BOOL modes)
     shown = GfxBase->ActiView;
     all = 0x8000;  /* these display bits are filled in */
     if (shown != &IntuitionBase->ViewLord) all |= 0x4000;
+    if (program_view(IntuitionBase->FirstScreen)) all |= 0x1000;  /* 1.8.0: and the picture is that view */
     if (modes) all |= 0x2000;
     for (s = IntuitionBase->FirstScreen; s; s = s->NextScreen) {
         const UBYTE *title = screen_title(s);
@@ -6187,8 +6323,12 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "keep_reused", keep_reused);
 #ifdef __amigaos4__
     t_pair(&t, "hwbuttons", 0);  /* no port pins to drive there */
+    t_pair(&t, "hwmove", 0);
+    t_pair(&t, "view", 0);
 #else
     t_pair(&t, "hwbuttons", 1);  /* BUTTON arg bit 8: left and right through the port's pins */
+    t_pair(&t, "hwmove", 1);  /* MOVE_REL arg bit 8: the mouse through the port's counters */
+    t_pair(&t, "view", 1);  /* the picture is a program's own view while one is shown */
 #endif
     t_pair(&t, "presence", presence_ms / 1000);
     t_pair(&t, "handsoff", hands_off);
@@ -13611,7 +13751,10 @@ static UBYTE do_input(const UBYTE *c)
         mon_say('T', ch, NULL);
         return type_char(x, y) ? 0 : 1;
     case CMD_MOVE_REL:
-        move_by((WORD)x, (WORD)y);
+        if (c[1] & 8)
+            hw_move_by((WORD)x, (WORD)y);  /* through the port's counters, see hw_move_by */
+        else
+            move_by((WORD)x, (WORD)y);
         break;
     }
     return 0;

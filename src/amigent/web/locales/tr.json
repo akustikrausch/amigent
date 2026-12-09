@@ -162,6 +162,7 @@
  "output_limit_dualpf": "Dual playfield ekranlar burada yalnızca kısmen görünür.",
  "output_limit_planar": "Sprite'lar ve görüntü sırasındaki renk değişimleri (copper) burada görünmez.",
  "output_limit_own_view": "Program kendi görüntüsünü gösteriyor; bu resim arkasındaki Intuition ekranı.",
+ "output_limit_own_view_shown": "Program kendi görüntüsünü gösteriyor; bu resim o görüntü, sprite'lar ve copper renk değişimleri olmadan.",
  "noos_title": "İşletim sistemi olmadan çalışan bir program var",
  "noos_state": "İşletim sistemi olmadan",
  "noos_body": "{program}, {time} saatinde başlatıldı. Program kapanana kadar Amiga'nın ağı kapalı; Amigent sonra kendiliğinden bağlanır. Her şey yolunda.",
