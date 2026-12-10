@@ -120,7 +120,8 @@ Versions follow [semver](https://semver.org). The number lives in
   text, the debug log, tracepoints and buttons through the port's pins are not in this
   build yet. Built with `src/native/amiga/Makefile.os4` against the AmiSSL 5 SDK headers: built
   against AmiSSL 6's, TLS crashed as soon as it loaded the certificate, and the build now
-  stops instead. Thanks to kaffeine1. (#87)
+  stops instead; the release check also looks into the program for where it calls AmiSSL.
+  Thanks to kaffeine1. (#87)
 
 ## 1.7.0 (2026-12-06)
 

@@ -6,12 +6,16 @@ and program (sha256) it was built from. A changed source, or a new program
 nobody recorded, is a finding.
 make_release.py refuses to pack when this finds anything, and a test runs it,
 so a stale build (as the 68080 one was from 1.4.0 to 1.7.0) cannot ship again.
+
+The AmigaOS 4 build is also looked into: its TLS calls must go to the places
+AmiSSL 5 has them (amissl_problems).
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -36,6 +40,40 @@ SOURCES = {
     "amigent-bench.020": "tools/amigent-bench.c",
     "amigent-levels": "tools/amigent-levels.c",
 }
+
+
+# Where AmiSSL 5 (the one amigentd opens with AMISSL_V303) has these two in its
+# AmigaOS 4 interface; amigentd calls them one after the other when it loads the
+# certificate. AmiSSL 6 has them at 12168 and 4120.
+AMISSL5_TLS_SERVER_METHOD = 18044
+AMISSL5_SSL_CTX_NEW = 5548
+
+
+def amissl_problems(program: bytes) -> list[str]:
+    """What says an AmigaOS 4 amigentd was not built against the AmiSSL 5 headers.
+
+    Built against those of AmiSSL 6 it compiles and runs, and crashes as soon as
+    TLS loads its certificate: every call lands on another function. The offsets
+    are in the code, as the displacement of the lwz that fetches the function.
+    """
+    try:
+        if program[:6] != b"\x7fELF\x01\x02":
+            return ["not a big-endian 32-bit ELF program"]
+        shoff, = struct.unpack_from(">I", program, 32)
+        entsize, count, names = struct.unpack_from(">HHH", program, 46)
+        sections = [struct.unpack_from(">10I", program, shoff + i * entsize) for i in range(count)]
+        table = sections[names][4]
+        text = next(s for s in sections if program[table + s[0]:table + s[0] + 6] == b".text\0")
+        words = struct.unpack_from(f">{text[5] // 4}I", program, text[4])
+    except (struct.error, IndexError, StopIteration):
+        return ["its ELF sections cannot be read"]
+    loads = [(i, w & 0xFFFF) for i, w in enumerate(words) if w >> 26 == 32]  # lwz rX,offset(rY)
+    first = [i for i, offset in loads if offset == AMISSL5_TLS_SERVER_METHOD]
+    second = {i for i, offset in loads if offset == AMISSL5_SSL_CTX_NEW}
+    if any(second & set(range(i + 1, i + 9)) for i in first):
+        return []
+    return ["its TLS calls are not where AmiSSL 5 has them (built against other AmiSSL headers?); "
+            "TLS would crash, see Makefile.os4"]
 
 
 def version_of(text: bytes | str) -> str:
@@ -107,6 +145,8 @@ def problems(bin_dir: Path = BIN, native: Path = NATIVE, record: Path = RECORD) 
         elif program_sum != hashlib.sha256(program.read_bytes()).hexdigest():
             found.append(f"{name}: other bytes than recorded in {record.name}; if it is a fresh build of "
                          f"{source}, run binaries_current.py --built {name}")
+        if name == "amigentd.os4":
+            found += [f"{name}: {text}" for text in amissl_problems(program.read_bytes())]
     return found
 
 
