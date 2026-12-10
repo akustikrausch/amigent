@@ -1310,7 +1310,9 @@ Docker image; `-m68000` for the 68000 build). The released binaries are vbcc's a
 The AmigaOS 4 build comes from `src/native/amiga/Makefile.os4` with ppc-amigaos-gcc 11 and the
 OS4 SDK, for example in the `walkero/amigagccondocker:os4-gcc11` Docker image:
 `docker run --rm -v "$PWD:/src" -w /src/src/native/amiga walkero/amigagccondocker:os4-gcc11 make -f Makefile.os4`
-writes `build/os4/amigentd`, which is released as `amigentd.os4`.
+writes `build/os4/amigentd`, which is released as `amigentd.os4`. Its TLS code needs the AmiSSL 5
+SDK headers (`AmiSSL-5.20-SDK.lha` from the AmiSSL releases, unpacked to `build/amissl-sdk`): newer
+OS4 SDKs carry those of AmiSSL 6, and the build stops when it sees them.
 The `amiga` workflow builds amigentd, amigent-status and amigent-monitor this way
 whenever something in `src/native/amiga/` changes and keeps them as an artifact of the run.
 

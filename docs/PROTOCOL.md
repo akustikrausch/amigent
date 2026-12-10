@@ -1329,7 +1329,7 @@ the first has the name, gets `AMIGENT.<port>`, say `AMIGENT.6811`. No
 | GIVE | gives that turn back |
 | ENDTURN | ends whoever's turn it is; `1` if someone had one |
 | HANDSOFF, HANDSON | hands off for every AI agent, and on again; the same as the hotkey |
-| MARK text | the text and a line feed into the kprintf ring, as if it came from kprintf; the ring's count (1.8.0) |
+| MARK text | the text and a line feed into the kprintf ring, as if it came from kprintf; the ring's count, 0 when there is no ring (NODEBUG, AmigaOS 4) (1.8.0) |
 | HELP | the command names |
 | QUIT | `bye`, then amigentd ends as on Ctrl-C |
 

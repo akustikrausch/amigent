@@ -13996,12 +13996,18 @@ static void serve(void)
  * amissl/tags.h, libraries/amisslmaster.h), so building needs no SDK. */
 
 #if defined(__amigaos4__)
-/* AmigaOS 4: the SDK's AmiSSL headers. AmiSSL wants the interface of the
- * caller's bsdsocket.library and hands out its own interface. */
+/* AmigaOS 4: the AmiSSL 5 SDK's headers (Makefile.os4 puts them first). AmiSSL
+ * wants the interface of the caller's bsdsocket.library and hands out its own
+ * interface. */
 #include <proto/amisslmaster.h>
 #include <proto/amissl.h>
 #include <amissl/tags.h>
 #include <libraries/amisslmaster.h>
+#ifdef AMISSL_V4xx
+/* AmiSSL 6 (OpenSSL 4) lays IAmiSSL out differently: built against it, every
+ * call into the AmiSSL 5 that AMISSL_V303 opens lands on another function. */
+#error "amigentd needs the AmiSSL 5 SDK headers, see Makefile.os4"
+#endif
 #include <openssl/ssl.h>
 struct Library *AmiSSLMasterBase, *AmiSSLBase, *AmiSSLExtBase;
 struct AmiSSLIFace *IAmiSSL;
@@ -14862,7 +14868,7 @@ static void rexx_messages(void)
                 Enable();
                 t_num(&t, dbg_total);
             } else
-                rc = RC_WARN;
+                t_num(&t, 0);  /* no ring (NODEBUG, AmigaOS 4): nothing kept, count 0 */
         } else if (is_word(s, "HANDS") || is_word(s, "TAKE") || is_word(s, "GIVE") ||
                  is_word(s, "ENDTURN") || is_word(s, "HANDSOFF") || is_word(s, "HANDSON"))
             rc = rexx_turns(s, &t);

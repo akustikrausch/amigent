@@ -3,14 +3,24 @@
 #   docker run --rm -v "$PWD:/src" -w /src/src/native/amiga \
 #       walkero/amigagccondocker:os4-gcc11 make -f Makefile.os4
 # Writes build/os4/amigentd under the repository root.
+#
+# The TLS code needs the AmiSSL 5 SDK headers (AmiSSL-5.20-SDK.lha from
+# github.com/jens-maus/amissl/releases): newer OS4 SDKs carry those of AmiSSL 6,
+# whose interface does not fit the AmiSSL 5 that amigentd opens. Unpack the SDK
+# to build/amissl-sdk, or point AMISSL_INCLUDE at its AmiSSL/Developer/include.
 HERE := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 ROOT := $(abspath $(HERE)/../../..)
 BUILD := $(ROOT)/build/os4
+AMISSL_INCLUDE ?= $(ROOT)/build/amissl-sdk/AmiSSL/Developer/include
+
+ifeq ($(wildcard $(AMISSL_INCLUDE)/libraries/amisslmaster.h),)
+$(error AmiSSL 5 SDK headers not found in $(AMISSL_INCLUDE), see the top of Makefile.os4)
+endif
 
 CC := ppc-amigaos-gcc
 STRIP := ppc-amigaos-strip
 CFLAGS := -O2 -std=gnu11 -mcrt=newlib -D__USE_INLINE__ -D__USE_BASETYPE__ -D__USE_OLD_TIMEVAL__ -Wall -Wno-pointer-sign \
-	-Wno-unused-function -fno-strict-aliasing
+	-Wno-unused-function -fno-strict-aliasing -I$(AMISSL_INCLUDE)
 LDFLAGS := -mcrt=newlib
 
 OBJS := $(BUILD)/amigentd.o $(BUILD)/os4compat.o

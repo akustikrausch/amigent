@@ -34,7 +34,8 @@ Versions follow [semver](https://semver.org). The number lives in
   recorder and the kprintf ring in memory that exec gives back to it after a reset
   (KickMem), so `amiga_flight` shows the snapshots from before the restart and
   `amiga_debug_log` goes on where it stopped, with a line that marks the restart. A cold
-  start clears it. ARexx `MARK <text>` writes a line of one's own into that ring.
+  start clears it. ARexx `MARK <text>` writes a line of one's own into that ring, and returns
+  0 where there is no ring (NODEBUG, AmigaOS 4).
 - `amiga_watchdog` keeps the last pictures before a hang on the PC: a picture every few
   seconds in a ring; when the Amiga stops answering, the ring goes to disk with the time
   of the last answer, what failed and the power state (`AMIGENT_POWER_STATE_CMD`), a
@@ -117,7 +118,9 @@ Versions follow [semver](https://semver.org). The number lives in
   emulation for continuous screen pictures. `amigent-setup`, its update and Amigent-Update on the
   Amiga pick it on AmigaOS 4 and never replace an installed one with a 68k build. Screen
   text, the debug log, tracepoints and buttons through the port's pins are not in this
-  build yet. Built with `src/native/amiga/Makefile.os4`. Thanks to kaffeine1. (#87)
+  build yet. Built with `src/native/amiga/Makefile.os4` against the AmiSSL 5 SDK headers: built
+  against AmiSSL 6's, TLS crashed as soon as it loaded the certificate, and the build now
+  stops instead. Thanks to kaffeine1. (#87)
 
 ## 1.7.0 (2026-12-06)
 
