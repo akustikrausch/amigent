@@ -118,6 +118,8 @@ def explain(err: TurnRefused) -> str:
         return text + ". Wait; amiga_turn(action='status') tells when the agents may go on."
     if err.reason == "person":
         return text + ". The person comes first: wait a moment, then try again."
+    if err.reason == "taken":
+        return text + ". Check who has control with amiga_turn(action='status') before continuing."
     return text + ". amiga_turn(action='take', wait=True) waits in line for the turn."
 
 

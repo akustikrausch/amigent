@@ -154,6 +154,19 @@ def test_refusal_reasons_and_wait_hints():
     assert turns.TurnRefused("taken: X took over this Amiga 3 s ago. busy: X has", 3).reason == "taken"
 
 
+def test_explain_distinguishes_a_taken_turn_from_a_busy_amiga():
+    taken = turns.TurnRefused("taken: Alpha took over this Amiga", 3)
+    busy = turns.TurnRefused("busy: Alpha has this Amiga", 3)
+
+    assert turns.explain(taken) == (
+        "taken: Alpha took over this Amiga. "
+        "Check who has control with amiga_turn(action='status') before continuing."
+    )
+    assert turns.explain(busy) == (
+        "busy: Alpha has this Amiga. amiga_turn(action='take', wait=True) waits in line for the turn."
+    )
+
+
 def test_a_sequence_of_steps_holds_a_short_turn_and_gives_it_back(amiga, monkeypatch, machine_session):
     from amigent import server
     from amigent.channel import Commands
