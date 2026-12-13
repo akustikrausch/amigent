@@ -47,4 +47,4 @@ jobs:
           python -m build
           python -m twine check dist/*
           python -m pip install dist/*.whl
-          cd / && python -c "import amigent.setup as s; assert (s.AMIGA / 'bin' / 'amigentd').exists()"
+          cd / && python -c "import amigent.setup as s; assert (s.AMIGA / 'bin' / 'amigentd').exists(); assert (s.AMIGA / 'bin' / 'amigentd.os4').is_file(), 'amigentd.os4 missing from installed wheel'"
