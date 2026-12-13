@@ -59,6 +59,7 @@ FORBIDDEN = {  # tool: arguments that would change the Amiga if the call got thr
     "amiga_pistorm": {},
     "amiga_serial_log": {},
     "amiga_wait_task": {"name": "x"},
+    "amiga_play_mod": {"path": "Work:Music/demo.mod"},
 }
 
 

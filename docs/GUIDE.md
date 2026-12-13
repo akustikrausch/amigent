@@ -276,6 +276,7 @@ starts the old one again.
 | `amiga_mouse_relative` | mouse movement for games that ignore the pointer position; `hardware=True` moves the mouse port's own counters, for programs that read them (ProTracker, games) |
 | `amiga_arexx`, `amiga_rexx_ports` | ARexx commands to any program with an ARexx port |
 | `amiga_arexx_sample` | one ARexx command every few seconds, sent on the Amiga itself, all results in one reply |
+| `amiga_play_mod` | On amigentd 1.8+, play a local MOD in an already running HippoPlayer with RexxMast. Reports verified playback only if HippoPlayer reports both playing and the requested full path. Never saves a playlist; may add one in-memory entry. |
 | `amiga_break` | Ctrl-C (or D, E, F) for a running command or a job by its number |
 | `amiga_status`, `amiga_inventory` | memory, volumes, installed programs and versions, the CPU and FPU ("68040 with FPU (68040.library loaded)"); after a crash the guru in words and what happened before |
 | `amiga_report` | a report about a problem for the user to attach: versions, connection, last calls and errors with times, system data, a screenshot if wanted; a preview first, names, addresses and paths as placeholders, never keys |

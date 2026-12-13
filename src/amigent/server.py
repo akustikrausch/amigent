@@ -27,7 +27,7 @@ from . import aminet, copper, files, install, inventory, locks, machines, notes,
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
 from . import capture, copyplan, display, emu68net, flight, hangs, noos, notices, pace, serial_log
-from . import blackbox, diskimage, disks, turns
+from . import blackbox, diskimage, disks, modplay, turns
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
 from .errors import AmigaError
@@ -943,6 +943,84 @@ def amiga_arexx(program: str, port: str = "") -> str:
         if isinstance(answer, AmigaError):
             raise answer
     return f"rc={result.rc}\n{result.output}"
+
+
+@mcp.tool()
+def amiga_play_mod(path: str) -> str:
+    """Play one existing MOD in an already running HippoPlayer via ARexx.
+
+    Uses the player's playback flag and full current path, not just command
+    success. If playback is unverified, don't retry blindly: inspect the front
+    window with amiga_windows or amiga_screenshot. Never starts the player,
+    stops another track, saves a playlist or overwrites the module. May append
+    one item to the in-memory playlist. Needs amigentd 1.8+ and RexxMast.
+    """
+    script = modplay.script(path)
+    ctl = _session().ctl
+    state = "not_verified"
+    stage = "checking control"
+    owned = False
+
+    def available(report):
+        return (not report.hands_off and report.state in {"free", "turn"}
+                and not (0 <= report.person_seconds < report.presence))
+
+    try:
+        with _exclusive():
+            if not ctl.connected:
+                ctl.connect()
+            before = ctl.hands(turns.ASK)
+            if not available(before):
+                state = "stopped"
+            else:
+                stage = "checking the MOD file"
+                if ctl.stat(path).get("type") != "file":
+                    raise AmigaError("the MOD path is not a file")
+                stage = "checking control"
+                if before.state != "turn":
+                    lease = turns.take(ctl, seconds=120, why="play one MOD")
+                    owned = lease.state == "turn"
+                else:
+                    lease = before
+                current = ctl.hands(turns.ASK) if lease.state == "turn" else lease
+                if current.state != "turn" or not available(current):
+                    state = "stopped"
+                else:
+                    stage = "running HippoPlayer commands"
+                    temp = f"RAM:amigent-{os.getpid()}-{next(_REXX_NUMBER)}.rexx"
+                    # No _with_ctl replay on disconnect: ADD and PLAY are not idempotent.
+                    wrote, played, _ = perform(ctl, [
+                        Request.write(temp, script),
+                        Request.exec(f"rx {temp}", timeout=15),
+                        Request.exec(f"Delete >NIL: {temp} QUIET"),
+                    ])
+                    for reply in (wrote, played):
+                        if isinstance(reply, AmigaError):
+                            raise reply
+                    state = modplay.result(played.rc, played.output)
+    except turns.TurnRefused as e:
+        state = "stopped"
+        return f"{state} ({stage}): {turns.explain(e)}. No retry."
+    except (OSError, EOFError, AmigaError) as e:
+        return f"not_verified ({stage}): {e}. Not retried."
+    finally:
+        if owned:
+            try:
+                with _exclusive():
+                    if ctl.connected:
+                        ctl.hands(turns.GIVE)
+            except (OSError, EOFError, AmigaError):
+                pass  # the temporary turn expires on its own
+
+    messages = {
+        "playing": "HippoPlayer reports this MOD is playing",
+        "already_playing": "HippoPlayer reports this MOD was already playing",
+        "player_unavailable": "the HIPPOPLAYER ARexx port is not open; start the player first",
+        "player_busy": "HippoPlayer already has another track playing; left it alone",
+        "stopped": "the Amiga is in use, hands off, or this agent lost its turn; no playback command issued",
+        "not_verified": "could not confirm playback of this exact path; inspect the player before retrying",
+    }
+    return f"{state}: {messages[state]} ({path})"
 
 
 @mcp.tool()
