@@ -14098,6 +14098,12 @@ int __SSL_pending(__reg("a6") struct Library *, __reg("a0") const SSL *s) = "\tj
     struct Library *, AmiSSLBase)
 #define SSL_shutdown(s) LP1(8994, int, SSL_shutdown, SSL *, (s), a0, struct Library *, AmiSSLBase)
 #define SSL_pending(s) LP1(8352, int, SSL_pending, const SSL *, (s), a0, struct Library *, AmiSSLBase)
+/* AmiSSL 5.27 inline/amissl_protos.h: same offsets as SSL_accept above. */
+#define SSL_get_error(s, ret) LP2(8880, int, SSL_get_error, const SSL *, (s), a0, LONG, (ret), d0, \
+    struct Library *, AmiSSLBase)
+#define ERR_get_error() LP0(3960, unsigned long, ERR_get_error, struct Library *, AmiSSLBase)
+#define ERR_error_string_n(e, buf, len) LP3NR(4026, ERR_error_string_n, unsigned long, (e), d0, \
+    char *, (buf), a0, ULONG, (len), d1, struct Library *, AmiSSLBase)
 #endif
 
 #define AMISSLMASTER_MIN_VERSION 5
@@ -14109,6 +14115,30 @@ int __SSL_pending(__reg("a6") struct Library *, __reg("a0") const SSL *s) = "\tj
 #define AmiSSL_GetAmiSSLBase (TAG_USER + 0x0d)
 #define SSL_FILETYPE_PEM 1
 #endif
+
+/* The last failed SSL_accept. The client cannot be told: its handshake is
+ * already broken. The monitor gets a copy, and this file remains after the
+ * process that saw the failure has gone. */
+static char tls_accept_last[240];
+
+static void tls_keep_accept_error(const char *text)
+{
+    BPTR fh;
+    LONG n = 0;
+
+    if (!text)
+        return;
+    while (text[n] && n < (LONG)sizeof(tls_accept_last) - 1)
+        n++;
+    memcpy(tls_accept_last, text, n);
+    tls_accept_last[n] = 0;
+    mon_say('E', "TLS accept", tls_accept_last);
+    if ((fh = Open("T:amigent-tls.err", MODE_NEWFILE))) {
+        Write(fh, tls_accept_last, n);
+        Write(fh, "\n", 1);
+        Close(fh);
+    }
+}
 
 #define TLS_FILE "S:amigent-tls.pem"
 #define TLS_CHECK_SECONDS 10
@@ -14164,14 +14194,61 @@ static BOOL ssl_write_all(SSL *ssl, const UBYTE *buf, LONG n)
     return TRUE;
 }
 
+/* SSL_get_error first, on this task, then the queue it inspected. */
+static void note_accept_failure(SSL *ssl, int ret)
+{
+    char text[240], reason[80];
+    char *p = text, *end = text + sizeof(text) - 1;
+    unsigned long code;
+    unsigned kind, scale, n = 0;
+
+    kind = (unsigned)SSL_get_error(ssl, ret);
+    if (p + 4 < end) {
+        *p++ = 's';
+        *p++ = 's';
+        *p++ = 'l';
+        *p++ = '=';
+    }
+    scale = 1;
+    while (kind / scale >= 10)
+        scale *= 10;
+    while (scale && p < end) {
+        *p++ = '0' + kind / scale % 10;
+        scale /= 10;
+    }
+    while (n < 4 && (code = ERR_get_error()) != 0) {
+        char *s = reason;
+
+        reason[0] = 0;
+        ERR_error_string_n(code, reason, sizeof(reason));
+        if (reason[0] && p < end)
+            *p++ = ' ';
+        while (*s && p < end)
+            *p++ = *s++;
+        n++;
+    }
+    if (!n) {
+        static const char empty[] = " queue=empty";
+        const char *s = empty;
+
+        while (*s && p < end)
+            *p++ = *s++;
+    }
+    *p = 0;
+    tls_keep_accept_error(text);
+}
+
 /* Client <-TLS-> pump <-plain-> our own port. Ends when either side does. */
 static void pump(struct Library *SocketBase, LONG fd, SSL *ssl, UBYTE *buf)
 {
     struct sockaddr_in addr;
     LONG inner, n, one = 1;
+    int accepted;
 
-    if (SSL_accept(ssl) != 1)
+    if ((accepted = SSL_accept(ssl)) != 1) {
+        note_accept_failure(ssl, accepted);
         return;
+    }
     if ((inner = socket(AF_INET, SOCK_STREAM, 0)) < 0)
         return;
     memset(&addr, 0, sizeof(addr));
