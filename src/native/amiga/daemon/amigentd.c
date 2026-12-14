@@ -14118,6 +14118,9 @@ int __SSL_pending(__reg("a6") struct Library *, __reg("a0") const SSL *s) = "\tj
 static struct Task *volatile tls_task;
 /* tls_ready, declared above: AmiSSL is open, hello flag 2 */
 static LONG tls_pumps;  /* under Forbid */
+/* Pumps signalled but not yet through SSL_new. The listener must not free
+ * the shared SSL_CTX while this is non-zero. */
+static LONG ctx_pins;  /* under Forbid */
 static struct Task *pump_task[TLS_PUMPS];  /* under Forbid, for stop_tls() */
 static ULONG pump_addr[TLS_PUMPS], pump_since[TLS_PUMPS];  /* for CLIENTS */
 static BYTE tls_gone = -1;  /* the listener's: a pump ended */
@@ -14125,6 +14128,7 @@ static BYTE tls_gone = -1;  /* the listener's: a pump ended */
 struct pump {
     LONG id;
     SSL *ssl;
+    SSL_CTX *ctx;  /* shared with the listener; SSL_new happens on this task */
     ULONG addr;
 };
 
@@ -14223,11 +14227,21 @@ static void AMIGENT_SAVEDS pump_main(void)
         pump_since[n] = now_ms();
     }
     Permit();
+    fd = -1;
     if ((SocketBase = OpenLibrary("bsdsocket.library", 4))) {
-        if (buf && InitAmiSSL(AMIGENT_SSL_SOCKET(SocketBase), AmiSSL_ErrNoPtr, (ULONG)&err, TAG_DONE) == 0) {
+        if (buf && InitAmiSSL(AMIGENT_SSL_SOCKET(SocketBase), AmiSSL_ErrNoPtr,
+                              (ULONG)&err, TAG_DONE) == 0) {
             if ((fd = ObtainSocket(p->id, AF_INET, SOCK_STREAM, 0)) < 0)
                 fd = ObtainSocket(p->id, AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if (fd >= 0) {
+            /* SSL_new belongs to this task, after InitAmiSSL. The listener
+             * used to create the SSL object and hand it over. AmiSSL keeps
+             * task-local state, and a second pump using that object sent
+             * records the client could not verify. */
+            p->ssl = SSL_new(p->ctx);
+            Forbid();
+            ctx_pins--;
+            Permit();
+            if (fd >= 0 && p->ssl) {
                 /* Blocking, but a record that stops halfway ends the link. */
                 IoctlSocket(fd, FIONBIO, (char *)&zero);
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
@@ -14235,11 +14249,21 @@ static void AMIGENT_SAVEDS pump_main(void)
                 SSL_set_fd(p->ssl, fd);
                 pump(SocketBase, fd, p->ssl, buf);
                 CloseSocket(fd);
-            }
-            SSL_free(p->ssl);
+            } else if (fd >= 0)
+                CloseSocket(fd);
+            if (p->ssl)
+                SSL_free(p->ssl);
             CleanupAmiSSL(TAG_DONE);
+        } else {
+            Forbid();
+            ctx_pins--;
+            Permit();
         }
         CloseLibrary(SocketBase);
+    } else {
+        Forbid();
+        ctx_pins--;
+        Permit();
     }
     FreeVec(buf);
     FreeVec(p);
@@ -14318,11 +14342,15 @@ static void tls_accept(struct Library *SocketBase, LONG listen_fd, SSL_CTX *ctx)
     full = tls_pumps >= TLS_PUMPS;
     Permit();
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    if (!full && (p = AllocVec(sizeof(*p), MEMF_CLEAR)) && (p->ssl = SSL_new(ctx)) &&
+    /* The pump calls SSL_new after its own InitAmiSSL. Creating it here
+     * would bind the object to the listener's task state. */
+    if (!full && (p = AllocVec(sizeof(*p), MEMF_CLEAR)) &&
         (p->id = ReleaseSocket(fd, UNIQUE_ID)) != -1) {
+        p->ctx = ctx;
         p->addr = addr.sin_addr.s_addr;
         Forbid();
         tls_pumps++;
+        ctx_pins++;
         children++;
         Permit();
         proc = CreateNewProcTags(NP_Entry, (ULONG)pump_main, NP_Name, (ULONG)"amigentd tls",
@@ -14334,12 +14362,11 @@ static void tls_accept(struct Library *SocketBase, LONG listen_fd, SSL_CTX *ctx)
         }
         Forbid();
         tls_pumps--;
+        ctx_pins--;
         children--;
         Permit();
         fd = ObtainSocket(p->id, AF_INET, SOCK_STREAM, 0);
     }
-    if (p && p->ssl)
-        SSL_free(p->ssl);
     FreeVec(p);
     if (fd >= 0)
         CloseSocket(fd);
@@ -14367,11 +14394,17 @@ static void AMIGENT_SAVEDS tls_main(void)
 
                     tls_stamp(now);
                     /* A file that failed to load is tried again: it may have been
-                     * caught half written, with the stamp it ends up with. */
-                    if (memcmp(now, seen, sizeof(now)) || (now[0] && !ctx)) {
+                     * caught half written, with the stamp it ends up with.
+                     * A pump may still be between its signal and SSL_new.
+                     * Freeing the context in that window would leave SSL_new
+                     * with a freed SSL_CTX. The next pass retries. */
+                    Forbid();
+                    n = ctx_pins;
+                    Permit();
+                    if (!n && (memcmp(now, seen, sizeof(now)) || (now[0] && !ctx))) {
                         memcpy(seen, now, sizeof(now));
                         if (ctx)
-                            SSL_CTX_free(ctx);  /* pumps hold their own reference */
+                            SSL_CTX_free(ctx);  /* an open pump's SSL holds the rest */
                         ctx = now[0] ? load_tls() : NULL;
                     }
                     if (ctx && listen_fd < 0)
