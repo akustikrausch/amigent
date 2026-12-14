@@ -3,6 +3,18 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
+## 1.9.0 (unreleased)
+
+- Replay of a hang: the remote desktop plays the pictures `amiga_watchdog` kept, on a
+  timeline with the last change of the picture, the last click, changes of control and
+  the last answer. It offers them while the Amiga does not answer and when it is back;
+  ⋯ → *Replay of a hang…* has the older ones. Gaps are shown with their length and
+  reason, and what was not recorded is said. Keys and text are never recorded, and
+  everything stays on the PC.
+- `amiga_watchdog` also notes exact times, looks that brought no picture, the last
+  click and changes of control with a hang. The time of a picture is when it had
+  arrived, no longer when it was asked for.
+
 ## 1.8.0 (2026-12-13)
 
 - Turns: several AI agents, a person at the remote desktop and the person at the

@@ -9,6 +9,7 @@
 <link rel="icon" type="image/png" sizes="256x256" href="icon.png">
 <link rel="stylesheet" href="viewer.css">
 <link rel="stylesheet" href="machines.css">
+<link rel="stylesheet" href="replay.css">
 <script src="ui.js"></script>
 </head>
 <body>
@@ -31,6 +32,9 @@
   <symbol id="i-lang" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.2 2.2 12.8 0 15M10 2.5c-2.2 2.2-2.2 12.8 0 15"/></symbol>
   <symbol id="i-theme" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 3a7 7 0 0 0 0 14z" fill="currentColor"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 20 20"><rect x="2" y="5" width="16" height="10" rx="2"/><path d="M5.5 8.5h.01M8.5 8.5h.01M11.5 8.5h.01M14.5 8.5h.01M6.5 12h7"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 20 20"><path d="M4 10a6 6 0 1 0 1.8-4.3M4 3.5v3.2h3.2M8.5 7.5v5l4-2.5z"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 20 20"><path d="M5.5 5v10M15 5l-6.5 5 6.5 5z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 20 20"><path d="M14.5 5v10M5 5l6.5 5L5 15z"/></symbol>
   <symbol id="i-close" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></symbol>
   <symbol id="i-check" viewBox="0 0 20 20"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></symbol>
   <symbol id="i-grid" viewBox="0 0 20 20"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></symbol>
@@ -102,6 +106,9 @@
         <button id="output-show" data-i18n="capture_show" hidden>Show it</button></div>
       <div id="capture-pill" class="pill capture" role="status" hidden><i></i><span id="capture-text"></span>
         <button id="capture-back" data-i18n="capture_back">Back to amigentd</button></div>
+      <div id="replay-pill" class="pill" role="status" hidden><span id="replay-pill-text"></span>
+        <button id="replay-pill-open" data-i18n="replay_open">Show the last pictures</button>
+        <button id="replay-pill-close" class="icon" data-i18n-label="close"><svg><use href="#i-close"/></svg></button></div>
       <div id="drag-pill" class="pill" role="status" hidden><span data-i18n="drag_pill">Let go to move the window · Esc cancels</span></div>
       <div id="paused" class="pill" role="status" hidden>
         <span id="paused-text"></span>
@@ -109,6 +116,14 @@
       </div>
     </div>
     <div id="overlay" class="overlay"><div class="spinner"></div><p id="overlay-text"></p><p id="overlay-reason" class="reason"></p>
+      <div id="replay-entry" class="replay-entry" hidden>
+        <img id="replay-thumb" alt="" hidden>
+        <div><b data-i18n="replay_entry_title">The last pictures are stored</b><span id="replay-entry-text"></span>
+          <button id="replay-open" class="primary" data-i18n="replay_open">Show the last pictures</button></div>
+      </div>
+      <div id="replay-norecord" class="replay-norecord" hidden>
+        <b data-i18n="replay_norecord_title">No recording of this outage so far</b><span data-i18n="replay_norecord"></span>
+      </div>
       <div id="offline-actions" class="offline-actions" hidden>
         <button id="try-other" class="primary" data-i18n="offline_try">Try another Amiga…</button>
         <button id="try-address" data-i18n="machines_connect_address">Connect to an address…</button>
@@ -298,6 +313,7 @@
   <button role="menuitemcheckbox" id="m-capture-corner" aria-checked="false" hidden><svg><use href="#i-screen"/></svg><span data-i18n="capture_menu_corner">Capture picture in a corner</span></button>
   <button role="menuitem" id="m-capture"><svg><use href="#i-screen"/></svg><span data-i18n="capture_menu">Capture device…</span></button>
   <button role="menuitem" id="m-images"><svg><use href="#i-download"/></svg><span data-i18n="images_menu">Files in a backup…</span></button>
+  <button role="menuitem" id="m-replay"><svg><use href="#i-replay"/></svg><span data-i18n="replay_menu">Replay of a hang…</span></button>
   <button role="menuitem" id="m-restart" class="danger"><svg><use href="#i-restart"/></svg><span data-i18n="restart">Restart Amiga…</span></button>
   <div class="sep" role="separator"></div>
   <div class="lbl" role="presentation">Amigent</div>
@@ -436,6 +452,49 @@
   </form>
 </dialog>
 
+<dialog id="replay-dialog" class="replay" aria-labelledby="replay-title">
+  <div class="replay-head">
+    <div><h3 id="replay-title" data-i18n="replay_title">The last pictures before the hang</h3><p id="replay-sub"></p></div>
+    <label id="replay-pick-box"><span data-i18n="replay_pick">Recording</span> <select id="replay-pick"></select></label>
+    <button id="replay-close" class="icon" data-i18n-label="close"><svg><use href="#i-close"/></svg></button>
+  </div>
+  <div class="replay-body">
+    <div class="replay-view">
+      <div id="replay-picture" role="img"></div>
+      <div id="replay-empty" class="replay-empty" hidden><b id="replay-empty-title"></b><span id="replay-empty-text"></span></div>
+      <span id="replay-badge" class="replay-badge" data-i18n="replay_live">Recording, not live</span>
+      <p id="replay-note" class="replay-note" role="status" hidden></p>
+    </div>
+    <section id="replay-facts-box" class="replay-facts" aria-labelledby="replay-known">
+      <h4 id="replay-known" data-i18n="replay_known">What was recorded</h4>
+      <ul id="replay-facts"></ul>
+      <p data-i18n="replay_private">Stored on this PC only. Typed text is never recorded.</p>
+    </section>
+  </div>
+  <div id="replay-controls" class="replay-controls">
+    <div class="replay-track">
+      <div class="replay-rail" aria-hidden="true"></div>
+      <div id="replay-zones" aria-hidden="true"></div>
+      <div id="replay-ticks" aria-hidden="true"></div>
+      <div id="replay-marks" aria-hidden="true"></div>
+      <input id="replay-slider" type="range" min="0" max="1" step="any" value="0" data-i18n-aria="replay_slider">
+      <span id="replay-head" class="replay-playhead" aria-hidden="true"></span>
+    </div>
+    <div class="replay-buttons">
+      <button id="replay-prev" class="step" data-i18n-label="replay_prev"><svg><use href="#i-prev"/></svg></button>
+      <button id="replay-play" class="primary"></button>
+      <button id="replay-next" class="step" data-i18n-label="replay_next"><svg><use href="#i-next"/></svg></button>
+      <button id="replay-speed" data-i18n-title="replay_speed"></button>
+      <b id="replay-now"></b><span id="replay-count"></span>
+      <span class="grow"></span>
+      <span class="replay-keys"><kbd data-i18n="replay_key_space">Space</kbd> <span data-i18n="replay_play">Play</span>
+        <kbd>←</kbd><kbd>→</kbd> <span data-i18n="replay_key_step">one picture</span>
+        <kbd data-i18n="replay_key_pgup">PgUp</kbd><kbd data-i18n="replay_key_pgdn">PgDn</kbd> <span data-i18n="replay_key_mark">marker</span>
+        <kbd data-i18n="key_esc">Esc</kbd> <span data-i18n="close">Close</span></span>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="about-dialog" class="about" aria-labelledby="about-title">
   <div class="about-head">
     <img src="icon.svg" alt="" width="48" height="48">
@@ -537,5 +596,6 @@
 <script src="notices.js"></script>
 <script src="viewer.js"></script>
 <script src="machines.js"></script>
+<script src="replay.js"></script>
 </body>
 </html>

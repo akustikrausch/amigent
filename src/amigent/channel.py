@@ -18,7 +18,7 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import pace, pack, safety, tls, turns
+from . import pace, pack, safety, tls, trail, turns
 from .amigactl import AmigaCtl
 from .client import ExecResult, VolumeFlush, join_path
 from .errors import AmigaError
@@ -736,7 +736,9 @@ class AmigaChannel(VolumeFlush):
         name = turns.payload(why, self.person).decode("latin-1")  # goes where a path would: x is its length
         lines = self._one(Request(turns.HANDS, name, arg, min(priority, 255), min(seconds, 65535), flags,
                                   read=_read_text))
-        return turns.parse(lines)
+        report = turns.parse(lines)
+        trail.of(self.host).control(report)
+        return report
 
     def delete(self, path: str) -> None:
         self._request(DELETE, path)

@@ -265,7 +265,7 @@ starts the old one again.
 | `amiga_do` | several clicks, keys, waits and commands in one call, then one look |
 | `amiga_pause_screen` | stop all screen reading for a while, so a test or benchmark has the CPU |
 | `amiga_snapshot` | every task with state, priority and stack, and free Chip and Fast memory with the largest blocks, in one call; `count` and `every` for several in a row while a program loads |
-| `amiga_watchdog` | the last pictures before a hang, kept on the PC: start, stop, status, show; a hang goes to disk with the time of the last answer and the power state |
+| `amiga_watchdog` | the last pictures before a hang, kept on the PC: start, stop, status, show; a hang goes to disk with the time of the last answer and the power state; the remote desktop plays it, see [Replay of a hang](#replay-of-a-hang) |
 | `amiga_turn` | on a shared Amiga: whose turn it is, take a turn (`wait=True` stands in line), give it back; see [Several agents, one Amiga](#several-agents-one-amiga) |
 | `amiga_screens`, `amiga_screen_front` | list all screens and which one the chipset output shows, bring one to the front; `amiga_screenshot(screen=...)` pictures one behind without moving it |
 | `amiga_ui_tree`, `amiga_ui_click` | windows and gadgets as text, click a gadget by its label or number |
@@ -887,6 +887,33 @@ start asks for access to the local network, which it needs to reach the Amiga,
 and a capture device for access to the camera.
 `scripts/build-mac-app.sh` builds, signs and notarizes it again; without the
 signed app, `--install` builds an unsigned one with the Xcode tools.
+
+### Replay of a hang
+
+While `amiga_watchdog` runs, the last pictures before a hang go to the PC's disk.
+When the Amiga stops answering, the remote desktop offers them with *Show the last
+pictures*, and again when the Amiga is back; ⋯ → *Replay of a hang…* lists the
+older recordings.
+
+The timeline marks the last change of the picture, the last click, changes of
+control and the moment of the last answer. Space plays, ← and → go picture by
+picture, PgUp and PgDn from marker to marker, Home and End to the ends.
+
+- A gap in the pictures is drawn as one, with its length and, if known, the reason.
+  Long gaps and the silence at the end are shortened on the timeline; their labels
+  tell the real length.
+- What a recording does not contain is said, not guessed. Recordings made before
+  1.9.0 have no clicks and no changes of control.
+- A click is the time of a button press and whether amigentd confirmed it, never
+  the place. Keys and text are not recorded, nor the names of the agents.
+- Clicks and changes of control come from the AI agent that runs the watchdog and
+  the remote desktop it opened with `amiga_viewer`. A remote desktop started on its
+  own is another program: its clicks are missing there.
+- No answer does not have to be a crash: the network may be gone, or a program runs
+  without the OS.
+
+Everything stays in `hangs/` in the settings folder. Nothing is sent, and the Amiga
+is not restarted.
 
 ## Programs without the OS
 

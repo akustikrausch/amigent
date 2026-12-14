@@ -16,7 +16,7 @@ from collections import deque
 
 from PIL import Image
 
-from . import pack, safety, tls, turns
+from . import pack, safety, tls, trail, turns
 from .planar import HAM, HAS_PALETTE, Chunky, Planes, PlanarError, Truecolour
 from .planar import header as planar_header
 from .secret import KeyStoreError, load_key
@@ -731,8 +731,8 @@ class Amigentd:
         self.set_buttons(self._buttons | mask if down else self._buttons & ~mask)
 
     def set_buttons(self, mask: int) -> None:
-        self._buttons = mask & 7
-        self._ok(CMD_BUTTON, self._buttons)
+        before, self._buttons = self._buttons, mask & 7
+        self._press(self._buttons & ~before, self._buttons)
 
     def hardware_buttons(self, mask: int) -> None:
         """Left and right through the mouse port's own pins (amigentd 1.8.0), for
@@ -741,8 +741,22 @@ class Amigentd:
             self.connect()
         if self.protocol < turns.HANDS_PROTOCOL:
             raise AmigentdError("clicks through the mouse port need amigentd 1.8.0; run amigent-setup --update")
-        self._hw_buttons = mask & 3
-        self._ok(CMD_BUTTON, self._hw_buttons | HARDWARE_BUTTONS)
+        before, self._hw_buttons = self._hw_buttons, mask & 3
+        self._press(self._hw_buttons & ~before, self._hw_buttons | HARDWARE_BUTTONS)
+
+    def _press(self, pressed: int, arg: int) -> None:
+        """Send a button state; a press is noted for the replay (trail.py), a release is not."""
+        if not pressed:
+            self._ok(CMD_BUTTON, arg)
+            return
+        log = trail.of(self.host)
+        entry = log.press()
+        try:
+            self._ok(CMD_BUTTON, arg)
+        except (turns.TurnRefused, AmigentdRefused):
+            log.drop(entry)
+            raise
+        log.confirm(entry, now=True)
 
     def rawkey(self, code: int, down: bool, qualifier: int = 0) -> None:
         self._ok(CMD_RAWKEY, int(down), code & 0x7F, qualifier)
@@ -1139,6 +1153,7 @@ class Pipeline:
         self.inbuf = bytearray()
         self.waiting: deque = deque()  # [parser, bytes wanted, kind]
         self.frames = self.inputs = self.moves = 0
+        self.held_buttons = 0
         self.heard = time.monotonic()
         # perf_counter of the last bytes read, and of the read that ended the last
         # answer: the Amiga works through requests in order, so the next one can't
@@ -1171,9 +1186,17 @@ class Pipeline:
         person: a person at the remote desktop did this. amigentd 1.8.0 lets a
         person always act, and holds the agents back a moment after (see turns)."""
         sent = time.perf_counter()
+        log = entry = None
+        if cmd == CMD_BUTTON:  # the page sends the whole mask: a new bit is a press
+            held, self.held_buttons = self.held_buttons, arg & 7
+            if self.held_buttons & ~held:
+                log = trail.of(self.screen.host)
+                entry = log.press()
 
         def parse():
             ok = (yield 1) == b"\0"
+            if entry:
+                (log.confirm if ok else log.drop)(entry)
             if on_reply:
                 on_reply(ok, time.perf_counter() - sent)
 

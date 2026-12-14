@@ -7,7 +7,8 @@ power state when a command for it is set. It notices when the Amiga is back
 and how long it was gone. Everything stays on the PC, so it works when
 amigentd cannot answer any more, which is the point.
 
-Records go to ~/.config/amigent/hangs/<machine>/<YYYYmmdd-HHMMSS>/.
+Records go to ~/.config/amigent/hangs/<machine>/<YYYYmmdd-HHMMSS>/; replay.py
+reads them for the remote desktop.
 """
 
 from __future__ import annotations
@@ -63,11 +64,14 @@ class Watchdog:
     """grab() returns a PIL picture or raises; on_hang(record) and on_back(record, seconds) tell."""
 
     def __init__(self, host: str, grab, every: float = EVERY, keep: int = KEEP, silent: float = SILENT,
-                 on_hang=None, on_back=None, clock=time.time, power=power_state):
+                 on_hang=None, on_back=None, clock=time.time, power=power_state, events=None):
         self.host, self.grab = host, grab
         self.every, self.silent = max(0.5, every), max(2.0, silent)
         self.frames: deque = deque(maxlen=max(1, keep))
         self.on_hang, self.on_back, self.clock, self.power = on_hang, on_back, clock, power
+        self.events = events  # trail.Trail.snapshot: clicks and who had control, when known
+        # looks without a picture, so a gap in the recording can say why: (time, answered)
+        self.misses: deque = deque(maxlen=max(1, keep) * 2)
         self.last_ok = 0.0
         self.last_error = ""
         self.down: Path | None = None
@@ -105,17 +109,21 @@ class Watchdog:
             picture = self.grab()
         except Exception as e:  # noqa: BLE001 - whatever failed, the Amiga did not answer
             self.last_error = str(e)[:300] or type(e).__name__
+            self.misses.append((now, False))
             if self.last_ok and not self.down and now - self.last_ok >= self.silent:
                 self.down_since = self.last_ok
                 self.down = self.record(now)
                 if self.on_hang:
                     self.on_hang(self.down)
             return
+        now = self.clock()  # the answer is complete only now; a slow line takes seconds
         if picture is not None:
             self.frames.append((now, jpeg(picture)))
+        else:
+            self.misses.append((now, True))
         if self.down:
             gone = now - self.down_since
-            self._note(self.down, {"back": _iso(now), "gone_seconds": round(gone)})
+            self._note(self.down, {"back": _iso(now), "back_at": round(now, 2), "gone_seconds": round(gone)})
             if self.on_back:
                 self.on_back(self.down, gone)
             self.down = None
@@ -124,14 +132,20 @@ class Watchdog:
     def record(self, now: float) -> Path:
         where = folder(self.host) / time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
         where.mkdir(parents=True, exist_ok=True)
-        names = []
+        names, times = [], []
         for i, (at, data) in enumerate(self.frames):
             name = f"{i:02d}-{time.strftime('%H%M%S', time.localtime(at))}.jpg"
             (where / name).write_bytes(data)
             names.append(name)
+            times.append(round(at, 2))
         self._note(where, {"machine": self.host, "last_answer": _iso(self.last_ok), "noticed": _iso(now),
                            "silent_seconds": round(now - self.last_ok), "error": self.last_error,
-                           "power": self.power() if self.power else "", "pictures": names})
+                           "power": self.power() if self.power else "", "pictures": names,
+                           # since 1.9.0, for the replay: seconds since 1970
+                           "times": times, "every": self.every, "last_answer_at": round(self.last_ok, 2),
+                           "noticed_at": round(now, 2),
+                           "misses": [[round(at, 2), answered] for at, answered in self.misses],
+                           **({"events": self.events()} if self.events else {})})
         self.records.append(where)
         return where
 

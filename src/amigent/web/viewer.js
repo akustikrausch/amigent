@@ -257,7 +257,8 @@
     $("machine").setAttribute("aria-label", t("machine_switch", { name: host || "Amiga", state }));
     $("machine").title = up ? [where(), systemLine(amiga), cpuLine(amiga)].filter(Boolean).join("\n") : "";
     // the machine menu shows this window's own view of its Amiga, which is fresher than the list's
-    window.amigentCurrent = { online: socketOpen ? amigaOnline : false, os: amiga.os || "" };
+    window.amigentCurrent = { online: socketOpen ? amigaOnline : false, os: amiga.os || "",
+      name: host || "Amiga", silent: socketOpen && amigaOnline === false && !noOs };  // silent: replay.js offers the last pictures
     document.dispatchEvent(new Event("amigent-current"));
   }
 

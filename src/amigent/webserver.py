@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, quote, urlparse
 from .amigactl import AmigaError
 
 WEB = Path(__file__).with_name("web")
-STATIC = {"ui.js": "text/javascript", "machines.js": "text/javascript", "notices.js": "text/javascript", "machines.css": "text/css", "viewer.js": "text/javascript", "viewer.css": "text/css", "icon.svg": "image/svg+xml",
+STATIC = {"ui.js": "text/javascript", "machines.js": "text/javascript", "notices.js": "text/javascript", "replay.js": "text/javascript", "replay.css": "text/css", "machines.css": "text/css", "viewer.js": "text/javascript", "viewer.css": "text/css", "icon.svg": "image/svg+xml",
           "icon.png": "image/png", "amigent.ico": "image/x-icon"}
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_UPLOAD = 512 * 2**20
@@ -236,6 +236,8 @@ class _Handler(TokenHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if url.path in ("/api/replays", "/api/replay", "/api/replay/picture"):
+            return self._replay(url.path, query)
         if url.path == "/api/capture":
             try:
                 found = self.viewer.capture_devices() if query.get("list") else []
@@ -344,6 +346,19 @@ class _Handler(TokenHandler):
         except (AmigaError, OSError) as e:
             return self._json(502, {"error": str(e)})
         self._json(409 if job.get("exists") or job.get("changed") else 200, job)
+
+    def _replay(self, path: str, query: dict) -> None:
+        """The watchdog's recordings of this Amiga, from this PC's disk; the Amiga is not asked."""
+        from . import replay
+        host, ident = self.viewer.host, query.get("id", [""])[0]
+        try:
+            if path == "/api/replays":
+                return self._json(200, {"recordings": replay.recordings(host)})
+            if path == "/api/replay":
+                return self._json(200, replay.load(host, ident))
+            return self._reply(200, replay.picture(host, ident, query.get("name", [""])[0]), "image/jpeg")
+        except (OSError, ValueError):
+            return self._json(404, {"error": "no such recording"})
 
     def _report(self, data: bytes) -> None:
         """Preview as JSON, or with save the file itself; it goes to this page and nowhere else."""

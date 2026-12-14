@@ -27,7 +27,7 @@ from . import aminet, copper, files, install, inventory, locks, machines, notes,
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
 from . import capture, copyplan, display, emu68net, flight, hangs, noos, notices, pace, serial_log
-from . import blackbox, diskimage, disks, modplay, turns
+from . import blackbox, diskimage, disks, modplay, trail, turns
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
 from .errors import AmigaError
@@ -2658,7 +2658,8 @@ def amiga_watchdog(action: str = "start", every: float = 2, keep: int = 30, sile
     the Amiga is back and how long it was gone. It runs until "stop" or until
     the MCP server ends, and works when amigentd cannot answer any more.
     status: whether it runs and the pictures it holds. show: the recorded hangs,
-    newest first, with the last picture before the newest one.
+    newest first, with the last picture before the newest one. The remote desktop
+    plays a recording (More, Replay of a hang).
     The pictures come through this agent's screen connection: while a remote
     desktop in another program watches the same Amiga, take every >= 5.
     """
@@ -2685,6 +2686,7 @@ def amiga_watchdog(action: str = "start", every: float = 2, keep: int = 30, sile
         dog = blackbox.Watchdog(str(session.host), grab, every=max(0.5, min(every, 60)),
                                 keep=max(1, min(int(keep), 300)), silent=max(2, min(silent, 600)),
                                 on_hang=hang, on_back=back,
+                                events=trail.of(session.screen.host).snapshot,
                                 power=blackbox.power_state if _process_target() else None)
         session.watchdog = dog
         dog.start()
