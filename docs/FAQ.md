@@ -103,6 +103,11 @@ turns every other computer away. At the Amiga, install AmiSSL again and run
 `amigent-repair` from the Amigent folder, or start `amigentd SETUP` and run
 `amigent-setup` again from the PC.
 
+**An encrypted connection fails now and then.**
+`T:amigent-tls.err` on the Amiga has the reason of the last failed handshake
+(amigentd 1.9.0), the monitor window shows it too. Please add that line to a
+bug report.
+
 **How do I update?**
 Both halves, the PC and the Amiga. Paste this into your AI agent:
 
@@ -194,6 +199,11 @@ entry in `amigas.json` and start WinUAE with `-s debugging_features=gdbserver
 -s gdb_port=2345 -s cpu_threaded=false`. Then `amiga_emulator` reads registers
 and memory even when the Amiga hangs, and saves the whole machine before an
 installation.
+
+**What was on the screen before the Amiga hung?**
+Ask the agent to start the watchdog before you try what makes it hang. The remote
+desktop then offers the last pictures on a timeline, see
+[Replay of a hang](GUIDE.md#replay-of-a-hang).
 
 **Can an installation be taken back?**
 Ask the agent to make it undoable: `amiga_install_begin` records the system

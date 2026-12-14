@@ -14,6 +14,15 @@ Versions follow [semver](https://semver.org). The number lives in
 - `amiga_watchdog` also notes exact times, looks that brought no picture, the last
   click and changes of control with a hang. The time of a picture is when it had
   arrived, no longer when it was asked for.
+- `amiga_play_mod` plays a MOD from the Amiga's disk in a running HippoPlayer and says
+  "playing" only when the player itself reports that it plays this very file. It never
+  stops another track and saves no playlist.
+- An agent whose turn was taken over is told to look who has control before it goes on.
+- amigentd: every TLS connection makes its SSL object in its own process, and a new
+  certificate no longer frees the old one while a connection is being set up. Thanks to
+  AmanitaHouse (#88).
+- amigentd: when a TLS handshake fails, the reason goes to the monitor window and to
+  `T:amigent-tls.err`. Thanks to AmanitaHouse (#90).
 
 ## 1.8.0 (2026-12-13)
 

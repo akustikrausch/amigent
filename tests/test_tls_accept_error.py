@@ -16,5 +16,14 @@ def test_accept_failure_keeps_the_openssl_error():
     assert failed.index("SSL_get_error") < failed.index("ERR_get_error")
     assert failed.index("ERR_get_error") < failed.index("ERR_error_string_n")
     assert body.index("SSL_accept") < body.index("note_accept_failure")
-    assert 'mon_say(\'E\', "TLS accept"' in kept
+    assert 'mon_say(\'E\', "TLS accept:"' in kept
     assert '"T:amigent-tls.err"' in kept
+
+
+def test_both_68k_compilers_have_the_calls():
+    """vbcc builds the programs that ship, gcc checks them in CI: each has its own stubs."""
+    text = DAEMON.read_text(encoding="utf-8")
+    vbcc, gcc = text[text.index("LONG __OpenAmiSSLTags("):text.index("#define AMISSLMASTER_MIN_VERSION")].split("#else", 1)
+    for name, offset in (("SSL_get_error", 8880), ("ERR_get_error", 3960), ("ERR_error_string_n", 4026)):
+        assert f"#define {name}(" in vbcc and f"jsr\\t-{offset}(a6)" in vbcc
+        assert f"#define {name}(" in gcc and f"({offset}, " in gcc

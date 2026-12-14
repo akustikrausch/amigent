@@ -200,48 +200,24 @@ the network and sets everything up from the PC.
 
 NEW IN THIS VERSION
 
-Sharing one Amiga
-- Several AI agents, a remote desktop and you share one Amiga. Looking is
-  always free; for an install or a test run an agent takes a turn, and the
-  others wait in line and are told who has the Amiga, for how long and why.
-- You come first: the agents hold back while you use the Amiga's own mouse
-  and keyboard, or the remote desktop.
-- Hands off: Ctrl Alt H on the Amiga (HANDSKEY), Pause agents in the remote
-  desktop, the button in amigent-status, or Amigent switched off in Exchange
-  stops every agent until you let them go on. amigentd is a commodity now.
-- ARexx HANDS, TAKE, GIVE, ENDTURN, HANDSOFF and HANDSON: a script of yours
-  can keep the agents off while it runs.
+When the Amiga hangs
+- The remote desktop plays the last pictures before a hang on a timeline, with
+  the last change of the picture, the last click, changes of control and the
+  moment of the last answer. Gaps are shown as gaps. It needs the recording
+  switched on beforehand: ask your AI agent to start the watchdog.
+- Keys and text are never recorded, and everything stays on the PC.
 
-AmigaOS 4
-- A native PowerPC amigentd, amigentd.os4. Setup and updates pick it by
-  themselves. Screen text, the debug log, tracepoints and mouse input through
-  the port's hardware are not in this build yet.
-- The 68k amigentd checks pointers before it follows them, which avoids two
-  crashes seen when it runs on AmigaOS 4.
+Music
+- Your AI agent can play a MOD from the Amiga's disk in a running HippoPlayer,
+  and says it plays only when the player itself confirms it.
 
-Remote desktop and pictures
-- Graphics card screens in full colour instead of 256 colours. Over a slow
-  line, parts with many colours come roughly first and exact once the screen
-  is still; 256 colours can still be chosen.
-- A window you drag moves as an outline and lands once, instead of crawling
-  across the screen picture by picture.
-- Programs that bring their own display, such as ProTracker, can be pictured.
-- The status bar shows the time from a click to the change on the screen.
-- A moved Amiga is found by its key; the search no longer sends the key.
+Encrypted connections
+- amigentd sets up every TLS connection in its own process, and a new
+  certificate no longer gets in the way of a connection being set up.
+- When an encrypted connection fails, the reason is in the monitor window and
+  in T:amigent-tls.err.
 
-For programs that read the hardware
-- Clicks and mouse moves through the mouse port itself, for ProTracker and
-  many games.
-
-When something goes wrong
-- After a warm restart the flight recorder still has the minutes before, and
-  the kprintf log goes on; ARexx MARK adds lines of your own.
-- The last pictures before a hang can be kept on the PC.
-- Tasks and memory in one call, also several times while a program loads.
-- A remote desktop that connects no longer resets an A4000 with a ZZ9000.
-
-Thanks to kaffeine1 for the AmigaOS 4 build, to midwan for the ZZ9000 fix and
-to Grassinix for the report on wrong colours.
+Thanks to AmanitaHouse for the work on encrypted connections.
 
 
 TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
@@ -522,27 +498,13 @@ programs on the Amiga.
 
 @{b}New in this version@{ub}
 
-- @{"Turns" link TURNS}: several agents share one Amiga and wait in
-  line; looking is always free.
-- You come first: the agents hold back while you use the mouse or the
-  keyboard, at the Amiga or in the remote desktop.
-- Hands off with Ctrl Alt H, Pause agents in the remote desktop or
-  Exchange; amigentd is a commodity now.
-- ARexx HANDS, TAKE, GIVE, ENDTURN, HANDSOFF and HANDSON.
-- amigent-status shows whose turn it is.
-- After a warm restart the flight recorder and the kprintf log still
-  have what came before; ARexx MARK adds a line to that log.
-- The last pictures before a hang can be kept on the PC.
-- A native amigentd for AmigaOS 4, amigentd.os4.
-- Graphics card screens in full colour in the remote desktop and in
-  screenshots.
-- A window dragged in the remote desktop moves as an outline and lands
-  once.
-- Clicks and mouse moves through the mouse port for programs that read
-  the hardware, and pictures of programs with a display of their own.
-- A moved Amiga is found by its key; the search no longer sends it.
-- No more empty picture requests when a remote desktop connects (an
-  A4000 with a ZZ9000 reset on them).
+- The remote desktop plays the last pictures before a hang on a
+  timeline: last change, last click, changes of control, last answer.
+  The watchdog has to run beforehand; ask your AI agent to start it.
+- The AI agent can play a MOD in a running HippoPlayer.
+- Every encrypted connection is set up in its own process.
+- When an encrypted connection fails, the reason is in the monitor
+  window and in T:amigent-tls.err.
 
 All tools are listed in the guide on the project page.
 """),

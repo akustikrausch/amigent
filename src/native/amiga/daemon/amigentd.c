@@ -187,7 +187,7 @@ enum {
 #define CMD_WINDOW_BOX 59  /* move or size a window in one step, screen link only (1.8.0) */
 #define INPUT_PERSON 1 /* h of an input command: a person at the remote desktop did it (1.8.0) */
 
-const char version[] = "$VER: amigentd 1.8.0 (07.12.2026)";
+const char version[] = "$VER: amigentd 1.9.0 (14.12.2026)";
 
 static void mon_say(UBYTE kind, const char *what, const char *arg);
 static BOOL emu68_present(void);
@@ -14070,6 +14070,13 @@ int __SSL_shutdown(__reg("a6") struct Library *, __reg("a0") SSL *s) = "\tjsr\t-
 #define SSL_shutdown(s) __SSL_shutdown(AmiSSLBase, (s))
 int __SSL_pending(__reg("a6") struct Library *, __reg("a0") const SSL *s) = "\tjsr\t-8352(a6)";
 #define SSL_pending(s) __SSL_pending(AmiSSLBase, (s))
+int __SSL_get_error(__reg("a6") struct Library *, __reg("a0") const SSL *s, __reg("d0") int ret) = "\tjsr\t-8880(a6)";
+#define SSL_get_error(s, ret) __SSL_get_error(AmiSSLBase, (s), (ret))
+unsigned long __ERR_get_error(__reg("a6") struct Library *) = "\tjsr\t-3960(a6)";
+#define ERR_get_error() __ERR_get_error(AmiSSLBase)
+void __ERR_error_string_n(__reg("a6") struct Library *, __reg("d0") unsigned long e, __reg("a0") char *buf,
+                          __reg("d1") ULONG len) = "\tjsr\t-4026(a6)";
+#define ERR_error_string_n(e, buf, len) __ERR_error_string_n(AmiSSLBase, (e), (buf), (len))
 #else
 #define OpenAmiSSLTags(v, ...) ({ ULONG _t[] = {__VA_ARGS__}; \
     LP2(60, LONG, OpenAmiSSLTagList, LONG, (v), d0, struct TagItem *, (struct TagItem *)_t, a0, \
@@ -14118,26 +14125,22 @@ int __SSL_pending(__reg("a6") struct Library *, __reg("a0") const SSL *s) = "\tj
 
 /* The last failed SSL_accept. The client cannot be told: its handshake is
  * already broken. The monitor gets a copy, and this file remains after the
- * process that saw the failure has gone. */
-static char tls_accept_last[240];
-
+ * process that saw the failure has gone. Nothing shared: two pumps may fail at
+ * the same time. */
 static void tls_keep_accept_error(const char *text)
 {
+    struct Process *me = (struct Process *)FindTask(NULL);
+    APTR window = me->pr_WindowPtr;
     BPTR fh;
-    LONG n = 0;
 
-    if (!text)
-        return;
-    while (text[n] && n < (LONG)sizeof(tls_accept_last) - 1)
-        n++;
-    memcpy(tls_accept_last, text, n);
-    tls_accept_last[n] = 0;
-    mon_say('E', "TLS accept", tls_accept_last);
+    mon_say('E', "TLS accept:", text);
+    me->pr_WindowPtr = (APTR)-1;  /* no requester for a missing T: */
     if ((fh = Open("T:amigent-tls.err", MODE_NEWFILE))) {
-        Write(fh, tls_accept_last, n);
+        Write(fh, (APTR)text, strlen(text));
         Write(fh, "\n", 1);
         Close(fh);
     }
+    me->pr_WindowPtr = window;
 }
 
 #define TLS_FILE "S:amigent-tls.pem"

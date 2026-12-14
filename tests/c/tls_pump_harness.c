@@ -350,6 +350,31 @@ int SSL_accept(SSL *s)
     return 1;
 }
 
+/* Only a failed SSL_accept uses these, and here none fails. */
+int SSL_get_error(const SSL *s, int ret)
+{
+    (void)s;
+    return ret;
+}
+
+unsigned long ERR_get_error(void)
+{
+    return 0;
+}
+
+void ERR_error_string_n(unsigned long e, char *buf, size_t len)
+{
+    (void)e;
+    if (len)
+        buf[0] = 0;
+}
+
+static void tls_keep_accept_error(const char *text)
+{
+    (void)text;
+    faults++;
+}
+
 int SSL_read(SSL *s, void *buf, int n)
 {
     (void)s;

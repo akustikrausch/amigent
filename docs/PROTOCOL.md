@@ -1289,6 +1289,10 @@ Up to eight TLS connections at once.
 Each TLS connection is relayed to the plain port on 127.0.0.1, so it counts as
 an ordinary connection there.
 
+A handshake that fails leaves its reason in the monitor window and, from 1.9.0,
+as one line in `T:amigent-tls.err`: `ssl=` with the number from `SSL_get_error`,
+then what OpenSSL's error queue says. The file holds the last failure only.
+
 With `TLSONLY`, while amigentd is not in SETUP mode, a new plain connection from
 any address but 127.0.0.1 gets the hello with flag `4` and is closed at once,
 whether or not the TLS port is listening. Connections already open stay.
