@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,8 @@ def test_ssl_is_created_on_the_pump_and_the_context_stays_while_pinned():
 
 @pytest.fixture(scope="module")
 def harness(tmp_path_factory):
+    if sys.platform == "win32":
+        pytest.skip("the harness needs POSIX threads and select")
     if not shutil.which("gcc"):
         pytest.skip("no gcc")
     folder = tmp_path_factory.mktemp("tls-pump")
@@ -54,7 +57,8 @@ def harness(tmp_path_factory):
         capture_output=True, text=True)
     if done.returncode:
         pytest.fail(done.stderr[-4000:])
-    assert done.stderr == ""
+    if sys.platform == "linux":  # gcc on a Mac is clang, which warns about other things
+        assert done.stderr == ""
     return exe
 
 
