@@ -295,7 +295,7 @@ int main(void)
             if (w)
                 alive = c_write(&l, !strcmp(a, "append"), !strcmp(a, "packed"), alen, blen);
             else if (!strcmp(a, "read"))
-                alive = c_read(&l, alen, c ? strtoul(c, NULL, 10) : 0, d ? strtoul(d, NULL, 10) : ~0UL);
+                alive = c_read(&l, alen, c ? strtoul(c, NULL, 10) : 0, d ? strtoul(d, NULL, 10) : (ULONG)~0);
             else if (!strcmp(a, "checksum"))
                 alive = c_path_cmd(&l, CMD_CHECKSUM, alen);
             else if (!strcmp(a, "delete"))
