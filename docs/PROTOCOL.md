@@ -1272,7 +1272,8 @@ screen being read, `S` a link, `E` a failure.
 
 ## tls
 
-With AmiSSL 5 (`amisslmaster.library` 5) and the file `S:amigent-tls.pem`, the
+With AmiSSL 5 (`amisslmaster.library` 5 or newer and the libraries of AmiSSL 5.1 to 5.27;
+AmiSSL 6 alone does not do) and the file `S:amigent-tls.pem`, the
 service also listens on PORT+1 for TLS. Inside it is the same protocol, hello
 first, key and command channels included. The file holds the certificate and
 its private key, both PEM; an EC key (prime256v1) keeps the handshake quick,

@@ -165,6 +165,22 @@ void Signal(struct Task *t, ULONG bits)
     pthread_mutex_unlock(&sched);
 }
 
+ULONG SetSignal(ULONG value, ULONG mask)
+{
+    ULONG old;
+
+    pthread_mutex_lock(&sched);
+    old = current->sigs;
+    current->sigs = (old & ~mask) | (value & mask);
+    pthread_mutex_unlock(&sched);
+    return old;
+}
+
+void Delay(LONG ticks)
+{
+    usleep((useconds_t)ticks * 20000);
+}
+
 void Forbid(void)
 {
     if (forbid_depth++ == 0)

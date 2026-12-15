@@ -15,8 +15,9 @@ card is optional: chipset screens, HAM included, are read too. A plain 68000 at 
 about 0.6 s; a faster CPU mainly helps with large graphics-card screens.
 
 PC: Python 3.10 or newer on Windows, macOS or Linux. The remote desktop uses Edge
-or Chrome. For encrypted connections `openssl` on the PC and AmiSSL 5.1 or newer
-on the Amiga.
+or Chrome. For encrypted connections `openssl` on the PC and AmiSSL 5 (5.1 or newer)
+on the Amiga. AmiSSL 6 started a new interface that amigentd does not use yet: with
+AmiSSL 6, install AmiSSL 5.27 as well, the two live side by side.
 
 ### AmigaOS 4
 

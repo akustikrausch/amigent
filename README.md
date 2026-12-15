@@ -143,7 +143,8 @@ working as before; the new features need both.
 - An Amiga with AmigaOS 2.04 or newer, any CPU from the 68000 on, or AmigaOS 4 on
   PowerPC ([what its build leaves out](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#amigaos-4)), a network connection
   (a plipbox on the parallel port is enough) and a TCP/IP stack such as Roadshow.
-  An encrypted connection needs OS 3.0 and AmiSSL 5.1 or newer; updating at the
+  An encrypted connection needs OS 3.0 and AmiSSL 5 (5.1 or newer; with AmiSSL 6,
+  install AmiSSL 5.27 as well, the two live side by side); updating at the
   Amiga itself needs ARexx (RexxMast).
 - A PC or Mac with Windows, macOS or Linux and Python 3.10 or newer.
 

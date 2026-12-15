@@ -131,6 +131,7 @@ static struct Task *volatile audio_task;
 #define MAX_AGE_MS 500
 #define SETTLE_MS 250
 #define IO_SECONDS 30
+#define LISTEN_QUEUE 10  /* our port: plain clients and the TLS pumps, several at once */
 #define PAUSE_MAX 65535  /* seconds, about 18 hours: what INFO's u16 can tell */
 #define OUT_SIZE 16384
 #define SEND_BUFFER 16384  /* little queued, so a takeover is not stuck behind it */
@@ -140,7 +141,8 @@ static struct Task *volatile audio_task;
  * serial pay per packet, not per byte. */
 #define SEND_EARLY 8192
 #define CHUNK 32768
-#define PENDING 4  /* connections that have not said yet what they are */
+#define PENDING 12  /* connections that have not said yet what they are: the TLS pumps
+                     * (up to 8) arrive together, and a slow machine takes them in turn */
 #define CHANNELS 4  /* command channels next to the screen client */
 #define CHANNEL_SLOTS (CHANNELS + 1)  /* the last one is kept for finding out what hangs */
 #define TURN_NAME 40  /* a name in HANDS, see "turns" */
@@ -14146,6 +14148,7 @@ static void tls_keep_accept_error(const char *text)
 #define TLS_FILE "S:amigent-tls.pem"
 #define TLS_CHECK_SECONDS 10
 #define TLS_PUMPS 8
+#define PUMP_CONNECT_TRIES 50  /* to our own port, 100 ms apart: 5 s for a busy main loop */
 #define TLS_BUFFER 4096
 
 static struct Task *volatile tls_task;
@@ -14245,21 +14248,33 @@ static void note_accept_failure(SSL *ssl, int ret)
 static void pump(struct Library *SocketBase, LONG fd, SSL *ssl, UBYTE *buf)
 {
     struct sockaddr_in addr;
-    LONG inner, n, one = 1;
+    LONG inner, n, one = 1, tries;
     int accepted;
 
     if ((accepted = SSL_accept(ssl)) != 1) {
         note_accept_failure(ssl, accepted);
         return;
     }
-    if ((inner = socket(AF_INET, SOCK_STREAM, 0)) < 0)
-        return;
     memset(&addr, 0, sizeof(addr));
     addr.sin_len = sizeof(addr);
     addr.sin_family = AF_INET;
     addr.sin_port = htons(plain_port);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(inner, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+    /* The main process takes new connections between other work. When several
+     * encrypted ones arrive at once on a slow machine, its queue can be full for
+     * a moment and the connect is refused: try again for up to PUMP_CONNECT_TRIES
+     * times 100 ms. */
+    for (tries = 0;; tries++) {
+        if ((inner = socket(AF_INET, SOCK_STREAM, 0)) < 0)
+            return;
+        if (connect(inner, (struct sockaddr *)&addr, sizeof(addr)) == 0)
+            break;
+        CloseSocket(inner);
+        if (tries + 1 >= PUMP_CONNECT_TRIES || (SetSignal(0, 0) & SIGBREAKF_CTRL_C))
+            return;
+        Delay(5);
+    }
+    {
         setsockopt(inner, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         for (;;) {
             fd_set r;
@@ -14403,7 +14418,7 @@ static LONG tls_listen(struct Library *SocketBase)
     addr.sin_family = AF_INET;
     addr.sin_port = htons(plain_port + 1);
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(fd, 4) == 0)
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(fd, TLS_PUMPS) == 0)
         return fd;
     CloseSocket(fd);
     return -1;
@@ -15239,7 +15254,7 @@ static BOOL listen_on(UWORD port)
             addr.sin_port = htons(port);
             addr.sin_addr.s_addr = htonl(INADDR_ANY);
             if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
-                listen(listener, 2) == 0)
+                listen(listener, LISTEN_QUEUE) == 0)
                 return TRUE;
             CloseSocket(listener);
             listener = -1;

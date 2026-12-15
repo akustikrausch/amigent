@@ -99,7 +99,8 @@ with `amigentd SETUP` running. With the keys in the system's store, run
 
 **Amigent says AmiSSL does not open on the Amiga.**
 amigentd runs `TLSONLY`, and without AmiSSL it has no encrypted port, so it
-turns every other computer away. At the Amiga, install AmiSSL again and run
+turns every other computer away. amigentd needs AmiSSL 5: AmiSSL 6 alone is not
+enough, AmiSSL 5.27 can be installed next to it. At the Amiga, install AmiSSL 5 again and run
 `amigent-repair` from the Amigent folder, or start `amigentd SETUP` and run
 `amigent-setup` again from the PC.
 

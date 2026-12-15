@@ -26,6 +26,12 @@ Versions follow [semver](https://semver.org). The number lives in
   AmanitaHouse (#88).
 - amigentd: when a TLS handshake fails, the reason goes to the monitor window and to
   `T:amigent-tls.err`. Thanks to AmanitaHouse (#90).
+- amigentd: several encrypted connections at once no longer push each other out on a
+  slow machine. Up to 12 connections may wait to say what they are (before: 4), and an
+  encrypted connection waits up to 5 s for the service to take it on.
+- amigentd needs AmiSSL 5. AmiSSL 6 started a new interface; with AmiSSL 6 installed,
+  install AmiSSL 5.27 as well, the two live side by side. The docs and the message for
+  a closed encrypted port say so.
 
 ## 1.8.0 (2026-12-13)
 

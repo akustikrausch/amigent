@@ -53,7 +53,8 @@ PLAIN_CLOSED_TEXT = ("amigentd takes only encrypted connections from other compu
                      "certificate (tls-<id>.pem → tls-<address>.pem in ~/.config/amigent/ on the PC that set it up) "
                      "to this one, or run amigent-setup again.")
 NO_TLS_TEXT = ("amigentd runs TLSONLY, but AmiSSL does not open there, so it turns every other "
-               "computer away. Repair it at the Amiga: install AmiSSL again and run amigent-repair "
+               "computer away. Repair it at the Amiga: install AmiSSL 5 again (AmiSSL 6 alone is not enough, "
+               "5.27 can stay next to it) and run amigent-repair "
                "from the Amigent folder, or start amigentd SETUP there and run amigent-setup again.")
 
 NO_CERT_TEXT = ("amigentd runs TLSONLY and AmiSSL works, but S:amigent-tls.pem does not load, so "

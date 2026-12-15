@@ -702,13 +702,14 @@ class Run:
 
         amigentd makes each connection's SSL object in its own process (1.9.0); a
         failed handshake must leave the listener working and, from 1.9.0, its
-        reason in T:amigent-tls.err."""
+        reason in T:amigent-tls.err. Four at once is what amigentd keeps: a fifth
+        command channel takes the place of the one idle longest."""
         import socket
         import ssl
         from concurrent.futures import ThreadPoolExecutor
 
         from amigent import tls
-        from amigent.channel import AmigaChannel
+        from amigent.channel import AmigaChannel, AmigaError
         host, port = self.session.ctl.host, self.args.port
         if not tls.wanted(host):
             return "skip: no certificate pinned for this Amiga, the commands go in plain"
@@ -716,7 +717,13 @@ class Run:
         def one(_):
             channel = AmigaChannel(host, port, 60)
             try:
-                channel.connect()
+                try:
+                    channel.connect()
+                except AmigaError as e:  # an emulator's port forward takes connections slowly
+                    if "Connection refused" not in str(e):
+                        raise
+                    time.sleep(0.5)
+                    channel.connect()
                 assert isinstance(channel._sock, ssl.SSLSocket), "the connection is not encrypted"
                 assert channel.sysinfo().get("chip_total"), "no SYSINFO over TLS"
                 return channel._sock.version()
@@ -724,7 +731,7 @@ class Run:
                 channel.close()
 
         versions = set()
-        for together in (1, 3, 6):
+        for together in (1, 3, 4):
             with ThreadPoolExecutor(together) as pool:
                 versions |= set(pool.map(one, range(together)))
         err = "T:amigent-tls.err"
@@ -739,7 +746,7 @@ class Run:
             except OSError:
                 pass  # a reset is a fine answer to rubbish
         after = one(0)
-        detail = f"{', '.join(sorted(versions))}: 1, 3 and 6 at once, then rubbish refused, then {after} again"
+        detail = f"{', '.join(sorted(versions))}: 1, 3 and 4 at once, then rubbish refused, then {after} again"
         if there_before:
             return detail + f"; {err} was already there, left alone"
         where = self.s._with_ctl(lambda: self.session.ctl.sysinfo()).get("self", "") or "C:amigentd"

@@ -372,7 +372,7 @@
  "reason_closed": "Die Verbindung zum Amiga wurde geschlossen.",
  "reason_unresolved": "Die Adresse des Amiga ließ sich nicht auflösen.",
  "reason_plain_closed": "amigentd nimmt von anderen Computern nur verschlüsselte Verbindungen an. Kopiere sein Zertifikat (tls-<id>.pem → tls-<address>.pem in ~/.config/amigent/ auf dem PC, der ihn eingerichtet hat) auf diesen oder führe amigent-setup erneut aus.",
- "reason_no_tls": "amigentd läuft mit TLSONLY, aber AmiSSL öffnet sich dort nicht, deshalb weist er jeden anderen Computer ab. Reparatur am Amiga: AmiSSL neu installieren und amigent-repair aus dem Amigent-Ordner starten, oder dort amigentd SETUP starten und amigent-setup erneut ausführen.",
+ "reason_no_tls": "amigentd läuft mit TLSONLY, aber AmiSSL öffnet sich dort nicht, deshalb weist er jeden anderen Computer ab. Reparatur am Amiga: AmiSSL 5 neu installieren (AmiSSL 6 allein reicht nicht, 5.27 kann daneben bleiben) und amigent-repair aus dem Amigent-Ordner starten, oder dort amigentd SETUP starten und amigent-setup erneut ausführen.",
  "reason_no_certificate": "amigentd läuft mit TLSONLY und AmiSSL funktioniert, aber S:amigent-tls.pem lässt sich nicht laden, deshalb ist sein verschlüsselter Port zu und er weist jeden anderen Computer ab. Reparatur am Amiga: S:amigent-tls.pem löschen und amigent-repair aus dem Amigent-Ordner starten, oder dort amigentd SETUP starten und amigent-setup erneut ausführen.",
  "reason_tls_mismatch": "Das TLS-Zertifikat des Amiga passt nicht zum gespeicherten; führe amigent-setup erneut aus.",
  "reason_pin_ambiguous": "Zwei gespeicherte Amigas teilen sich diese Adresse und haben verschiedene TLS-Zertifikate; korrigiere die Adresse in der Liste der Amigas oder führe amigent-setup erneut aus.",
