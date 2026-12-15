@@ -8,17 +8,19 @@ are not sent at all. amigactld can't pipeline; it gets the old one-by-one walk.
 
 from __future__ import annotations
 
-import os
 import zlib
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
+from . import transfer
 from .client import join_path
 from .errors import AmigaError
 from .channel import AmigaChannel, Request
 
 CHECK_FROM = 16384  # below this a lone file just goes: asking costs about as much as sending
 BATCH_BYTES = 4 << 20  # payload per pipeline batch, so a big tree never sits in RAM at once
+STAGE_FROM = 256 << 10  # from this size a file goes staged and checked (amigentd with "publish");
+# smaller ones go in pipelined WRITEs, one round trip per batch instead of several per file
 
 
 def channel_of(ctl) -> AmigaChannel | None:
@@ -91,7 +93,33 @@ def put(ctl, src: Path, target: str, pacer=None) -> str:
         return _put_tree(ch, src, target, pacer)
 
 
+def _staged(ch: AmigaChannel, size: int) -> bool:
+    return size >= STAGE_FROM and transfer.can_stage(ch)
+
+
+def _send_staged(ch: AmigaChannel, src: Path, target: str, pacer=None) -> str:
+    """One big file through the staging folder; the warning, if a backup stayed."""
+    size, sent = src.stat().st_size, [0]
+
+    def progress(done):
+        if pacer:
+            pacer.advance(done - sent[0], 0)
+        sent[0] = done
+
+    with src.open("rb") as stream:
+        warning = transfer.send(ch, stream, target, size, crc_of(src), progress)
+    if pacer:
+        pacer.advance(0, 1)
+    return warning
+
+
 def _put_file(ch: AmigaChannel, src: Path, target: str, pacer=None) -> str:
+    size = src.stat().st_size
+    if _staged(ch, size):
+        if _same_on_amiga(ch, target, size, crc_of(src)):
+            return f"copied 0 file(s) to {target}; it was already there (same size and CRC)"
+        warning = _send_staged(ch, src, target, pacer)
+        return f"copied 1 file(s) to {target}" + (f". {warning}" if warning else "")
     data = src.read_bytes()
     if len(data) >= CHECK_FROM and _same_on_amiga(ch, target, len(data), zlib.crc32(data)):
         return f"copied 0 file(s) to {target}; it was already there (same size and CRC)"
@@ -124,11 +152,22 @@ def _put_tree(ch: AmigaChannel, src: Path, target: str, pacer=None) -> str:
     missing = ([] if "" in present else _parents(target)) + \
               [join_path(target, f) for f in folders if f not in present]
     todo = [f for f in files if f not in unchanged]
-    errors = send_files(ch, [(join_path(target, f), src / f, f) for f in todo], missing, pacer)
+    big = [f for f in todo if _staged(ch, (src / f).stat().st_size)]
+    small = [f for f in todo if f not in big]
+    errors = send_files(ch, [(join_path(target, f), src / f, f) for f in small], missing, pacer)
+    warnings = []
+    for f in big:
+        try:
+            if warning := _send_staged(ch, src / f, join_path(target, f), pacer):
+                warnings.append(warning)
+        except AmigaError as e:
+            if e.code is None:
+                raise  # the line is gone: the next file would only knock again
+            errors.append((f, e))
     if errors:
         raise _failure(len(todo) - len(errors), len(files), errors)
     skipped = f", {len(unchanged)} unchanged ones skipped" if unchanged else ""
-    return f"copied {len(todo)} file(s) to {target}{skipped}"
+    return " ".join([f"copied {len(todo)} file(s) to {target}{skipped}", *warnings])
 
 
 def send_files(ch: AmigaChannel, todo: list[tuple[str, Path, str]], missing: list[str],
@@ -227,14 +266,26 @@ def get(ctl, source: str, target: Path, pacer=None) -> str:
     if ch is None:
         return _save(target, ctl.read_file(source))
     with attached(ctl, pacer):
-        # STAT and READ in one go: a file costs one round trip, a folder gets a failed READ
-        info, data = ch.pipeline([Request.stat(source), Request.read_file(source)])
+        ranged = ch.file_feature("readrange")
+        # STAT and READ in one go: a file costs one round trip, a folder gets a failed READ.
+        # With ranged reads only the first block comes: a big file then goes checked.
+        first = (Request.read_range(source, 0, transfer.STAGE_BLOCK) if ranged
+                 else Request.read_file(source))
+        info, data = ch.pipeline([Request.stat(source), first])
         if isinstance(info, AmigaError):
             raise info
-        if info["type"] == "DIR":
+        if info["type"].upper() == "DIR":
             return _get_tree(ch, source, target, pacer)
         if isinstance(data, AmigaError):
             raise data
+        size = int(info["size"])
+        if ranged and len(data) < size:
+            transfer.receive(ch, source, target, size)
+            if pacer:
+                pacer.advance(size, 1)
+            return f"saved {size} bytes to {target}"
+        if ranged and (len(data) != size or ch.checksum(source, size) != zlib.crc32(data)):
+            raise AmigaError("download differs from source", 1)
         if pacer:
             pacer.advance(len(data), 1)
         return _save(target, data)
@@ -247,15 +298,9 @@ def _save(target: Path, data: bytes) -> str:
 
 
 def _write_whole(target: Path, data: bytes) -> None:
-    """The new file under a name next to it, then in place: a full disk keeps the old one."""
-    part = target.with_name(target.name + ".amigent-part")
-    try:
-        with part.open("wb") as f:
-            f.write(data)
-        os.replace(part, target)
-    except BaseException:
-        part.unlink(missing_ok=True)
-        raise
+    """The new file under a name next to it, then in place: a full disk keeps the old one.
+    A new file gets the usual mode, a replaced one keeps its own, a link stays a link."""
+    transfer.save_verified(target, data)
 
 
 def _get_tree(ch: AmigaChannel, source: str, target: Path, pacer=None) -> str:
@@ -274,16 +319,38 @@ def _get_tree(ch: AmigaChannel, source: str, target: Path, pacer=None) -> str:
     errors: list[tuple[str, AmigaError]] = [(e.folder, e) for e in entries
                                             if isinstance(e, AmigaError)]
     total = 0
-    for run in _batches(todo, lambda f: files[f]):
-        answers = ch.pipeline([Request.read_file(join_path(source, f), files[f]) for f in run])
-        for f, data in zip(run, answers):
+    ranged = ch.file_feature("readrange")
+    big = [f for f in todo if ranged and files[f] >= STAGE_FROM]
+    for run in _batches([f for f in todo if f not in big], lambda f: files[f]):
+        reqs = [Request.read_file(join_path(source, f), files[f]) for f in run]
+        if ranged:  # the CRCs ride in the same batch: no extra round trip
+            reqs += [Request.checksum(join_path(source, f), files[f]) for f in run]
+        answers = ch.pipeline(reqs)
+        for i, f in enumerate(run):
+            data = answers[i]
             if isinstance(data, AmigaError):
+                if data.code is None:
+                    raise data  # the line is gone
                 errors.append((f, data))
+            elif ranged and not isinstance(answers[len(run) + i], AmigaError) \
+                    and zlib.crc32(data) != answers[len(run) + i]:
+                errors.append((f, AmigaError("download differs from source", 1)))
             else:
                 _write_whole(target / f, data)
                 total += len(data)
                 if pacer:
                     pacer.advance(len(data), 1)
+    for f in big:
+        try:
+            transfer.receive(ch, join_path(source, f), target / f, files[f])
+        except AmigaError as e:
+            if e.code is None:
+                raise  # the line is gone: the next file would only knock again
+            errors.append((f, e))
+            continue
+        total += files[f]
+        if pacer:
+            pacer.advance(files[f], 1)
     if errors:
         raise _failure(len(todo) - len(errors), len(files), errors)
     skipped = f", {len(unchanged)} unchanged ones skipped" if unchanged else ""

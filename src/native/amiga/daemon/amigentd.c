@@ -179,7 +179,8 @@ enum {
     CMD_LOCKS, CMD_CPU, CMD_DRAG, CMD_QUIET,  /* protocol 6, "probe" in SYSINFO */
     CMD_EMU68,  /* protocol 6, "emu68" in SYSINFO */
     CMD_AUDIO,  /* protocol 6, opcode 49: ARNE mix, "audio=49" in SYSINFO (Apollo builds only) */
-    /* 50 and 51 are taken by another change */
+    CMD_PUBLISH = 50,  /* publish a verified staging file, "publish" in SYSINFO (1.9.0) */
+    CMD_APPEND_AT = 51,  /* checked append, "appendat" in SYSINFO (1.9.0) */
     CMD_DEVICES = 52, CMD_RAWREAD, CMD_BLOCKSUM,  /* protocol 6, "disks" in SYSINFO, ALLOWDISKS */
     CMD_FLIGHT = 55,  /* the flight recorder, "flight" in SYSINFO */
     CMD_STUCK = 56    /* what hangs: handlers, file work, channels; "stuck" in SYSINFO */
@@ -5076,7 +5077,11 @@ static void t_entry(struct text *t, struct FileInfoBlock *fib)
     t_tab(t);
     t_str(t, (const UBYTE *)fib->fib_FileName, FALSE);
     t_tab(t);
-    t_num(t, dir ? 0 : fib->fib_Size);
+    {
+        char size[12];
+        dec(size, dir ? 0 : (ULONG)fib->fib_Size);  /* unsigned: files past 2 GB */
+        t_str(t, (const UBYTE *)size, FALSE);
+    }
     t_tab(t);
     t_hex(t, fib->fib_Protection);
     t_tab(t);
@@ -5102,10 +5107,11 @@ static void t_entry(struct text *t, struct FileInfoBlock *fib)
 #define D_HUNG_MAX 8       /* helpers that may hang at once */
 
 enum { D_LOCK = 1, D_UNLOCK, D_OPEN, D_CLOSE, D_READ, D_WRITE, D_SEEK, D_EXAMINE, D_EXNEXT,
-       D_EXAMINEFH, D_DELETE, D_RENAME, D_CREATEDIR, D_SETSIZE, D_INFO };
+       D_EXAMINEFH, D_DELETE, D_RENAME, D_CREATEDIR, D_SETSIZE, D_INFO, D_SETCOMMENT, D_SETPROT };
 static const char *const d_names[] = {
     "", "Lock", "UnLock", "Open", "Close", "Read", "Write", "Seek", "Examine", "ExNext",
-    "ExamineFH", "DeleteFile", "Rename", "CreateDir", "SetFileSize", "Info"
+    "ExamineFH", "DeleteFile", "Rename", "CreateDir", "SetFileSize", "Info", "SetComment",
+    "SetProtection"
 };
 
 struct dproxy {
@@ -5165,6 +5171,8 @@ static void d_run(struct dproxy *p)
     case D_CREATEDIR: r = (LONG)CreateDir((STRPTR)p->name); break;
     case D_SETSIZE: r = SetFileSize((BPTR)p->a, p->b, p->c); break;
     case D_INFO: r = Info((BPTR)p->a, p->info); break;
+    case D_SETCOMMENT: r = SetComment((STRPTR)p->name, (STRPTR)p->name2); break;
+    case D_SETPROT: r = SetProtection((STRPTR)p->name, p->a); break;
     }
     p->err = IoErr();
     p->res = r;
@@ -5636,6 +5644,30 @@ static LONG d_setsize(BPTR fh, LONG pos, LONG mode)
     return d_call(D_SETSIZE, (LONG)fh, pos, mode, 0, NULL, NULL);
 }
 
+static BOOL d_setcomment(const char *path, const char *comment)
+{
+    return d_call(D_SETCOMMENT, 0, 0, 0, 0, path, comment) != 0;
+}
+
+static BOOL d_setprot(const char *path, LONG bits)
+{
+    return d_call(D_SETPROT, bits, 0, 0, 0, path, NULL) != 0;
+}
+
+/* Seek takes a signed displacement even on handlers with unsigned file sizes. */
+static BOOL seek_start(BPTR fh, ULONG from)
+{
+    if (d_seek(fh, 0, OFFSET_BEGINNING) == -1)
+        return FALSE;
+    while (from) {
+        LONG step = from > 0x7fffffffUL ? 0x7fffffffL : (LONG)from;
+        if (d_seek(fh, step, OFFSET_CURRENT) == -1)
+            return FALSE;
+        from -= step;
+    }
+    return TRUE;
+}
+
 /* Info about the volume of a lock, into the proxy's InfoData (NULL: failed). */
 static struct InfoData *d_info(BPTR lock)
 {
@@ -5714,8 +5746,9 @@ static BOOL c_dir(struct link *l, UWORD len, BOOL itself)
     return c_text(l, &t);
 }
 
-/* from: the first byte to send (arg bit 1, from 1.3.0), for following a log. */
-static BOOL c_read(struct link *l, UWORD len, ULONG from)
+/* from: the first byte to send (arg bit 1, from 1.3.0), for following a log;
+ * limit: the most bytes to send (arg bit 2, from 1.9.0, "readrange"). */
+static BOOL c_read(struct link *l, UWORD len, ULONG from, ULONG limit)
 {
     struct FileInfoBlock *fib = NULL;  /* buf and fib are the proxy's, see FILEWAIT */
     UBYTE *buf = NULL, head[5];
@@ -5734,15 +5767,17 @@ static BOOL c_read(struct link *l, UWORD len, ULONG from)
             err = IoErr();
         else {
             size = (ULONG)fib->fib_Size > from ? fib->fib_Size - from : 0;
-            if (size)
-                d_seek(fh, from, OFFSET_BEGINNING);
+            if (size > limit)
+                size = limit;
             /* Some handlers open a read protected file and only refuse the
              * Read: try one before the size goes out, so that is an error
              * reply and not a dropped link. */
-            if (size && d_read(fh, buf, size > CHUNK ? CHUNK : size) <= 0)
+            if (size && !seek_start(fh, from))
+                err = IoErr() ? IoErr() : ERROR_SEEK_ERROR;
+            else if (size && d_read(fh, buf, size > CHUNK ? CHUNK : size) <= 0)
                 err = IoErr() ? IoErr() : ERROR_READ_PROTECTED;
-            else
-                d_seek(fh, size ? from : 0, OFFSET_BEGINNING);
+            else if (size && !seek_start(fh, from))
+                err = IoErr() ? IoErr() : ERROR_SEEK_ERROR;
             if (d_hung())
                 err = ERROR_HUNG;
         }
@@ -6054,6 +6089,198 @@ static BOOL c_rename(struct link *l, UWORD old_len, UWORD new_len)
     return err ? c_fault(l, err) : c_ok(l);
 }
 
+/* ---- checked append and verified replacement (1.9.0, after reinauer, #54) -- */
+
+/* A client may lose its reply after any prefix reached disk. Only bytes beyond
+ * the end are appended, after the part already there was compared. */
+static LONG append_at(const char *path, ULONG offset, UWORD count, UBYTE *data)
+{
+    struct FileInfoBlock *fib = d_fib(0);
+    UBYTE *check = d_buf();
+    ULONG skip, checked = 0;
+    BPTR fh = 0, lock;
+    LONG err = 0, n;
+
+    if (!fib || !check)
+        return ERROR_NO_FREE_STORE;
+    if (offset > 0xFFFFFFFFUL - count)
+        return ERROR_SEEK_ERROR;
+    if (!(lock = d_lock(path, SHARED_LOCK, 0))) {
+        err = IoErr();
+        if (offset || err != ERROR_OBJECT_NOT_FOUND)
+            return err;
+        err = 0;
+    } else
+        d_unlock(lock);
+    if (!(fh = d_open(path, MODE_READWRITE, 0)) || !d_examine_fh(fh, 0)) {
+        err = IoErr();
+        goto out;
+    }
+    if (fib->fib_DirEntryType >= 0) {
+        err = ERROR_OBJECT_WRONG_TYPE;
+        goto out;
+    }
+    skip = (ULONG)fib->fib_Size - offset;
+    if ((ULONG)fib->fib_Size < offset || skip > count) {
+        err = ERROR_SEEK_ERROR;
+        goto out;
+    }
+    if (!seek_start(fh, offset)) {
+        err = IoErr() ? IoErr() : ERROR_SEEK_ERROR;
+        goto out;
+    }
+    while (checked < skip) {
+        n = skip - checked > CHUNK ? CHUNK : skip - checked;
+        if (d_read(fh, check, n) != n || memcmp(check, data + checked, n)) {
+            err = ERROR_SEEK_ERROR;
+            goto out;
+        }
+        checked += n;
+    }
+    if (skip < count && d_write(fh, data + skip, count - skip) != (LONG)(count - skip))
+        err = IoErr() ? IoErr() : ERROR_DISK_FULL;
+out:
+    if (fh && !d_close(fh) && !err)
+        err = IoErr() ? IoErr() : ERROR_DISK_FULL;
+    return d_hung() ? ERROR_HUNG : err;
+}
+
+static BOOL zi_block(struct link *l, UWORD wire, UBYTE *data, UWORD count, LONG *err);
+
+static BOOL c_append_at(struct link *l, UWORD len, ULONG offset, UWORD count, BOOL packed)
+{
+    BOOL alive;
+    char *path = c_name(l, len, &alive);
+    UBYTE *data = AllocVec(count ? count : 1, MEMF_ANY);
+    LONG err = ERROR_NO_FREE_STORE;
+
+    if (alive && packed) {
+        UBYTE header[2];
+
+        alive = l_recv(l, header, 2, IO_SECONDS);
+        if (alive)
+            alive = zi_block(l, (UWORD)(header[0] << 8 | header[1]), path ? data : NULL, count, &err);
+    } else if (alive && count)
+        alive = data ? l_recv(l, data, count, IO_SECONDS) : l_skip(l, count, IO_SECONDS);
+    if (alive && data && path && (!packed || !err)) {
+        mon_say('C', "append", path);
+        ObtainSemaphore(&replacing);
+        err = append_at(path, offset, count, data);
+        ReleaseSemaphore(&replacing);
+    }
+    FreeVec(data);
+    FreeVec(path);
+    if (!alive)
+        return FALSE;
+    if (d_hung())
+        return c_hung(l);
+    return err ? c_fault(l, err) : c_ok(l);
+}
+
+/* The staged file takes the target's place. The old one waits under backup
+ * until the new one is visible; a backup left over from before needs a look
+ * first. When the target can't be moved (in use) or comes right back (a
+ * handler that watches it), the staged content goes into it in place, as
+ * WRITE does. */
+static LONG publish_file(const char *stage, const char *target, const char *backup, UBYTE *buf,
+                         BOOL *damaged)
+{
+    struct FileInfoBlock *fib = d_fib(0);
+    char comment[80];
+    LONG err, prot, state;
+    BPTR lock;
+
+    if (!fib)
+        return ERROR_NO_FREE_STORE;
+    if ((lock = d_lock(backup, SHARED_LOCK, 0))) {
+        d_unlock(lock);
+        return ERROR_OBJECT_EXISTS;
+    }
+    if ((err = IoErr()) != ERROR_OBJECT_NOT_FOUND)
+        return err;
+    if (!(lock = d_lock(target, SHARED_LOCK, 0))) {
+        err = IoErr();
+        if (err == ERROR_OBJECT_NOT_FOUND)
+            return d_rename(stage, target) ? 0 : IoErr();
+        return err;
+    }
+    err = d_examine(lock, 0) ? 0 : IoErr();
+    d_unlock(lock);
+    if (err)
+        return err;
+    if (fib->fib_DirEntryType >= 0)
+        return ERROR_OBJECT_WRONG_TYPE;
+    if (fib->fib_Protection & FIBF_DELETE)
+        return ERROR_DELETE_PROTECTED;
+    if (fib->fib_Protection & FIBF_WRITE)
+        return ERROR_WRITE_PROTECTED;
+    prot = fib->fib_Protection;
+    CopyMem(fib->fib_Comment, comment, sizeof(comment));
+    comment[sizeof(comment) - 1] = 0;
+    if ((comment[0] && !d_setcomment(stage, comment)) || !d_setprot(stage, prot))
+        return IoErr();
+    if (!d_rename(target, backup)) {
+        err = IoErr();
+        if (d_hung())
+            return ERROR_HUNG;
+        if (!(state = copy_over(stage, target, buf))) {  /* in use: into it in place */
+            d_delete(stage);
+            return 0;
+        }
+        *damaged = state == 2;  /* half of it went in: the staged file is the whole one */
+        return err;
+    }
+    if (!d_rename(stage, target)) {
+        err = IoErr();
+        if (d_rename(backup, target))
+            return err;  /* back as it was */
+        if (IoErr() == ERROR_OBJECT_EXISTS) {
+            /* a watcher brought the target back: the new content goes into it */
+            if (!(state = copy_over(stage, target, buf))) {
+                d_delete(stage);
+                if (!d_delete(backup))
+                    mon_say('C', "published; retained backup", backup);
+                return 0;
+            }
+            *damaged = state == 2;
+        }
+        return err;  /* backup still holds the original */
+    }
+    if (!d_delete(backup))
+        mon_say('C', "published; retained backup", backup);
+    return 0;
+}
+
+static BOOL c_publish(struct link *l, UWORD old_len, UWORD new_len)
+{
+    BOOL alive, alive2 = FALSE;
+    char *stage = c_name(l, old_len, &alive);
+    char *target = alive ? c_name(l, new_len, &alive2) : NULL;
+    char *backup = AllocVec(old_len + sizeof(".old"), MEMF_ANY);
+    UBYTE *buf = AllocVec(CHUNK, MEMF_ANY);
+    LONG err = ERROR_NO_FREE_STORE;
+    BOOL damaged = FALSE;
+
+    if (alive && alive2 && stage && target && backup && buf) {
+        mon_say('C', "publish", target);
+        strcpy(backup, stage);
+        strcat(backup, ".old");
+        ObtainSemaphore(&replacing);
+        err = publish_file(stage, target, backup, buf, &damaged);
+        ReleaseSemaphore(&replacing);
+    }
+    FreeVec(buf);
+    FreeVec(backup);
+    FreeVec(target);
+    if (alive && alive2)
+        alive = d_hung() ? c_hung_kept(l, stage)
+              : !err ? c_ok(l) : damaged ? c_fault_kept(l, err, stage) : c_fault(l, err);
+    else
+        alive = FALSE;
+    FreeVec(stage);
+    return alive;
+}
+
 static void t_pair(struct text *t, const char *key, ULONG v)
 {
     char d[12];
@@ -6314,6 +6541,10 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "text", text_on);
     t_pair(&t, "debug", debug_on);
     t_pair(&t, "note", 1);  /* NOTE is understood */
+    t_pair(&t, "publish", 1);  /* 1.9.0: PUBLISH, APPEND_AT, READ arg 2 */
+    t_pair(&t, "appendat", 1);
+    t_pair(&t, "appendpack", 1);
+    t_pair(&t, "readrange", 1);  /* READ arg 2, y is the maximum length */
     t_pair(&t, "readfrom", 1);  /* READ takes a start offset */
     t_pair(&t, "loaded", 1);  /* protocol 6: LOADED, PEEK, TASKS, TASKCTL, TRACE */
 #if defined(AMIGENT_APOLLO) || defined(__amigaos4__)
@@ -6959,7 +7190,7 @@ struct zin {
     LONG nbits;
     BOOL bad, dead;     /* bad data; dead link */
     UBYTE *win;         /* 64 KB ring, written out by halves */
-    ULONG wpos, flushed;
+    ULONG wpos, flushed, limit;  /* limit: set for bounded APPEND_AT blocks */
     BPTR fh;            /* 0: thrown away */
     LONG err;
     struct huff lit, dist;
@@ -7022,6 +7253,10 @@ static void zi_flush(struct zin *z, ULONG upto)
 
 static void zi_out(struct zin *z, UBYTE c)
 {
+    if (z->limit && z->wpos >= z->limit) {
+        z->bad = TRUE;
+        return;
+    }
     z->win[z->wpos & 0xFFFF] = c;
     if ((++z->wpos & 0x7FFF) == 0)
         zi_flush(z, z->wpos);
@@ -7214,6 +7449,28 @@ static void zi_free(struct zin *z)
         FreeVec(z->ibuf);
         FreeVec(z);
     }
+}
+
+/* A checked append fits in the inflate window. Only a complete block goes to
+ * append_at, so malformed input never reaches the file. */
+static BOOL zi_block(struct link *l, UWORD wire, UBYTE *data, UWORD count, LONG *err)
+{
+    struct zin *z;
+    BOOL alive;
+
+    if (!count || !data || !(z = zi_new())) {
+        *err = !count ? ERROR_BAD_NUMBER : ERROR_NO_FREE_STORE;
+        return l_skip(l, wire, IO_SECONDS);
+    }
+    z->l = l;
+    z->left = wire;
+    z->limit = count;
+    alive = zi_run(z);
+    *err = z->bad || z->wpos != count ? ERROR_BAD_NUMBER : 0;
+    if (alive && !*err)
+        CopyMem(z->win, data, count);
+    zi_free(z);
+    return alive;
 }
 
 /* WRITE with packed data: inflate size bytes from the link into fh (0: only
@@ -13020,7 +13277,7 @@ static BOOL acts(const UBYTE *c)
 {
     switch (c[0]) {
     case CMD_EXEC: case CMD_WRITE_FILE: case CMD_DELETE: case CMD_RENAME: case CMD_MAKEDIR:
-    case CMD_POKE: case CMD_TASKCTL: case CMD_DRAG:
+    case CMD_POKE: case CMD_TASKCTL: case CMD_DRAG: case CMD_APPEND_AT: case CMD_PUBLISH:
         return TRUE;
     case CMD_TRACE:
         return c[1] == 1 || c[1] == 3;
@@ -13038,9 +13295,18 @@ static BOOL skip_payload(struct link *l, const UBYTE *c)
     ULONG n = x;
 
     switch (c[0]) {
-    case CMD_EXEC: case CMD_RENAME: n += y; break;
+    case CMD_EXEC: case CMD_RENAME: case CMD_PUBLISH: n += y; break;
     case CMD_WRITE_FILE: case CMD_POKE: case CMD_PUT: n += wh; break;
     case CMD_PAUSE: case CMD_CPU: case CMD_QUIET: n = 0; break;
+    case CMD_APPEND_AT:
+        if (c[1] & 2) {  /* packed: the path, then its own length of the stream */
+            UBYTE head[2];
+
+            return l_skip(l, x, IO_SECONDS) && l_recv(l, head, 2, IO_SECONDS) &&
+                   l_skip(l, (UWORD)(head[0] << 8 | head[1]), IO_SECONDS);
+        }
+        n += y;
+        break;
     }
     return !n || l_skip(l, n, IO_SECONDS);
 }
@@ -13439,7 +13705,7 @@ static BOOL chan_command(struct link *l, const UBYTE *c)
     case CMD_EXEC:
         return c_exec(l, x, y, w);
     case CMD_READ_FILE:
-        return c_read(l, x, c[1] & 1 ? (ULONG)w << 16 | h : 0);
+        return c_read(l, x, c[1] & 3 ? (ULONG)w << 16 | h : 0, c[1] & 2 ? y : ~0UL);
     case CMD_WRITE_FILE:
         return c_write(l, c[1] & 1, (c[1] & 2) != 0, x, (ULONG)w << 16 | h);
     case CMD_DIR:
@@ -13449,6 +13715,10 @@ static BOOL chan_command(struct link *l, const UBYTE *c)
     case CMD_MAKEDIR:
     case CMD_CHECKSUM:
         return c_path_cmd(l, c[0], x);
+    case CMD_APPEND_AT:
+        return c_append_at(l, x, (ULONG)w << 16 | h, y, (c[1] & 2) != 0);
+    case CMD_PUBLISH:
+        return c_publish(l, x, y);
     case CMD_RENAME:
         return c_rename(l, x, y);
     case CMD_SYSINFO:

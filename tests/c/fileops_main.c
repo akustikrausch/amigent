@@ -113,6 +113,8 @@ static void print_state(const char *when)
             printf("file %s ", nodes[i].name);
             hex(nodes[i].data, nodes[i].len);
             putchar('\n');
+            if (nodes[i].prot || nodes[i].comment[0])
+                printf("attr %s %ld %s\n", nodes[i].name, (long)nodes[i].prot, nodes[i].comment);
         }
 }
 
@@ -234,6 +236,13 @@ int main(void)
             free(data);
         } else if (!strcmp(kind, "held"))
             nodes[find(a)].held++;
+        else if (!strcmp(kind, "pinned"))
+            nodes[find(a)].pinned = TRUE;
+        else if (!strcmp(kind, "attr")) {
+            nodes[find(a)].prot = atol(b);
+            if (c)
+                strncpy(nodes[find(a)].comment, c, sizeof(nodes[0].comment) - 1);
+        }
         else if (!strcmp(kind, "reborn")) {
             UBYTE *data = unhex(b ? b : "", &n);
             strncpy(reborn, a, sizeof(reborn) - 1);
@@ -265,25 +274,28 @@ int main(void)
         } else if (!strcmp(kind, "op")) {
             UWORD alen = (UWORD)strlen(b), clen = c ? (UWORD)strlen(c) : 0;
             BOOL w = !strcmp(a, "write") || !strcmp(a, "append") || !strcmp(a, "packed");
+            BOOL at = !strcmp(a, "appendat") || !strcmp(a, "appendatz");  /* name offset hex [count] */
 
             ran = TRUE;
             if (w)
                 body = unhex(c ? c : "", &blen);
+            if (at)
+                body = unhex(d ? d : "", &blen);
             strncpy(second.name, b, sizeof(second.name) - 1);
             in = malloc(alen + clen + blen + 1);
             memcpy(in, b, alen);
-            if (!strcmp(a, "rename"))
+            if (!strcmp(a, "rename") || !strcmp(a, "publish"))
                 memcpy(in + alen, c, clen);
             else
                 clen = 0;
-            if (w)
+            if (w || at)
                 memcpy(in + alen, body, blen);
             l.in = in;
             l.len = alen + clen + blen < cut ? alen + clen + blen : cut;
             if (w)
                 alive = c_write(&l, !strcmp(a, "append"), !strcmp(a, "packed"), alen, blen);
             else if (!strcmp(a, "read"))
-                alive = c_read(&l, alen, c ? strtoul(c, NULL, 10) : 0);
+                alive = c_read(&l, alen, c ? strtoul(c, NULL, 10) : 0, d ? strtoul(d, NULL, 10) : ~0UL);
             else if (!strcmp(a, "checksum"))
                 alive = c_path_cmd(&l, CMD_CHECKSUM, alen);
             else if (!strcmp(a, "delete"))
@@ -292,6 +304,12 @@ int main(void)
                 alive = c_path_cmd(&l, CMD_MAKEDIR, alen);
             else if (!strcmp(a, "rename"))
                 alive = c_rename(&l, alen, clen);
+            else if (!strcmp(a, "publish"))
+                alive = c_publish(&l, alen, clen);
+            else if (!strcmp(a, "appendat"))
+                alive = c_append_at(&l, alen, strtoul(c, NULL, 10), (UWORD)blen, FALSE);
+            else if (!strcmp(a, "appendatz"))  /* the body is 2 length bytes and a deflate stream */
+                alive = c_append_at(&l, alen, strtoul(c, NULL, 10), (UWORD)strtoul(strtok(NULL, " "), NULL, 10), TRUE);
             else {
                 fprintf(stderr, "no op %s\n", a);
                 return 7;

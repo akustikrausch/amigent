@@ -29,7 +29,7 @@ import webbrowser
 import zlib
 from pathlib import Path
 
-from . import __version__, capture, copyplan, display, files, machines, memory, noos, notices, pace, pack, roster, tls, update
+from . import __version__, capture, copyplan, display, files, machines, memory, noos, notices, pace, pack, roster, tls, transfer, update
 from .amigactl import AmigaError, join_path
 from .amigentd import COLOURS, Amigentd, reset_chord
 from .channel import AUDIO, LOADED_PROTOCOL, NEWEST_PROTOCOL, Commands, audio_uses_tls, pc_outdated
@@ -1205,6 +1205,8 @@ class Viewer:
         part = _join(_parent(path), f"amigent-{job['id']}.part")
         keep = False  # the old file went: the part is the only whole copy now
         paced = paced or self._ctl
+        if len(data) >= files.STAGE_FROM and self._staged(path, data, crc, job, paced, advance, started):
+            return
         try:
             done = 0
             while True:
@@ -1250,6 +1252,31 @@ class Viewer:
             self.event("upload", state="failed", error=said, **job)
             if started is not None and time.monotonic() - started >= LONG_COPY:
                 self._notice("copy", f"copying {path} failed: {said}")
+
+    def _staged(self, path, data, crc, job, paced, advance, started) -> bool:
+        """A big file through amigentd's staging folder, checked before it replaces
+        the old one (amigentd with "publish"). False: this amigentd can't, go as before."""
+        ch = self._ctl(lambda: files.channel_of(self.ctl))
+        if ch is None or not self._ctl(lambda: transfer.can_stage(ch)):
+            return False
+        sent = [0]
+
+        def progress(done):
+            if advance:
+                advance(done - sent[0])
+            sent[0] = done
+            self.event("upload", state="sending", done=done, **job)
+
+        try:
+            warning = transfer.send(ch, io.BytesIO(data), path, len(data), crc, progress, paced)
+            self.event("upload", state="done", done=len(data), warning=warning, **job)
+            if started is not None and time.monotonic() - started >= LONG_COPY:
+                self._notice("copy", f"{path} copied")
+        except (AmigaError, OSError) as e:
+            self.event("upload", state="failed", error=str(e), **job)
+            if started is not None and time.monotonic() - started >= LONG_COPY:
+                self._notice("copy", f"copying {path} failed: {e}")
+        return True
 
     def _drop(self, part: str) -> str:
         """Delete what is left of an upload; '' or where it stays."""

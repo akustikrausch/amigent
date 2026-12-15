@@ -40,7 +40,9 @@ FIRST = ("static BOOL c_ok(", "static BOOL c_fail(", "static BOOL c_fault(", "st
 FILEWAIT = ("/* ---- file work with a time limit", "static BOOL c_dir(")
 COMMANDS = ("static BOOL c_read(", "static BOOL is_dir(", "static LONG copy_over(",
             "static BOOL c_fault_kept(", "static BOOL c_hung_kept(", "static BOOL c_write(",
-            "static BOOL c_checksum(", "static BOOL c_path_cmd(", "static BOOL c_rename(")
+            "static BOOL c_checksum(", "static BOOL c_path_cmd(", "static BOOL c_rename(",
+            "static LONG append_at(", "static BOOL c_append_at(", "static LONG publish_file(",
+            "static BOOL c_publish(")
 
 TARGET = "Work:d/target"
 CHUNK = 1024  # as the prelude sets it: pieces of a write

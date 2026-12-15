@@ -51,6 +51,10 @@ typedef long BPTR;
 #define ERROR_SEEK_ERROR 219
 #define ERROR_NO_MORE_ENTRIES 232
 #define ERROR_HUNG 0x7F01
+#define ERROR_BAD_NUMBER 115
+#define ERROR_WRITE_PROTECTED 214
+#define FIBF_DELETE (1 << 0)
+#define FIBF_WRITE (1 << 2)
 
 /* ---- what FILEWAIT's helpers need: a channel, its task, signals, a clock --- */
 
@@ -100,6 +104,8 @@ enum {
     CMD_CHANNEL = 20, CMD_EXEC, CMD_READ_FILE, CMD_WRITE_FILE, CMD_DIR, CMD_STAT, CMD_DELETE,
     CMD_RENAME, CMD_MAKEDIR, CMD_CHECKSUM
 };
+#define CMD_PUBLISH 50
+#define CMD_APPEND_AT 51
 
 struct DateStamp { LONG ds_Days, ds_Minute, ds_Tick; };
 struct FileInfoBlock {
@@ -108,6 +114,7 @@ struct FileInfoBlock {
     LONG fib_Protection;
     LONG fib_Size;
     struct DateStamp fib_Date;
+    char fib_Comment[80];
 };
 
 static void *AllocVec(ULONG n, ULONG f) { return f & MEMF_CLEAR ? calloc(1, n ? n : 1) : malloc(n ? n : 1); }
@@ -186,6 +193,9 @@ struct node {
     LONG locks;       /* handles and locks of ours */
     LONG held;        /* somebody else's shared lock: it can't go */
     BOOL newfile;     /* open with MODE_NEWFILE: exclusive */
+    BOOL pinned;      /* somebody keeps it so it can't be renamed either */
+    LONG prot;        /* protection bits */
+    char comment[80];
 };
 
 struct handle {
@@ -537,7 +547,42 @@ static LONG Rename(const char *from, const char *to)
         ioerr = err;
         return FALSE;
     }
+    if (nodes[n].pinned) {
+        ioerr = ERROR_OBJECT_IN_USE;
+        return FALSE;
+    }
     strncpy(nodes[n].name, to, sizeof(nodes[n].name) - 1);
+    if (reborn[0] && same(reborn, from)) {  /* the name went: somebody writes it again at once */
+        n = make(reborn, FALSE);
+        put(n, 0, reborn_data, reborn_len);
+        reborn[0] = 0;
+    }
+    return TRUE;
+}
+
+static LONG SetComment(const char *name, const char *comment)
+{
+    LONG n = find(name);
+
+    calls++;
+    if (n < 0) {
+        ioerr = ERROR_OBJECT_NOT_FOUND;
+        return FALSE;
+    }
+    strncpy(nodes[n].comment, comment, sizeof(nodes[n].comment) - 1);
+    return TRUE;
+}
+
+static LONG SetProtection(const char *name, LONG bits)
+{
+    LONG n = find(name);
+
+    calls++;
+    if (n < 0) {
+        ioerr = ERROR_OBJECT_NOT_FOUND;
+        return FALSE;
+    }
+    nodes[n].prot = bits;
     return TRUE;
 }
 
@@ -579,6 +624,8 @@ static void fib_of(LONG n, struct FileInfoBlock *fib)
     strncpy(fib->fib_FileName, base, sizeof(fib->fib_FileName) - 1);
     fib->fib_DirEntryType = nodes[n].dir ? 2 : -3;
     fib->fib_Size = nodes[n].dir ? 0 : (LONG)nodes[n].len;
+    fib->fib_Protection = nodes[n].prot;
+    strncpy(fib->fib_Comment, nodes[n].comment, sizeof(fib->fib_Comment) - 1);
 }
 
 static LONG Examine(BPTR lock, struct FileInfoBlock *fib)

@@ -620,7 +620,7 @@ else.
 | nr | command | arg | fields | payload | success returns |
 |---|---|---|---|---|---|
 | 21 | EXEC | | x = command length, y = directory length, w = timeout in seconds, 0 = none | command, directory | `i32 return code`, `u32 length`, output |
-| 22 | READ | 1 = from w/h (1.3.0, `readfrom=1` in SYSINFO) | x = path length, w/h = first byte high/low | path | `u32 size` (what follows), data |
+| 22 | READ | 1 = from w/h (1.3.0, `readfrom=1` in SYSINFO); 2 = from w/h, at most y bytes (1.9.0, `readrange=1`) | x = path length, w/h = first byte high/low, y = most bytes (arg 2) | path | `u32 size` (what follows), data |
 | 23 | WRITE | 1 = append | x = path length, w/h = size high/low | path, data | |
 | 24 | DIR | | x = path length | path | text |
 | 25 | STAT | | x = path length | path | text |
@@ -649,6 +649,8 @@ else.
 | 47 | QUIET | | y = seconds, 0 to end | | amigent-monitor draws nothing meanwhile |
 | 48 | EMU68 | 0 all, 2 counters, 1 set | x = payload length (for 1) | for 1: register, value, mask as three `u32` each | text, see [emu68](#emu68) (amigentd 1.5.0, `emu68` in SYSINFO) |
 | 49 | AUDIO | 0 one shot, 1 stream, 2 stop | y = milliseconds, at most 200, for a one shot | | Apollo build on ApolloOS or a 68080 only (`audio=49` in SYSINFO), see the GUIDE's Apollo section. One shot: status, `u32 rate`, `u32 length`, s16le stereo. A stream pushes the same 8-byte headers until length `0xffffffff`. |
+| 50 | PUBLISH | | x = staging path length, y = target path length | both paths | status; see [ranged reads and verified file replacement](#ranged-reads-and-verified-file-replacement) (1.9.0, `publish=1` in SYSINFO) |
+| 51 | APPEND_AT | 2 = packed (`appendpack=1`) | x = path length, y = data length, w/h = expected offset high/low | path, data | status; see [ranged reads and verified file replacement](#ranged-reads-and-verified-file-replacement) (1.9.0, `appendat=1` in SYSINFO) |
 | 52 | DEVICES | bit 0: also try units 0-7 | | | text, see [disks](#disks) (amigentd 1.7.0, `disks` in SYSINFO, only with `ALLOWDISKS`) |
 | 53 | RAWREAD | | x = name length, y = unit | `<offset hex> <length hex> <device>` | `u32 length`, the bytes, `u32 CRC-32`, `u32 Adler-32`; see [disks](#disks) |
 | 54 | BLOCKSUM | | x = name length, y = unit, w/h = group size high/low | as RAWREAD | `u32 length`, 8 bytes per group; see [disks](#disks) |
@@ -1405,3 +1407,41 @@ the greeting. The updater checks both challenge and key-required flag
 before sending credentials. It connects to the existing peer address
 with the machine's existing TLS policy. SYSINFO returns `trial=<challenge>`.
 A regular client should close a trial connection before authentication.
+
+### Ranged reads and verified file replacement
+
+Protocol 6 daemons advertise these extensions individually through SYSINFO.
+Clients must check the flags on each new connection. All offsets are unsigned
+and all multi-byte integers use network byte order.
+
+| Flag | Request | Successful reply |
+| --- | --- | --- |
+| `readrange=1` | READ (22), arg 2, x path length, y maximum bytes, w:h starting byte | A normal READ blob, shortened at EOF |
+| `appendat=1` | APPEND_AT (51), x path length, y data length, w:h expected offset, followed by path and raw data | Status only |
+| `publish=1` | PUBLISH (50), x staging path length, y destination path length, followed by both paths | Status only |
+
+With `appendpack=1`, APPEND_AT also accepts arg 2. The path is followed by a
+16-bit compressed length and a raw DEFLATE stream. The offset and uncompressed
+length keep their usual meaning. Other daemons receive raw blocks.
+
+APPEND_AT accepts at most 65535 bytes. If a previous attempt wrote some or all
+of the block, it compares that prefix before appending the remaining bytes.
+A gap, conflicting prefix, or existing tail beyond the block fails. These
+requests and PUBLISH are serialized with each other. READ and APPEND_AT
+support files up to 4294967295 bytes on handlers exposing that size.
+
+Create a private scratch directory on the destination volume and upload into
+a file inside it. Read back a block after a resend and verify the final size
+and CRC-32 before PUBLISH. Keep enough free space for the staged file while
+the original still exists. PUBLISH preserves protection bits and file comments.
+It renames the old file to the staging path with `.old` appended, then renames
+the staged file into place. A failed second rename triggers restoration.
+When the target cannot be replaced by rename (a program keeps it open, or a
+handler that watches it brings it straight back, such as `ENV:Sys/ahi.prefs`
+while AHI runs), PUBLISH copies the staged file into the target in place, as
+WRITE does, and deletes the staged file. A leftover `.old` file prevents another
+publish from overwriting the recovery copy; the uploader deletes it when the
+staged file is gone and the target is there, since that publish went through. If interrupted, inspect the scratch directory and destination before
+removing either. Filesystem durability across a power loss depends on the
+handler. If the new file is in place but the backup cannot be deleted,
+PUBLISH succeeds. The uploader reports the remaining directory as a warning.
