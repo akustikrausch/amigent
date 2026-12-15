@@ -17,6 +17,8 @@ Versions follow [semver](https://semver.org). The number lives in
 - `amiga_play_mod` plays a MOD from the Amiga's disk in a running HippoPlayer and says
   "playing" only when the player itself reports that it plays this very file. It never
   stops another track and saves no playlist.
+- `amiga_opus` drives a running Directory Opus 5 through its ARexx port instead of the
+  mouse: list and open windows, read a drawer, select entries, run commands such as Copy.
 - An agent whose turn was taken over is told to look who has control before it goes on.
 - The remote desktop and the overview of several Amigas say that a file is too large
   before they send it, and a refused upload now reaches the page with its reason

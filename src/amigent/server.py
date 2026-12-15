@@ -29,7 +29,7 @@ from . import aminet, copper, files, install, inventory, locks, machines, notes,
 from . import __version__
 from . import gdb, journal, memory, net, probes, safety, secret, system, tls, update, uptime, watch
 from . import capture, copyplan, display, emu68net, flight, hangs, noos, notices, pace, serial_log
-from . import blackbox, diskimage, disks, modplay, trail, turns
+from . import blackbox, diskimage, disks, modplay, opus, trail, turns
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
 from .errors import AmigaError
@@ -3741,6 +3741,35 @@ exit 0
         return (f"job {number} still sampling; amiga_job_output({number}) shows what it has, "
                 f"amiga_break(job={number}) stops it{load}")
     return said + load
+
+
+@mcp.tool()
+def amiga_opus(action: str = "windows", window: str = "", path: str = "", names: list[str] | None = None,
+               on: bool = True, command: str = "", dest: str = "", wait: int = 60) -> str:
+    """Drive a running Directory Opus 5 through its ARexx port instead of clicking.
+
+    action windows (the default): the open file windows with their number, path,
+    entries, and which is source or destination; a busy one is missing. open: a new window on path.
+    read: show path in window. list: the entries of window, * marks selected
+    ones. select: names in window, ['*'] for all; on=False deselects. command:
+    an Opus command on what is selected in window, dest is the other window's
+    number, e.g. command='Copy'. close: close window.
+
+    Meant for working in the windows the user sees; to copy or list files
+    without Opus, amiga_exec and amiga_list are simpler. Opus may ask before it
+    overwrites or deletes: after wait seconds the answer says so. Needs RexxMast.
+    """
+    script = opus.script(action, window, path, names, on, command, dest)
+    name = f"RAM:amigent-opus-{os.urandom(4).hex()}.rexx"
+    _with_ctl(lambda: _session().ctl.write_file(name, script.encode("iso-8859-1")))
+    number = _start_job(f"rx {name}\nDelete {name} QUIET", f"Opus: {action} {command or path}".strip())
+    said = _wait_job(number, max(1, min(int(wait), 3600)))
+    if said is None:
+        return (f"job {number} still waits for Opus. It may be asking something: amiga_screen_text shows it. "
+                f"amiga_job_output({number}) has the answer afterwards")
+    # many short calls in a row: don't leave six small files in RAM: for each
+    _with_ctl(lambda: _session().ctl.exec(f"Delete >NIL: {JOB_BASE}{number}.#? QUIET"))
+    return said
 
 
 @mcp.tool()
