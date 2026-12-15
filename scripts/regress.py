@@ -27,6 +27,9 @@ Exit code 0 when nothing failed. What it learned over earlier releases:
   every new window back: the hold check uses a held right button instead;
 - typing ahead of a busy Shell is fine, it waits in the type-ahead;
 - after a crash amiga_status tells the restart; run it again after a power cycle;
+- from 1.9.0: with a pinned certificate, the tls check opens up to six encrypted
+  connections at once and sends a broken handshake; release builds must pass it,
+  the native AmigaOS 4 build included (AmiSSL 5 needed there);
 - from 1.3.0: text first, pictures when the text says it is not enough; packing
   pays only when the Amiga packs faster than its line carries, so it is
   forced both ways here and must give the same bytes.
@@ -694,6 +697,60 @@ class Run:
         assert "into" in said, said
         return said[:140]
 
+    def tls(self):
+        """Encrypted connections: several at once, then a broken handshake, then one more.
+
+        amigentd makes each connection's SSL object in its own process (1.9.0); a
+        failed handshake must leave the listener working and, from 1.9.0, its
+        reason in T:amigent-tls.err."""
+        import socket
+        import ssl
+        from concurrent.futures import ThreadPoolExecutor
+
+        from amigent import tls
+        from amigent.channel import AmigaChannel
+        host, port = self.session.ctl.host, self.args.port
+        if not tls.wanted(host):
+            return "skip: no certificate pinned for this Amiga, the commands go in plain"
+
+        def one(_):
+            channel = AmigaChannel(host, port, 60)
+            try:
+                channel.connect()
+                assert isinstance(channel._sock, ssl.SSLSocket), "the connection is not encrypted"
+                assert channel.sysinfo().get("chip_total"), "no SYSINFO over TLS"
+                return channel._sock.version()
+            finally:
+                channel.close()
+
+        versions = set()
+        for together in (1, 3, 6):
+            with ThreadPoolExecutor(together) as pool:
+                versions |= set(pool.map(one, range(together)))
+        err = "T:amigent-tls.err"
+        there_before = err in self.s.amiga_list("T:")
+        address = tls.roster.address(host)
+        with socket.create_connection((address, port + 1), 20) as raw:
+            raw.settimeout(20)
+            raw.sendall(b"GET / HTTP/1.0\r\n\r\n")  # no TLS at all: the handshake must fail
+            try:
+                while raw.recv(4096):
+                    pass
+            except OSError:
+                pass  # a reset is a fine answer to rubbish
+        after = one(0)
+        detail = f"{', '.join(sorted(versions))}: 1, 3 and 6 at once, then rubbish refused, then {after} again"
+        if there_before:
+            return detail + f"; {err} was already there, left alone"
+        where = self.s._with_ctl(lambda: self.session.ctl.sysinfo()).get("self", "") or "C:amigentd"
+        said = self.s.amiga_exec(f'Version "{where}"')
+        if "amigentd 1." in said and tuple(int(x) for x in said.split("amigentd ")[1].split()[0].split(".")[:2]) < (1, 9):
+            return detail + f"; amigentd before 1.9.0 keeps no {err}"
+        why = self.s.amiga_read_text(err)
+        self.s.amiga_delete(err)
+        assert "ssl=" in why, f"{err}: {why!r}"
+        return detail + f"; {err}: {why.strip()[:60]}"
+
     def pointer(self):
         if not self.args.pointer:
             return "skip: no --pointer test program given"
@@ -708,7 +765,7 @@ class Run:
 ORDER = ["status", "version", "exec", "missing_volume", "job", "live_output", "loaded", "memory",
          "journal", "tasks", "trace", "probes", "state", "gurus", "screen_diff", "emulator", "files", "screen", "open_shell",
          "drag_measure", "typing", "ui", "hold", "arexx", "screen_text", "monitor_text", "wait", "steps", "packing", "tree",
-         "install_undo", "debug", "clipboard", "notes", "aminet", "pause", "takeover", "pointer",
+         "install_undo", "debug", "clipboard", "notes", "aminet", "pause", "takeover", "tls", "pointer",
          "close_shell"]
 
 
