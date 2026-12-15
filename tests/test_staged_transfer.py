@@ -262,3 +262,147 @@ def test_small_downloads_pipeline_data_and_crc(connection, tmp_path, monkeypatch
     assert [22, 22, 22, 29, 29, 29] in batches
     assert (tmp_path / "out/c").read_bytes() == b"c"
 
+
+def test_resume_with_a_changed_source_starts_over(connection, monkeypatch):
+    ch, fake = connection
+    first = b"a" * transfer.STAGE_BLOCK + b"last"
+    write = ch.append_at
+
+    def disconnect(stage, offset, block):
+        if offset:
+            raise ConnectionResetError("network down")
+        write(stage, offset, block)
+
+    monkeypatch.setattr(ch, "append_at", disconnect)
+    with pytest.raises(ConnectionResetError):
+        transfer.send(ch, io.BytesIO(first), "RAM:out", len(first), zlib.crc32(first))
+    ch.close()
+    changed = b"b" * transfer.STAGE_BLOCK + b"last"
+    fresh = AmigaChannel(ch.host, ch.port, key="")
+    offsets = []
+    append = fresh.append_at
+
+    def record(stage, offset, block):
+        offsets.append(offset)
+        append(stage, offset, block)
+
+    monkeypatch.setattr(fresh, "append_at", record)
+    try:
+        transfer.send(fresh, io.BytesIO(changed), "RAM:out", len(changed), zlib.crc32(changed))
+    finally:
+        fresh.close()
+    assert offsets[0] == 0  # the staged prefix was another file's: not used
+    assert fake.files == {"RAM:out": changed} and not fake.dirs
+
+
+def test_a_backup_left_by_a_finished_publish_does_not_block_the_next(connection, monkeypatch):
+    ch, fake = connection
+    fake.add("RAM:out", b"previous")
+    publish = ch.publish
+
+    def busy_backup(stage, target):
+        fake.add(stage + ".old", fake.files[target])
+        publish(stage, target)
+
+    monkeypatch.setattr(ch, "publish", busy_backup)
+    assert "Published successfully" in transfer.send(ch, io.BytesIO(b"new"), "RAM:out", 3, zlib.crc32(b"new"))
+    monkeypatch.setattr(ch, "publish", publish)
+    # the program let go of the old file: a different upload to the same target goes through
+    assert transfer.send(ch, io.BytesIO(b"newer"), "RAM:out", 5, zlib.crc32(b"newer")) == ""
+    assert fake.files == {"RAM:out": b"newer"} and not fake.dirs
+
+
+def test_a_backup_next_to_a_staged_file_still_stops(connection, monkeypatch):
+    ch, fake = connection
+    fake.add("RAM:out", b"previous")
+
+    def interrupted(stage, target):  # the old one moved aside, the new one not in place yet
+        fake.add(stage + ".old", fake.files.pop(target))
+        raise ConnectionResetError("gone")
+
+    monkeypatch.setattr(ch, "publish", interrupted)
+    monkeypatch.setattr(transfer, "_retry", lambda c, op: op(False))
+    with pytest.raises(ConnectionResetError):
+        transfer.send(ch, io.BytesIO(b"new"), "RAM:out", 3, zlib.crc32(b"new"))
+    with pytest.raises(AmigaError, match="recovery copy"):
+        transfer.send(ch, io.BytesIO(b"newer"), "RAM:out", 5, zlib.crc32(b"newer"))
+    assert b"previous" in fake.files.values() and b"new" in fake.files.values()
+
+
+def test_trees_of_small_files_go_in_one_batch(connection, tmp_path):
+    ch, fake = connection
+    src = tmp_path / "tree"
+    src.mkdir()
+    for i in range(20):
+        (src / f"f{i}").write_bytes(b"small %d" % i)
+    files.put(ch, src, "RAM:tree")
+    assert fake.counts.get(23) == 20 and not fake.counts.get(51)  # WRITEs, no APPEND_AT
+    assert fake.files["RAM:tree/f7"] == b"small 7"
+
+
+@pytest.mark.parametrize("way", ["put", "get"])
+def test_a_dead_line_stops_a_tree_at_once(connection, tmp_path, monkeypatch, way):
+    ch, fake = connection
+    big = b"z" * (files.STAGE_FROM + 1)
+    tried = []
+
+    def gone(*args, **kw):
+        tried.append(args[1] if way == "get" else args[2])
+        raise AmigaError("cannot reach amigentd")  # no code: the line is gone
+
+    if way == "put":
+        src = tmp_path / "tree"
+        src.mkdir()
+        for name in ("a", "b", "c"):
+            (src / name).write_bytes(big)
+        monkeypatch.setattr(transfer, "send", gone)
+        with pytest.raises(AmigaError, match="cannot reach"):
+            files.put(ch, src, "RAM:tree")
+    else:
+        fake.dirs.add("RAM:tree")
+        for name in ("a", "b", "c"):
+            fake.add("RAM:tree/" + name, big)
+        monkeypatch.setattr(transfer, "receive", gone)
+        with pytest.raises(AmigaError, match="cannot reach"):
+            files.get(ch, "RAM:tree", tmp_path / "out")
+    assert len(tried) == 1
+
+
+def test_a_file_that_grows_during_the_download_comes_as_it_was(connection, tmp_path, monkeypatch):
+    ch, fake = connection
+    data = bytes(range(256)) * 400
+    fake.add("RAM:log", data)
+    read = ch.read_range
+
+    def growing(path, offset, length):
+        block = read(path, offset, length)
+        fake.files["RAM:log"] += b"more lines\n"
+        return block
+
+    monkeypatch.setattr(ch, "read_range", growing)
+    output = tmp_path / "log"
+    assert files.get(ch, "RAM:log", output).startswith(f"saved {len(data)} bytes")
+    assert output.read_bytes() == data
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "umask") or __import__("os").name == "nt",
+                    reason="POSIX modes and links")
+@pytest.mark.parametrize("size", [6, 70000])
+def test_downloads_get_the_usual_mode_and_follow_a_link(connection, tmp_path, size):
+    import os
+
+    ch, fake = connection
+    fake.add("RAM:in", (b"source" * 12000)[:size])
+    mask = os.umask(0o022)
+    os.umask(mask)
+    new = tmp_path / "new"
+    files.get(ch, "RAM:in", new)
+    assert new.stat().st_mode & 0o777 == 0o666 & ~mask
+    real = tmp_path / "real"
+    real.write_bytes(b"old")
+    real.chmod(0o640)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    files.get(ch, "RAM:in", link)
+    assert link.is_symlink() and real.read_bytes() == fake.files["RAM:in"]
+    assert real.stat().st_mode & 0o777 == 0o640

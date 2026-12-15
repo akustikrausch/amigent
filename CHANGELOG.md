@@ -29,6 +29,17 @@ Versions follow [semver](https://semver.org). The number lives in
 - amigentd: several encrypted connections at once no longer push each other out on a
   slow machine. Up to 12 connections may wait to say what they are (before: 4), and an
   encrypted connection waits up to 5 s for the service to take it on.
+- Verified file transfers (thanks to reinauer, #54): from 256 KB on, a file goes to
+  the Amiga into a scratch folder next to its target, is checked by size and CRC-32,
+  and only then replaces the old file, which keeps its protection bits and comment.
+  A dropped line or a restart goes on from the checked part; a block sent again is
+  never appended twice. When the old file can't be moved (in use, or a program that
+  watches it brings it straight back), the new content goes into it in place, as a
+  normal write does. Smaller files still go together in one batch. A download keeps
+  the old local file until the new one is complete and checked; a file that grows
+  meanwhile comes as it was. amigentd: PUBLISH (50), APPEND_AT (51) and READ with a
+  range, see PROTOCOL.md. `amiga_read_text` and `amiga_write_text` take base64 and a
+  range or an expected offset.
 - amigentd needs AmiSSL 5. AmiSSL 6 started a new interface; with AmiSSL 6 installed,
   install AmiSSL 5.27 as well, the two live side by side. The docs and the message for
   a closed encrypted port say so.
