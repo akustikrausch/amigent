@@ -256,6 +256,10 @@ const SSL_METHOD *TLS_server_method(void)
     return (const SSL_METHOD *)1;
 }
 
+/* Two pumps may end at the same moment: the counts here are the stub's own
+ * (AmiSSL keeps its references safely itself), so they are taken under a lock. */
+static pthread_mutex_t refs_mu = PTHREAD_MUTEX_INITIALIZER;
+
 SSL_CTX *SSL_CTX_new(const SSL_METHOD *meth)
 {
     struct Ctx *ctx = calloc(1, sizeof(*ctx));
@@ -273,9 +277,11 @@ void SSL_CTX_free(SSL_CTX *c)
 {
     struct Ctx *ctx = (struct Ctx *)c;
 
+    pthread_mutex_lock(&refs_mu);
     ctx->listener_refs--;
     if (ctx->listener_refs <= 0 && ctx->ssl_refs <= 0)
         ctx->freed = 1;
+    pthread_mutex_unlock(&refs_mu);
 }
 
 int SSL_CTX_use_certificate_chain_file(SSL_CTX *c, const char *file)
@@ -320,7 +326,9 @@ SSL *SSL_new(SSL_CTX *c)
     ssl = calloc(1, sizeof(*ssl));
     ssl->ctx = ctx;
     ssl->born = current;
+    pthread_mutex_lock(&refs_mu);
     ctx->ssl_refs++;
+    pthread_mutex_unlock(&refs_mu);
     return (SSL *)ssl;
 }
 
@@ -330,11 +338,13 @@ void SSL_free(SSL *s)
 
     if (current != ssl->born)
         same_task = 0;
+    pthread_mutex_lock(&refs_mu);
     ssl->ctx->ssl_refs--;
     if (ssl->ctx->listener_refs <= 0 && ssl->ctx->ssl_refs <= 0)
         ssl->ctx->freed = 1;
-    free(ssl);
     lives++;
+    pthread_mutex_unlock(&refs_mu);
+    free(ssl);
 }
 
 int SSL_set_fd(SSL *s, int fd)
