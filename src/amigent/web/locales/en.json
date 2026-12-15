@@ -250,6 +250,8 @@
  "st_ping": "Ping",
  "st_lag": "Response",
  "st_lag_title": "From a click or key to the next change on the screen",
+ "st_fps": "Updates",
+ "st_fps_title": "How often a second the picture is redrawn while something moves",
  "colour_title": "Colours on graphics card screens",
  "colour_menu": "Picture colours",
  "colour_auto": "Automatic",

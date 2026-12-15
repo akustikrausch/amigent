@@ -251,6 +251,8 @@
  "st_ping": "Ping",
  "st_lag": "Odezva",
  "st_lag_title": "Od kliknutí nebo klávesy po další změnu obrazu",
+ "st_fps": "Překreslení",
+ "st_fps_title": "Kolikrát za sekundu se obraz překreslí, dokud se něco hýbe",
  "colour_title": "Barvy na obrazovkách grafické karty",
  "colour_menu": "Barvy obrazu",
  "colour_auto": "Automaticky",

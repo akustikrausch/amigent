@@ -251,6 +251,8 @@
  "st_ping": "Ping",
  "st_lag": "Risposta",
  "st_lag_title": "Dal clic o dal tasto al prossimo cambiamento sullo schermo",
+ "st_fps": "Aggiornamenti",
+ "st_fps_title": "Quante volte al secondo l'immagine viene ridisegnata mentre qualcosa si muove",
  "colour_title": "Colori sugli schermi della scheda grafica",
  "colour_menu": "Colori dell'immagine",
  "colour_auto": "Automatico",

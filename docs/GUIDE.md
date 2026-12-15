@@ -850,8 +850,9 @@ text follow the documentation and WarpOS 4.0; reports from owners are welcome.
   as the Amiga keys), screenshot as PNG, and *Restart Amiga…* in the ⋯ menu,
   which writes pending data to disk first. Light and dark appearance follow the
   system or are set in the ⋯ menu. The status bar shows screen size, link speed,
-  ping, the response (from a click or key to the next change on the screen) and
-  free memory; a click opens *About → Connection*.
+  ping, the response (from a click or key until the next change is on the screen),
+  free memory and, while something moves, how often a second the picture is redrawn;
+  a click opens *About → Connection*.
 - **Pause the picture.** *Pause the picture* in the ⋯ menu stops the Amiga
   reading its screen for 1, 5 or 15 minutes, so a test, a benchmark or a demo
   has the CPU and the chip bus to itself. The window keeps the last picture and

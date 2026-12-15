@@ -250,6 +250,8 @@
  "st_ping": "Ping",
  "st_lag": "Tepki",
  "st_lag_title": "Tıklamadan veya tuştan ekrandaki bir sonraki değişikliğe kadar",
+ "st_fps": "Güncelleme",
+ "st_fps_title": "Bir şey hareket ederken görüntünün saniyede kaç kez yeniden çizildiği",
  "colour_title": "Grafik kartı ekranlarında renkler",
  "colour_menu": "Görüntü renkleri",
  "colour_auto": "Otomatik",

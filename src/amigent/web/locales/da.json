@@ -251,6 +251,8 @@
  "st_ping": "Ping",
  "st_lag": "Respons",
  "st_lag_title": "Fra klik eller tast til næste ændring på skærmen",
+ "st_fps": "Opdateringer",
+ "st_fps_title": "Hvor ofte i sekundet billedet tegnes igen, mens noget bevæger sig",
  "colour_title": "Farver på grafikkortskærme",
  "colour_menu": "Billedfarver",
  "colour_auto": "Automatisk",

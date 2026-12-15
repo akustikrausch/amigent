@@ -513,6 +513,7 @@
         break;
       case "stats":
         stats = m;
+        response.ping(m.rtt);
         paintColour(m.picture);
         $("st-size").textContent = `${m.w}×${m.h}`;
         $("about-screen").textContent = `${m.w} × ${m.h}`;
@@ -548,60 +549,71 @@
   // asynchronously, so everything after it waits for it.
   let drawing = Promise.resolve();
 
-  // Response: from a click or a key press to the next picture change, as a hand
-  // feels it (link, Amiga and drawing together). A press that changes nothing
-  // within LAG_GIVE_UP is not counted.
-  const LAG_GIVE_UP = 3000;
-  let lagFrom = 0;
-  let lagShown = 0;
+  // The status bar's response time and picture changes a second (live.js). Both count what
+  // an animation frame really showed; a hidden page shows nothing and counts nothing.
+  const response = new window.amigentLive.ResponseMeter();
+  const changes = new window.amigentLive.ChangeRate();
+  let shownFrame = 0;
+  let rateTimer = 0;
 
-  function inputSent() {
-    if (!lagFrom) lagFrom = performance.now();
+  function inputSent(event) {
+    response.input(event.timeStamp);
   }
 
-  function pictureCame() {
-    if (!lagFrom) return;
-    const ms = performance.now() - lagFrom;
-    lagFrom = 0;
-    if (ms > LAG_GIVE_UP) return;
-    lagShown = lagShown ? lagShown * 0.6 + ms * 0.4 : ms;
-    $("st-lag").textContent = `${lagShown.toFixed(0)} ms`;
-    $("st-lag-box").hidden = false;
+  function pictureDrawn() {
+    response.picture(performance.now());
+    if (!shownFrame) shownFrame = requestAnimationFrame(pictureShown);
+  }
+
+  function pictureShown() {
+    shownFrame = 0;
+    const now = performance.now();
+    changes.frame(now);
+    const ms = response.frame(now);
+    if (ms) {
+      $("st-lag").textContent = `${ms.toFixed(0)} ms`;
+      $("st-lag-box").hidden = false;
+    }
+    landDrag();
+    if (!rateTimer) rateTimer = setInterval(paintRate, 500);
+  }
+
+  function paintRate() {
+    const n = changes.rate(performance.now());
+    if (n) $("st-fps").textContent = `${n}/s`;
+    $("st-fps-box").hidden = !n;
+    if (!n && !changes.frames.length) {
+      clearInterval(rateTimer);
+      rateTimer = 0;
+    }
   }
 
   function onBinary(buffer) {
     const kind = new Uint8Array(buffer, 0, 1)[0];
-    if (kind === 1 || kind === 2 || kind === 3) {
-      pictureCame();
-      layoutStale = true;
-    }
+    if (kind === 1 || kind === 2 || kind === 3) layoutStale = true;
     if (kind === 1) {
-      drawing = drawing.then(() => drawTiles(buffer));
+      drawing = drawing.then(() => { drawTiles(buffer); pictureDrawn(); });
     } else if (kind === 3) {
-      drawing = drawing.then(() => drawPixels(buffer));
+      drawing = drawing.then(() => { drawPixels(buffer); pictureDrawn(); });
     } else if (kind === 5 && hearing && buffer.byteLength >= 5) {
       const view = new DataView(buffer);
       playPcm(view.getUint32(1), new Uint8Array(buffer, 5));
     } else if (kind === 2) {
       drawing = drawing
         .then(() => createImageBitmap(new Blob([new Uint8Array(buffer, 1)], { type: "image/png" })))
-        .then((bitmap) => ctx.drawImage(bitmap, 0, 0))
+        .then((bitmap) => { ctx.drawImage(bitmap, 0, 0); pictureDrawn(); })
         .catch(() => {});
     }
   }
 
-  // One ImageData per tile shape, reused: no garbage per tile, the collector stays in its cave.
-  const scratch = new Map();
+  // One block of memory for every region, reused and only ever grown: regions come in many
+  // shapes, and a picture buffer each would pile up.
+  let scratch = new ArrayBuffer(0);
 
   function tileImage(w, h) {
-    const key = w << 16 | h;
-    let entry = scratch.get(key);
-    if (!entry) {
-      const image = ctx.createImageData(w, h);
-      entry = { image, pixels: new Uint32Array(image.data.buffer) };
-      scratch.set(key, entry);
-    }
-    return entry;
+    const n = w * h;
+    if (scratch.byteLength < n * 4) scratch = new ArrayBuffer(n * 4);
+    return { image: new ImageData(new Uint8ClampedArray(scratch, 0, n * 4), w, h), pixels: new Uint32Array(scratch, 0, n) };
   }
 
   function drawTiles(buffer) {
@@ -626,6 +638,7 @@
         }
       }
       ctx.putImageData(image, x, y);
+      landsOn(x, y, w, h);
     }
   }
 
@@ -643,6 +656,7 @@
         pixels[i] = 0xff000000 | (bytes[at + 2] << 16) | (bytes[at + 1] << 8) | bytes[at];
       }
       ctx.putImageData(image, x, y);
+      landsOn(x, y, w, h);
     }
   }
 
@@ -782,8 +796,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
   // ---------------------------------------------------------------- mouse
 
   let holdRight = false;
-  let pendingMove = null;
-  let moveFrame = 0;
+  const moves = new window.amigentLive.MovePacer((p) => send({ t: "move", ...p }));
 
   function amigaPoint(event) {
     const r = canvas.getBoundingClientRect();
@@ -804,19 +817,21 @@ registerProcessor("amigent-pcm", AmigentPcm);
       return;
     }
     askLayout(false);
-    pendingMove = amigaPoint(event);
-    if (!moveFrame) {
-      moveFrame = requestAnimationFrame(() => {
-        moveFrame = 0;
-        if (pendingMove) send({ t: "move", ...pendingMove });
-        pendingMove = null;
-      });
-    }
+    if (!RAW_MOVES) moves.put(amigaPoint(event));
   });
+
+  // Browsers hold pointermove back until the next animation frame; where there is
+  // pointerrawupdate (Chrome, Edge), a move goes out as soon as the mouse reports it.
+  const RAW_MOVES = "onpointerrawupdate" in window;
+  if (RAW_MOVES) {
+    canvas.addEventListener("pointerrawupdate", (event) => {
+      if (!relative && !dragging) moves.put(amigaPoint(event));
+    });
+  }
 
   canvas.addEventListener("pointerdown", (event) => {
     canvas.focus();
-    pendingMove = null;
+    moves.drop();
     if (!relative && startDrag(event)) {
       event.preventDefault();
       return;
@@ -826,7 +841,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       send({ t: "move", ...amigaPoint(event) });
     }
     send({ t: "buttons", mask: buttons(event) });
-    inputSent();
+    inputSent(event);
     event.preventDefault();
   });
 
@@ -835,6 +850,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       endDrag(event);
       return;
     }
+    moves.drop();
     if (!relative) send({ t: "move", ...amigaPoint(event) });
     send({ t: "buttons", mask: buttons(event) });
   });
@@ -891,6 +907,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
     const p = amigaPoint(event);
     const hit = hitWindow(winLayout, p.x, p.y);
     if (!hit) return false;
+    if (landing) endLanding();
     dragging = { id: hit.w.id, part: hit.part, x0: p.x, y0: p.y, box: hit.w.box, min: hit.w.min, max: hit.w.max,
                  dx: 0, dy: 0, seq: layoutSeq };
     canvas.setPointerCapture(event.pointerId);
@@ -912,6 +929,11 @@ registerProcessor("amigent-pcm", AmigentPcm);
     return [dx, dy];
   }
 
+  function dragBox(d) {
+    const [x, y, w, h] = d.box;
+    return d.part === "drag" ? [x + d.dx, y + d.dy, w, h] : [x, y, w + d.dx, h + d.dy];
+  }
+
   function dragTo(event) {
     const p = amigaPoint(event);
     [dragging.dx, dragging.dy] = clampDrag(dragging, p.x - dragging.x0, p.y - dragging.y0);
@@ -919,8 +941,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
     if (!moved && $("win-outline").hidden) return;
     const r = canvas.getBoundingClientRect(), s = stage.getBoundingClientRect();
     const k = r.width / canvas.width;
-    const [x, y, w, h] = dragging.box;
-    const box = dragging.part === "drag" ? [x + dragging.dx, y + dragging.dy, w, h] : [x, y, w + dragging.dx, h + dragging.dy];
+    const box = dragBox(dragging);
     const o = $("win-outline").style;
     o.left = `${r.left - s.left + stage.scrollLeft + box[0] * k}px`;
     o.top = `${r.top - s.top + stage.scrollTop + box[1] * k}px`;
@@ -940,6 +961,35 @@ registerProcessor("amigent-pcm", AmigentPcm);
     stopDrag();
   }
 
+  // After the drop the outline stays where the window will be until the picture shows
+  // it there (or LANDING ms have passed): otherwise the window seems to jump back first.
+  const LANDING = 1000;
+  let landing = null;  // { box, hit } while a dropped window is on its way
+
+  function keepOutline(d) {
+    const mine = landing = { box: dragBox(d), hit: false };
+    $("win-outline").hidden = false;
+    $("win-outline").classList.add("landing");
+    setTimeout(() => { if (landing === mine) endLanding(); }, LANDING);
+  }
+
+  function endLanding() {
+    landing = null;
+    $("win-outline").classList.remove("landing");
+    if (!dragging) $("win-outline").hidden = true;
+  }
+
+  // a region was drawn: does it touch the place the window goes to?
+  function landsOn(x, y, w, h) {
+    if (!landing) return;
+    const [bx, by, bw, bh] = landing.box;
+    if (x < bx + bw && bx < x + w && y < by + bh && by < y + h) landing.hit = true;
+  }
+
+  function landDrag() {
+    if (landing && landing.hit) endLanding();
+  }
+
   function endDrag(event) {
     const d = dragging;
     const p = amigaPoint(event);
@@ -948,7 +998,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       send({ t: "move", x: d.x0, y: d.y0 });
       send({ t: "buttons", mask: 1 });
       send({ t: "buttons", mask: 0 });
-      inputSent();
+      inputSent(event);
       return;
     }
     if (layoutSeq > d.seq) {  // a newer layout came meanwhile: still that window, still there?
@@ -960,7 +1010,8 @@ registerProcessor("amigent-pcm", AmigentPcm);
     }
     if (d.dx || d.dy) {
       send({ t: "window_box", id: d.id, part: d.part, dx: d.dx, dy: d.dy, x: p.x, y: p.y });
-      inputSent();
+      inputSent(event);
+      keepOutline(d);
     }
     send({ t: "move", ...p });
   }
@@ -1061,7 +1112,13 @@ registerProcessor("amigent-pcm", AmigentPcm);
 
   // Games read mouse movement, not the pointer position: capture the mouse and send deltas.
   let relative = false;
-  let relX = 0, relY = 0, relFrame = 0;
+  let relX = 0, relY = 0;
+  const relMoves = new window.amigentLive.MovePacer(() => {
+    const dx = Math.round(relX), dy = Math.round(relY);
+    relX -= dx;
+    relY -= dy;
+    if (dx || dy) send({ t: "rel", dx, dy });
+  });
   // Game mode = captured mouse + direct keys; letting the mouse go (Esc) ends it.
   let gameMode = false;
   let directBefore = false;
@@ -1129,13 +1186,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
     if (!relative) return;
     relX += event.movementX;
     relY += event.movementY;
-    if (!relFrame) {
-      relFrame = requestAnimationFrame(() => {
-        relFrame = 0;
-        if (relX || relY) send({ t: "rel", dx: Math.round(relX), dy: Math.round(relY) });
-        relX = relY = 0;
-      });
-    }
+    relMoves.put(true);
   });
 
   // ---------------------------------------------------------------- keys
@@ -1254,7 +1305,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       event.preventDefault();
       if (isDown) down.add(raw); else down.delete(raw);
       send({ t: "key", code: raw, down: isDown, q: held | locked, repeat: event.repeat });
-      if (isDown && !event.repeat) inputSent();
+      if (isDown && !event.repeat) inputSent(event);
       return;
     }
 
@@ -1265,7 +1316,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
       const raw = shifted ? SHIFTED[code] : SPECIAL[code];
       const q = qualifiers(event) | (shifted ? Q.lshift : 0) | (isDown ? useSticky() : locked);
       send({ t: "key", code: raw, down: isDown, q, repeat: event.repeat });
-      if (isDown && !event.repeat) inputSent();
+      if (isDown && !event.repeat) inputSent(event);
       return;
     }
     if (!isDown || event.key.length !== 1) return;
@@ -1280,6 +1331,7 @@ registerProcessor("amigent-pcm", AmigentPcm);
     q |= amigaKeys(event);
     // repeats are marked so a thin wire can drop them instead of queueing a runaway cursor
     send({ t: "char", c: event.key, q, repeat: event.repeat });
+    if (!event.repeat) inputSent(event);
   }
 
   window.addEventListener("keydown", (event) => onKey(event, true));

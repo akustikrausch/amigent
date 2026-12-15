@@ -591,6 +591,7 @@ h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .02em; text-t
   position: absolute; z-index: 5; box-sizing: border-box; pointer-events: none;
   border: 2px dashed var(--accent); background: rgba(255, 138, 31, .08);
 }
+.win-outline.landing { border-style: solid; background: none; }
 .status-link.version.ready { color: var(--accent-ink); font-weight: 600; }
 .status-link.version:empty { display: none; }
 

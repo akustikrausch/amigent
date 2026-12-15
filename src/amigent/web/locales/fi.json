@@ -251,6 +251,8 @@
  "st_ping": "Ping",
  "st_lag": "Vaste",
  "st_lag_title": "Napsautuksesta tai näppäimestä seuraavaan muutokseen näytöllä",
+ "st_fps": "Päivitykset",
+ "st_fps_title": "Kuinka monta kertaa sekunnissa kuva piirretään uudelleen, kun jokin liikkuu",
  "colour_title": "Värit näytönohjaimen näytöillä",
  "colour_menu": "Kuvan värit",
  "colour_auto": "Automaattinen",

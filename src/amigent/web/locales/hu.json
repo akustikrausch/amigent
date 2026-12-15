@@ -251,6 +251,8 @@
  "st_ping": "Ping",
  "st_lag": "Válasz",
  "st_lag_title": "A kattintástól vagy billentyűtől a kép következő változásáig",
+ "st_fps": "Frissítés",
+ "st_fps_title": "Másodpercenként hányszor rajzolódik újra a kép, amíg valami mozog",
  "colour_title": "Színek grafikus kártyás képernyőkön",
  "colour_menu": "Képszínek",
  "colour_auto": "Automatikus",

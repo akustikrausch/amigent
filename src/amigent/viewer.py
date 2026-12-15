@@ -231,6 +231,41 @@ def pixels_message(regions) -> bytes:
     return b"".join(parts)
 
 
+def picture_message(kind: int, regions) -> bytes:
+    """Message 1 or 3 from regions (x, y, w, h, bytes)."""
+    return (tiles_message if kind == 1 else pixels_message)(regions)
+
+
+RUN_PIXELS = 1 << 18  # the biggest region to make: two rows of tiles of a 1920 wide screen
+
+
+def runs(rects, most: int = RUN_PIXELS) -> list[tuple]:
+    """Tiles put together to bigger regions: neighbours in a row first, then equal rows.
+
+    Turning 30 tiles into RGB one by one takes the PC six times as long as the
+    strip they form. A region taller than most allows is cut between tile rows."""
+    rows: list = []
+    for x, y, w, h in sorted(set(rects), key=lambda r: (r[1], r[3], r[0])):
+        last = rows[-1] if rows else None
+        if last and last[1] == y and last[3] == h and last[0] + last[2] == x:
+            last[2] += w
+        else:
+            rows.append([x, y, w, h])
+    out: list = []
+    open_: dict = {}  # (x, w) -> the region above that may go on
+    for x, y, w, h in rows:
+        above = open_.get((x, w))
+        if above and above[1] + above[3] == y and w * (above[3] + h) <= most:
+            above[3] += h
+            continue
+        step = max(64, most // w // 64 * 64)
+        for top in range(y, y + h, step):
+            region = [x, top, w, min(step, y + h - top)]
+            out.append(region)
+        open_[(x, w)] = region
+    return [tuple(r) for r in out]
+
+
 _join = join_path
 
 
@@ -502,12 +537,34 @@ class Viewer:
 
     def _on_screen(self, kind, payload) -> None:
         if kind == "size":
+            with self.clients_lock:
+                clients = list(self.clients)
+            for ws in clients:
+                ws.forget_picture()
             self.event("size", w=payload[0], h=payload[1])
         elif kind == "tiles":
-            self.broadcast(tiles_message(payload))
+            self.draw([(1, *tile) for tile in payload])
         elif kind == "planar":  # bitplanes: the c2p happened here, the page gets RGB
-            regions = [(x, y, w, h, self.screen.pixels(x, y, w, h)) for x, y, w, h in payload]
-            self.broadcast(pixels_message(regions))
+            self.draw(self._regions(payload))
+
+    def _regions(self, rects) -> list[tuple]:
+        return [(3, *r, self.screen.pixels(*r)) for r in runs(rects)]
+
+    def draw(self, regions) -> None:
+        """Picture regions for every page; each page's own thread sends them."""
+        with self.clients_lock:
+            clients = list(self.clients)
+        whole = None
+        for ws in clients:
+            try:
+                ws.draw(regions, picture_message)
+                if ws.picture_bytes > 2 * 3 * self.screen.width * self.screen.height:
+                    # far behind, with pieces that overlap: one whole picture is less
+                    whole = whole or self._regions([(0, 0, self.screen.width, self.screen.height)])
+                    ws.forget_picture()
+                    ws.draw(whole, picture_message)
+            except OSError:
+                self.leave(ws)
 
     # input: queued here, played by the feed on its pipeline
 

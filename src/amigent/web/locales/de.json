@@ -250,6 +250,8 @@
  "st_ping": "Ping",
  "st_lag": "Reaktion",
  "st_lag_title": "Vom Klick oder Tastendruck bis zur nächsten Änderung im Bild",
+ "st_fps": "Bilder",
+ "st_fps_title": "Wie oft in der Sekunde das Bild neu gezeichnet wird, solange sich etwas bewegt",
  "colour_title": "Farben bei Grafikkarten-Bildschirmen",
  "colour_menu": "Bildfarben",
  "colour_auto": "Automatisch",
