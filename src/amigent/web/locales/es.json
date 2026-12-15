@@ -67,6 +67,7 @@
  "exists": "{path} ya existe. ¿Reemplazarlo?",
  "saved": "Guardado {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} es demasiado grande: como máximo {mb} MB.",
  "queued": "en espera",
  "loading": "cargando…",
  "no_folders": "sin carpetas",

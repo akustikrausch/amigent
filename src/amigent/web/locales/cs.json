@@ -67,6 +67,7 @@
  "exists": "{path} již existuje. Nahradit?",
  "saved": "Uloženo {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} je příliš velký: nejvýše {mb} MB.",
  "queued": "čeká",
  "loading": "načítání…",
  "no_folders": "žádné složky",

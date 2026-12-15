@@ -67,6 +67,7 @@
  "exists": "{path} уже есть. Заменить?",
  "saved": "Сохранено {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} слишком большой: не более {mb} МБ.",
  "queued": "ожидание",
  "loading": "загрузка…",
  "no_folders": "нет папок",

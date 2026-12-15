@@ -18,6 +18,9 @@ Versions follow [semver](https://semver.org). The number lives in
   "playing" only when the player itself reports that it plays this very file. It never
   stops another track and saves no playlist.
 - An agent whose turn was taken over is told to look who has control before it goes on.
+- The remote desktop and the overview of several Amigas say that a file is too large
+  before they send it, and a refused upload now reaches the page with its reason
+  instead of a dropped connection.
 - amigentd: every TLS connection makes its SSL object in its own process, and a new
   certificate no longer frees the old one while a connection is being set up. Thanks to
   AmanitaHouse (#88).

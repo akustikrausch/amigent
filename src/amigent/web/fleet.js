@@ -9,6 +9,7 @@
   const $ = (id) => document.getElementById(id);
   const token = new URLSearchParams(location.search).get("t") || "";
   const POLL_MS = 5000;
+  const BATCH_FILE_MAX = 64 * 2 ** 20; // fleet.BATCH_FILE_MAX: larger files are refused before they are sent
   const api = (path, extra = "") => `${path}?t=${encodeURIComponent(token)}${extra}`;
   const tiles = new Map();
   const selected = new Set();
@@ -589,6 +590,7 @@
     if (action === "file") {
       const file = $("file").files[0];
       if (!file) { UI.toast(t("dash_no_file"), true); return; }
+      if (file.size > BATCH_FILE_MAX) { UI.toast(t("too_large", { path: file.name, mb: BATCH_FILE_MAX >> 20 }), true); return; }
       const extra = `&ids=${encodeURIComponent(ids.join(","))}&folder=${encodeURIComponent($("folder").value)}`
         + `&name=${encodeURIComponent(file.name)}&overwrite=${$("overwrite").checked ? 1 : 0}`;
       reply = await fetch(api("/api/batch-file", extra), { method: "POST", body: file }).catch(() => null);

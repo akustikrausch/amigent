@@ -67,6 +67,7 @@
  "exists": "{path} finns redan. Ersätta?",
  "saved": "Sparade {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} är för stor: högst {mb} MB.",
  "queued": "väntar",
  "loading": "laddar…",
  "no_folders": "inga mappar",

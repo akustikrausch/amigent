@@ -67,6 +67,7 @@
  "exists": "{path} már létezik. Lecseréled?",
  "saved": "Mentve: {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} túl nagy: legfeljebb {mb} MB.",
  "queued": "várakozik",
  "loading": "betöltés…",
  "no_folders": "nincsenek mappák",

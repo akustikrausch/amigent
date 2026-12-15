@@ -67,6 +67,7 @@
  "exists": "{path} już istnieje. Zastąpić?",
  "saved": "Zapisano {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} jest za duży: najwyżej {mb} MB.",
  "queued": "czeka",
  "loading": "wczytywanie…",
  "no_folders": "brak katalogów",

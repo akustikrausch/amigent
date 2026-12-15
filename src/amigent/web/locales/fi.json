@@ -67,6 +67,7 @@
  "exists": "{path} on jo olemassa. Korvataanko?",
  "saved": "Tallennettu {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} on liian suuri: enintään {mb} Mt.",
  "queued": "odottaa",
  "loading": "ladataan…",
  "no_folders": "ei kansioita",

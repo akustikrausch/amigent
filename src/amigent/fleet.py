@@ -640,16 +640,12 @@ class _FleetHandler(TokenHandler):
     def do_POST(self) -> None:
         url = urlparse(self.path)
         query = parse_qs(url.query)
+        size = self._body_size()
         if not self._allowed(query):
-            return self._reply(403, b"forbidden", "text/plain")
+            return self._refuse(403, b"forbidden", size, "text/plain")
         if url.path == "/api/batch-file":  # the file itself is the body
-            try:
-                size = int(self.headers.get("Content-Length", "-1"))
-            except ValueError:
-                size = -1
             if size < 0 or size > min(MAX_UPLOAD, BATCH_FILE_MAX):
-                self.close_connection = True
-                return self._json(413, {"error": f"at most {BATCH_FILE_MAX >> 20} MB"})
+                return self._refuse(413, {"error": f"at most {BATCH_FILE_MAX >> 20} MB"}, size)
             data = self.rfile.read(size)
             try:
                 batch = self.fleet.start_batch(
@@ -659,9 +655,10 @@ class _FleetHandler(TokenHandler):
             except ValueError as e:
                 return self._json(400, {"error": str(e)})
             return self._json(200, batch)
+        if not 0 <= size <= 65536:
+            return self._refuse(400, b"bad request", size, "text/plain")
         try:
-            size = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(size) or b"{}") if 0 <= size <= 65536 else None
+            body = json.loads(self.rfile.read(size) or b"{}")
         except ValueError:
             body = None
         if not isinstance(body, dict):

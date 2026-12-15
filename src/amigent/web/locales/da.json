@@ -67,6 +67,7 @@
  "exists": "{path} findes allerede. Erstat den?",
  "saved": "Gemt {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} er for stor: højst {mb} MB.",
  "queued": "venter",
  "loading": "indlæser…",
  "no_folders": "ingen mapper",

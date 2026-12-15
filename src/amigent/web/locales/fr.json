@@ -67,6 +67,7 @@
  "exists": "{path} existe déjà. Le remplacer ?",
  "saved": "{path} enregistré",
  "failed": "{path} : {error}",
+ "too_large": "{path} est trop volumineux : {mb} Mo au maximum.",
  "queued": "en attente",
  "loading": "chargement…",
  "no_folders": "aucun dossier",

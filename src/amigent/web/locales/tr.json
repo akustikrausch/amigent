@@ -67,6 +67,7 @@
  "exists": "{path} zaten var. Üzerine yazılsın mı?",
  "saved": "Kaydedildi: {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} çok büyük: en fazla {mb} MB.",
  "queued": "bekliyor",
  "loading": "yükleniyor…",
  "no_folders": "klasör yok",

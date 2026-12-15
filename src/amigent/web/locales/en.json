@@ -67,6 +67,7 @@
  "exists": "{path} exists. Replace it?",
  "saved": "Saved {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} is too large: at most {mb} MB.",
  "queued": "waiting",
  "loading": "loading…",
  "no_folders": "no folders",

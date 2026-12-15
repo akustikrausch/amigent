@@ -15,6 +15,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -29,6 +30,11 @@ MAX_UPLOAD = 512 * 2**20
 MAX_MESSAGE = 1 << 20
 MAX_REPORT = 32 << 20  # the choices and, if wanted, the page's picture of the screen
 SEND_TIMEOUT = 5  # a page that stops reading must not hold the screen lock
+# A refused POST still reads what the page sends, up to this much and this long: a socket
+# closed with unread bytes sends a reset, and the page sees "connection reset" (WinError
+# 10053 on Windows) instead of the reason.
+DRAIN_LIMIT = 16 << 20
+DRAIN_SECONDS = 3.0
 
 
 class WebSocket:
@@ -139,6 +145,46 @@ class TokenHandler(BaseHTTPRequestHandler):
 
     def _json(self, code: int, value) -> None:
         self._reply(code, json.dumps(value).encode())
+
+    def _body_size(self) -> int:
+        """Content-Length, or -1 when it is missing, malformed or chunked."""
+        if self.headers.get("Transfer-Encoding"):
+            return -1
+        try:
+            return int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return -1
+
+    def _refuse(self, code: int, value, size: int, kind: str = "application/json") -> None:
+        """Answer a POST without reading its body, so that the page still gets the answer."""
+        body = value if isinstance(value, bytes) else json.dumps(value).encode()
+        self.close_connection = True
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)  # the answer is complete
+        except OSError:
+            return
+        left = min(size, DRAIN_LIMIT) if size > 0 else 0
+        deadline = time.monotonic() + DRAIN_SECONDS
+        try:
+            while left > 0:
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    break
+                self.connection.settimeout(wait)
+                chunk = self.rfile.read1(min(left, 1 << 16))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass
 
     def _static(self, name: str) -> bool:
         """Serve the page's own files and languages to anyone; True if that was the job."""
@@ -263,15 +309,13 @@ class _Handler(TokenHandler):
                                                        "/api/machines", "/api/connect", "/api/update",
                                                        "/api/capture", "/api/report", "/api/preview", "/api/image/restore",
                                                        "/api/turns"):
-            return self._reply(403, b"forbidden", "text/plain")
-        try:
-            size = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            size = -1
+            return self._refuse(403, b"forbidden", self._body_size(), "text/plain")
+        size = self._body_size()
         if size < 0:
-            return self._json(400, {"error": "length missing"})
-        if size > {"/api/upload": MAX_UPLOAD, "/api/report": MAX_REPORT}.get(url.path, MAX_MESSAGE):
-            return self._json(413, {"error": "file too large"})
+            return self._refuse(400, {"error": "length missing"}, size)
+        limit = {"/api/upload": MAX_UPLOAD, "/api/report": MAX_REPORT}.get(url.path, MAX_MESSAGE)
+        if size > limit:
+            return self._refuse(413, {"error": f"too large: at most {limit >> 20} MB", "limit": limit}, size)
         data = self.rfile.read(size)
         if url.path in ("/api/machines", "/api/connect", "/api/address"):
             try:

@@ -1953,7 +1953,13 @@ registerProcessor("amigent-pcm", AmigentPcm);
     });
   }
 
+  const MAX_UPLOAD = 512 * 2 ** 20; // webserver.MAX_UPLOAD: larger files are refused before they are sent
+
   async function upload(file, folder, overwrite = false, plan = "") {
+    if (file.size > MAX_UPLOAD) {
+      toast(t("too_large", { path: file.name, mb: MAX_UPLOAD >> 20 }), true);
+      return;
+    }
     try {
       const params = { folder, name: file.name, overwrite: overwrite ? "1" : "0" };
       if (plan) params.plan = plan;

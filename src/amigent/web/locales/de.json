@@ -67,6 +67,7 @@
  "exists": "{path} gibt es schon. Ersetzen?",
  "saved": "Gespeichert: {path}",
  "failed": "{path}: {error}",
+ "too_large": "{path} ist zu groß: höchstens {mb} MB.",
  "queued": "wartet",
  "loading": "lädt…",
  "no_folders": "keine Unterordner",
