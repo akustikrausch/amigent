@@ -203,9 +203,16 @@ class Run:
             assert "only RAM" in str(e), e
         else:
             raise AssertionError("custom chips were read")
-        mine = self.s.amiga_loaded("programs", "amigentd").split("first at ")[1].split()[0]
+        me = self.s._with_ctl(lambda: self.session.ctl.sysinfo()).get("self", "") or "amigentd"
+        # the program itself, not a job helper (amigentd FOLLOW) of another copy
+        base = me.replace(":", "/").split("/")[-1].lower()
+        listed = self.s.amiga_loaded("programs", "amigentd")
+        mine = next((line.split("first at ")[1].split()[0] for line in listed.splitlines()
+                     if "first at " in line
+                     and line.split()[1].replace(":", "/").split("/")[-1].lower() == base),
+                    None) or listed.split("first at ")[1].split()[0]
         named = self.s.amiga_where("$" + mine)
-        assert "amigentd hunk 0" in named, named
+        assert f"{base} hunk 0" in named.lower(), named
         return f"{where}; ROM and code read, custom chips refused"
 
     def journal(self):
