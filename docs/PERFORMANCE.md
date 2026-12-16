@@ -60,6 +60,48 @@ were taken with 256 colours, which the remote desktop still offers as *Economica
 full colour, the default from 1.8.0 on, takes more data where a tile has more than
 16 colours.
 
+## In a home network
+
+Measured with `scripts/bench_live.py` on an accelerated A1200 (PiStorm with Emu68,
+1920×1080 Workbench in 24 bit, WiFi, ping 7 to 90 ms), 1.8.0 on both sides against
+1.9.0 on both sides, medians of four runs each. The pointer moves all the time, as a
+hand does, except while typing:
+
+| | 1.8.0 | 1.9.0 |
+|---|---|---|
+| picture changes a second while a directory scrolls through a window | 1.2 | 14 |
+| longest time without a change meanwhile | 1.4 s | 0.4 s |
+| a new window is complete, from the command that opens it | 1.1 s | 0.5 s |
+| a typed key shows, typical | 37 ms | 49 ms |
+| the same, slowest of 20 keys | 365 ms | 124 ms |
+| keys of 20 that showed before the next one was typed | 15 | 20 |
+| that directory listing takes (3.0 s with nobody watching) | 4.7 s | 5.3 s |
+
+The single runs of the first row lay between 1.0 and 1.5, and between 7.8 and 18.
+The typical time counts only the keys that showed before the next one; with 1.8.0 five
+of 20 did not.
+Watching still costs the program on the Amiga time, a little more than before.
+
+What changed:
+
+- **One request stays open.** amigentd answers it when the picture changes
+  (PROTOCOL.md, waiting for a change). Before, the PC asked for the whole screen
+  at most every half second while someone worked.
+- **A copy in the card's own format.** amigentd compares the graphics card's
+  memory with it and converts only the tiles that changed: a look at the whole
+  screen took 145 ms and takes 36 ms, the network included.
+- **Light packing on a fast line.** Finding the smallest form of a tile took
+  longer than sending a larger one.
+- **The page draws regions, not tiles.** In the browser a full 1920×1080
+  repaint went from 309 to 41 ms.
+
+Screens of 256 colours or less, chipset screens and AmigaOS 4 are read as before
+and gain from the open request only. An Amiga still on amigentd 1.8.0 is asked more
+often by a 1.9.0 PC over a fast line; that was measured against a simulated Amiga only.
+Over a slow line the pace is mostly as it was. In one simulated case it got worse: a
+graphics card screen over 15 KB/s with 100 ms delay, where a key typed while something
+scrolls showed after 2.0 s instead of 1.3 s.
+
 ## A ZZ9000
 
 A ZZ9000 keeps its screen in the card's memory, so reading it crosses the
@@ -128,7 +170,12 @@ python scripts/bench_viewer.py
 python scripts/bench_mcp.py
 ```
 
-Both run offline against the simulated link and print a table; `--save` and
-`--compare` keep a run for a before/after. Against a real Amiga,
+```bash
+python scripts/bench_live.py <name or address>
+```
+
+The first two run offline against the simulated link and print a table; `--save` and
+`--compare` keep a run for a before/after. The third measures the remote desktop on a real
+Amiga; nobody should use that Amiga meanwhile. Against a real Amiga,
 `amigent-doctor` reports the link speed and the time for a whole and an
 unchanged screen.

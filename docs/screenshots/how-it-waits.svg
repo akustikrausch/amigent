@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 392" width="760" height="392" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Why changes show sooner</title>
+<desc id="d">Up to 1.8.0 the PC asks for the whole screen every half second, so a change waits for the next question. From 1.9.0 one question stays open and the Amiga answers when something changes.</desc>
+<style>
+  .bg{fill:#fcfcfb}.title{fill:#0b0b0b;font-size:17px;font-weight:600}
+  .sub{fill:#52514e;font-size:12px}.case{fill:#0b0b0b;font-size:13px}
+  .value{fill:#0b0b0b;font-size:12px;font-variant-numeric:tabular-nums}
+  .axis{stroke:#c3c2b7;stroke-width:1}.old{fill:#8f8d84}.new{fill:#2a78d6}
+  .ask{stroke:#8f8d84}.tell{stroke:#2a78d6}.ask,.tell{stroke-width:2;fill:none}
+  .open{fill:#2a78d6;opacity:.16}.gap{fill:#8f8d84;opacity:.22}.change{fill:#eb6834}
+  @media (prefers-color-scheme: dark){
+    .bg{fill:#1a1a19}.title,.case,.value{fill:#f0efec}.sub{fill:#c3c2b7}
+    .axis{stroke:#4a4a46}.old{fill:#8f8d84}.new{fill:#3987e5}.tell{stroke:#3987e5}
+    .open{fill:#3987e5;opacity:.25}.change{fill:#d95926}}
+</style>
+<rect class="bg" width="760" height="392" rx="10"/>
+<text class="title" x="20" y="32">Why changes show sooner</text>
+<defs><marker id="ask" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="old" d="M0 0L8 4L0 8z"/></marker><marker id="tell" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="new" d="M0 0L8 4L0 8z"/></marker></defs>
+<text class="case" x="20.0" y="62.0" text-anchor="start">Up to 1.8.0: the PC asks for the whole screen every half second</text>
+<rect class="gap" x="215" y="92" width="146" height="74"/>
+<rect class="gap" x="430" y="92" width="146" height="74"/>
+<rect class="gap" x="600" y="92" width="135" height="74"/>
+<text class="case" x="20.0" y="96.0" text-anchor="start">PC</text>
+<line class="axis" x1="90" y1="92" x2="735" y2="92"/>
+<text class="case" x="20.0" y="170.0" text-anchor="start">Amiga</text>
+<line class="axis" x1="90" y1="166" x2="735" y2="166"/>
+<path class="ask" marker-end="url(#ask)" d="M110 93L127 164"/>
+<path class="ask" marker-end="url(#ask)" d="M129 165L146 94"/>
+<path class="ask" marker-end="url(#ask)" d="M325 93L342 164"/>
+<path class="ask" marker-end="url(#ask)" d="M344 165L361 94"/>
+<path class="ask" marker-end="url(#ask)" d="M540 93L557 164"/>
+<path class="ask" marker-end="url(#ask)" d="M559 165L576 94"/>
+<circle class="change" cx="215" cy="166" r="5"/>
+<circle class="change" cx="430" cy="166" r="5"/>
+<circle class="change" cx="600" cy="166" r="5"/>
+<text class="sub" x="90.0" y="192.0" text-anchor="start">A change on the screen (orange) waits for the next question.</text>
+<text class="case" x="20.0" y="240.0" text-anchor="start">From 1.9.0: one question stays open, the Amiga answers when something changes</text>
+<rect class="open" x="127" y="335" width="88" height="18" rx="4"/>
+<rect class="open" x="254" y="335" width="176" height="18" rx="4"/>
+<rect class="open" x="469" y="335" width="131" height="18" rx="4"/>
+<rect class="open" x="639" y="335" width="96" height="18" rx="4"/>
+<text class="case" x="20.0" y="274.0" text-anchor="start">PC</text>
+<line class="axis" x1="90" y1="270" x2="735" y2="270"/>
+<text class="case" x="20.0" y="348.0" text-anchor="start">Amiga</text>
+<line class="axis" x1="90" y1="344" x2="735" y2="344"/>
+<path class="tell" marker-end="url(#tell)" d="M110 271L127 342"/>
+<path class="tell" marker-end="url(#tell)" d="M218 339L235 272"/>
+<path class="tell" marker-end="url(#tell)" d="M237 271L254 342"/>
+<circle class="change" cx="215" cy="344" r="5"/>
+<path class="tell" marker-end="url(#tell)" d="M433 339L450 272"/>
+<path class="tell" marker-end="url(#tell)" d="M452 271L469 342"/>
+<circle class="change" cx="430" cy="344" r="5"/>
+<path class="tell" marker-end="url(#tell)" d="M603 339L620 272"/>
+<path class="tell" marker-end="url(#tell)" d="M622 271L639 342"/>
+<circle class="change" cx="600" cy="344" r="5"/>
+<text class="sub" x="90.0" y="372.0" text-anchor="start">The question waits on the Amiga (blue), so the change is on its way at once.</text>
+</svg>

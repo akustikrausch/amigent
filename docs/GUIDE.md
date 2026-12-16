@@ -852,7 +852,9 @@ text follow the documentation and WarpOS 4.0; reports from owners are welcome.
   system or are set in the ⋯ menu. The status bar shows screen size, link speed,
   ping, the response (from a click or key until the next change is on the screen),
   free memory and, while something moves, how often a second the picture is redrawn;
-  a click opens *About → Connection*.
+  a click opens *About → Connection*. With amigentd 1.9.0 the Amiga itself says when
+  the picture changed, so on a fast line changes show soon after they happen; an
+  older amigentd still works, only less smoothly.
 - **Pause the picture.** *Pause the picture* in the ⋯ menu stops the Amiga
   reading its screen for 1, 5 or 15 minutes, so a test, a benchmark or a demo
   has the CPU and the chip bus to itself. The window keeps the last picture and

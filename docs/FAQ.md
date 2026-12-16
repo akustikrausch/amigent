@@ -174,13 +174,22 @@ few hundred bytes instead of a picture. It takes a screenshot for layout and
 graphics, and when the text says something is missing. Start amigentd with
 `NOTEXT` to leave the recording out.
 
+**How smooth is the remote desktop?**
+With 1.9.0 on both sides, a fast Amiga and a home network, the picture changes about
+ten times as often as with 1.8.0 while something moves. *Updates* in the status bar shows how often a second it is
+redrawn, *Response* the time from a click or key to the next change on the screen. If it
+feels slow, look there first: a high ping means the network, and with an older
+amigentd `amigent-setup --update` brings the new one onto the Amiga. Numbers are in
+[PERFORMANCE.md](PERFORMANCE.md#in-a-home-network).
+
 **Is the network faster with packing?**
 When the Amiga packs much faster than its network carries, yes: with a
 PiStorm accelerator behind a plipbox, command output came 11 times as fast and a
 whole 1920x1080 screen 2.4 times. A plain 68000 stays unpacked, it would
 only slow things down. Amigent measures both sides and decides by itself;
 `amiga_link` shows the numbers, `AMIGENT_COMPRESS=off` (or `fast`, `best`)
-decides it by hand.
+decides it by hand. On a fast line the remote desktop packs changes only lightly,
+whatever is set there.
 
 **The Amiga crashed. What was it?**
 Ask the agent once the Amiga is back. `amiga_status` puts the guru code in words

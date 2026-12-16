@@ -200,6 +200,15 @@ the network and sets everything up from the PC.
 
 NEW IN THIS VERSION
 
+A faster remote desktop
+- The Amiga now tells the PC the moment its picture changes, instead of being
+  asked again and again. On an accelerated Amiga in a home network the picture
+  changes about ten times as often as with 1.8.0 while text scrolls, and a new
+  window is complete in half the time.
+- Graphics card screens in 15 to 32 bit are compared in the card's own format,
+  and only what changed is converted.
+- Update both halves: the new way needs 1.9.0 on the Amiga and on the PC.
+
 When the Amiga hangs
 - The remote desktop plays the last pictures before a hang on a timeline, with
   the last change of the picture, the last click, changes of control and the

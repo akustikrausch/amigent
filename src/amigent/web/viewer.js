@@ -572,6 +572,7 @@
     const ms = response.frame(now);
     if (ms) {
       $("st-lag").textContent = `${ms.toFixed(0)} ms`;
+      $("about-lag").textContent = $("st-lag").textContent;
       $("st-lag-box").hidden = false;
     }
     landDrag();
@@ -581,7 +582,7 @@
   function paintRate() {
     const now = performance.now();
     const n = changes.rate(now);
-    if (n && changes.going(now)) $("st-fps").textContent = `${n}/s`;
+    if (n && changes.going(now)) $("st-fps").textContent = $("about-fps").textContent = `${n}/s`;
     $("st-fps-box").hidden = !n;
     if (!n && !changes.frames.length) {
       clearInterval(rateTimer);

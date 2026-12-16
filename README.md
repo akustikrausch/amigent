@@ -46,6 +46,7 @@ Once connected, you can:
 - **and both of these quickly, even on a slow machine.** Amigent is tuned for
   slow Amigas and slow networks: a 7 MHz 68000 sends its whole screen in
   under a second, and over a plipbox a click shows its result in a fraction of a second.
+  On a fast Amiga in a home network the picture follows as things move.
   [How it stays fast](https://github.com/akustikrausch/amigent#made-for-slow-machines-and-slow-wires).
 
 Both at the same time: you see every click the agent makes and can take over at
@@ -175,8 +176,11 @@ feel quick, for the AI agent and for you at the mouse:
 - **Your input comes first.** Mouse moves, clicks and keys are carried out
   even while a picture is still on its way, and the area around the pointer is
   sent before the rest.
-- **The Amiga keeps its time.** While nothing happens, Amigent asks rarely
-  and costs the Amiga only a few percent of its CPU.
+- **The Amiga says when something changes.** From 1.9.0 the PC no longer asks
+  for the screen again and again: one request stays open, and amigentd answers
+  it the moment the picture changes.
+- **The Amiga keeps its time.** While nothing happens, watching the screen takes
+  little of the CPU, and while a program is at work Amigent leaves it the larger share.
 - **Files go in one go.** Whole folders travel in a single stream, and files
   that are already there stay where they are.
 - **Text where text is enough.** The AI agent reads what programs write on
@@ -201,7 +205,16 @@ On a 1920×1080 graphics-card screen over a plipbox (about 50 KB/s):
 The orange bars are what moving the whole screen as raw 24-bit pixels costs on
 that wire, every time; the blue ones are Amigent, measured on a real A1200 with
 the picture in 256 colours.
-All numbers, how they were taken and how to repeat them are in
+
+On a fast Amiga in a home network it is not the line that counts but how soon a
+change is noticed. Version 1.9.0 against 1.8.0, on the same accelerated A1200 with a
+1920×1080 Workbench over WiFi:
+
+![Version 1.8.0 against 1.9.0: picture changes a second while text scrolls 1.2 and 14; a new window is complete after 1.1 s and 0.5 s; longest time the picture stands still while text scrolls 1.4 s and 0.4 s; slowest of 20 typed keys to show 0.37 s and 0.12 s](https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/speed-lan.svg)
+
+![Before 1.9.0 the PC asked for the whole screen every half second, so a change waited for the next question; from 1.9.0 one question stays open and the Amiga answers when something changes](https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/how-it-waits.svg)
+
+Both halves have to be 1.9.0 for this. All numbers, how they were taken and how to repeat them are in
 [docs/PERFORMANCE.md](https://github.com/akustikrausch/amigent/blob/main/docs/PERFORMANCE.md).
 
 ## Good to know

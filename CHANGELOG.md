@@ -5,6 +5,24 @@ Versions follow [semver](https://semver.org). The number lives in
 
 ## 1.9.0 (unreleased)
 
+- The remote desktop is much quicker on a fast line (#84). One request stays open and
+  amigentd answers it the moment the picture changes, instead of the PC asking for the
+  whole screen every half second (protocol 8, see PROTOCOL.md). On an accelerated A1200 with a
+  1920×1080 Workbench over WiFi the picture changed 14 times a second while text
+  scrolled, with 1.8.0 1.2 times, and a new window was complete after 0.5 s instead
+  of 1.1 s. Needs 1.9.0 on both sides.
+- amigentd: graphics card screens in 15 to 32 bit are compared with a copy in the card's
+  own format, and only tiles that changed are converted. On a fast line changes are
+  packed lightly. While another program wants the CPU, looking and packing keep to
+  two fifths of it.
+- The remote desktop's page draws neighbouring tiles in one go and sends pointer moves
+  at once; a slow page no longer holds up the others. A window dragged as an outline keeps
+  the outline until its new picture is there.
+- The status bar and *About → Connection* show how often a second the picture is redrawn
+  while something moves. *Response* now ends when the change is drawn, not when it
+  arrived, so it reads a little higher than before for the same speed.
+- A connection that broke in the middle of a picture could leave old parts on the
+  screen until they changed again; the picture now starts over.
 - Replay of a hang: the remote desktop plays the pictures `amiga_watchdog` kept, on a
   timeline with the last change of the picture, the last click, changes of control and
   the last answer. It offers them while the Amiga does not answer and when it is back;
