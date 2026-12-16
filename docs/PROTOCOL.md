@@ -90,7 +90,7 @@ with it: the hello waits behind the frame data already queued.
 ## hello
 
 Service to client, 8 bytes: `AMGT`, `u16 version`, `u16 flags`. The version is
-the protocol version, currently `7`. Flags, added up: `1` when a key is required
+the protocol version, currently `8`. Flags, added up: `1` when a key is required
 (see [key](#key)), `2` when AmiSSL is open, so [TLS](#tls) works as soon as a
 certificate is there, `4` when the plain port is closed to other machines
 (`TLSONLY`): a plain connection from another machine is closed right after the
@@ -777,7 +777,8 @@ separated by tabs.
   `debug`, `1` while amigentd records screen text and debug output; `note`,
   `1` when it takes [NOTE](#monitor); `readfrom`, `1` when READ can start at an
   offset (1.3.0); `zz9000`, `1` when the last look at the screen went through a
-  ZZ9000 card's own encoder (see [frame](#frame)); `ports` and `tasks`, the
+  ZZ9000 card's own encoder, from protocol 8 `direct`, `1` when it compared the
+  graphics card's memory with a copy (both see [frame](#frame)); `ports` and `tasks`, the
   names of all public message ports and of all other tasks, separated by `|`
   (a Shell process by the command it runs), at most 4 KB each. With them a
   client notices other remote control software on the Amiga, such as a second

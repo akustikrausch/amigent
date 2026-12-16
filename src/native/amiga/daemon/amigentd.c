@@ -1411,7 +1411,7 @@ static void read_rgb(struct Screen *scr, LONG x0, LONG y0, LONG w, LONG h, UBYTE
  * formats and AmigaOS 4 are read the old way. */
 static UBYTE *raw, *raw_line_mem, *raw_line, *rawv;
 static LONG raw_bpr, raw_bpp, raw_fmt = -1;
-static LONG raw_lines = 8;      /* rows read under one lock, see raw_read() */
+static LONG raw_lines = 8;      /* rows read under one lock, see raw_rows() */
 static ULONG raw_refused;       /* now_ms() when there was no memory for the copy; 0 for never */
 static BOOL raw_live;           /* the last tiles were read this way */
 static BOOL raw_burst;          /* MOVE16 from the card: Emu68 only */
@@ -1618,10 +1618,10 @@ static BOOL raw_fit(LONG fmt)
     return TRUE;
 }
 
+#ifndef LBMI_BASEADDRESS
 #define LBMI_PIXFMT 0x84001004
 #define LBMI_BYTESPERPIX 0x84001005
 #define LBMI_BYTESPERROW 0x84001006
-#ifndef LBMI_BASEADDRESS
 #define LBMI_BASEADDRESS 0x84001007
 #endif
 #ifndef CYBRMATTR_PIXFMT
@@ -3865,6 +3865,7 @@ static ULONG count_ms;    /* since when tiles are counted for that */
 static LONG count_tiles;
 static ULONG look_ticks;  /* looking and packing not rested for yet */
 static ULONG rest_from, rest_ms;  /* no new step until rest_ms after rest_from */
+static BOOL anew;         /* another screen or client: the frame has to look for itself */
 
 static BOOL driven(void)
 {
@@ -4014,7 +4015,7 @@ static BOOL look(BOOL nearby, LONG x, LONG y, LONG w, LONG h, BOOL *round)
     APTR pic = ref, view = view_was;
     BOOL news = TRUE;
 
-    *round = TRUE;
+    *round = anew = TRUE;
     lock = LockIBase(0);
     scr = pictured();
     if (planar_ok(scr) && !planar_poor) {
@@ -4025,6 +4026,7 @@ static BOOL look(BOOL nearby, LONG x, LONG y, LONG w, LONG h, BOOL *round)
             (pconn == conn_serial || (client_id && powner == client_id))) {
             if (x1 > pw) x1 = pw;
             if (y1 > ph) y1 = ph;
+            anew = FALSE;
             news = x < x1 && y < y1 && look_step(scr, TRUE, nearby, x / TILE, y / TILE,
                                                  (x1 - 1) / TILE, (y1 - 1) / TILE, round);
         }
@@ -4042,7 +4044,7 @@ static BOOL look(BOOL nearby, LONG x, LONG y, LONG w, LONG h, BOOL *round)
             (cconn == conn_serial || (client_id && owner == client_id))) {
             if (x1 > ref_w) x1 = ref_w;
             if (y1 > ref_h) y1 = ref_h;
-            news = FALSE;
+            news = anew = FALSE;
             if (x < x1 && y < y1) {
                 zz_sync(scr, FALSE);
                 news = look_step(scr, FALSE, nearby, x / TILE, y / TILE,
@@ -4077,7 +4079,6 @@ static BOOL doze(LONG ms, BOOL probe)
         Signal(reader, SIGBREAKF_CTRL_E);
         sigs |= spare;
     }
-
     tv.tv_secs = ms / 1000;
     tv.tv_micro = ms % 1000 * 1000;
     FD_ZERO(&r);
@@ -4109,6 +4110,7 @@ static BOOL wait_change(LONG x, LONG y, LONG w, LONG h)
     LONG left, nap;
     BOOL round, news, probe, glance;
 
+    anew = FALSE;
     while (!pause_left()) {
         nap = rest_left();
         glance = driven() && !slow_bus();
@@ -4159,7 +4161,7 @@ static BOOL frame_waited(BOOL ext, LONG x, LONG y, LONG w, LONG h)
         x = y = 0x7FFF, w = h = 1;  /* off screen: nothing is read */
     at = tick();
     idle_ticks = 0;
-    waited = TRUE;
+    waited = !anew;
     ok = frame_planar(FALSE, ext, x, y, w, h);
     waited = FALSE;
     if (now_ms() - count_ms > DRIVEN_MS)

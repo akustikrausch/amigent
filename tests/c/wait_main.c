@@ -153,7 +153,9 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
     UBYTE *marks = is_planar ? pvalid : valid;
     LONG t;
 
-    assert(!force && waited);
+    assert(!force);
+    if (is_planar)  /* the planes of another screen or palette are compared afresh */
+        assert(waited == (pbm == now_front->RastPort.BitMap && palette == client_palette));
     went = 0;
     world();
     for (t = 0; t < cols * rows; t++) {
