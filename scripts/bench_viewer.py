@@ -7,7 +7,8 @@
 Each run starts tests/slowlink.py's FakeAmiga behind a SlowLink in a child
 process, then a Viewer and a stand-in browser page in this one, and measures
 what a person at the keyboard feels: time to the first picture, input to
-visible result, what an idle screen costs, and the PC's CPU.
+visible result, what an idle screen costs, and the PC's CPU; and the picture
+while somebody works: changes a second, and how soon a window is there whole.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import argparse
 import json
 import multiprocessing
 import os
+import random
 import socket
 import statistics
 import struct
@@ -24,12 +26,13 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
-LINKS = {  # name: (bytes per second, one-way delay, screen, profile[, amigentd kind])
+LINKS = {  # name: (bytes per second, one-way delay, screen, profile[, amigentd kind[, protocol]])
     "50K/20ms": (50_000, 0.020, (640, 512), "68020"),
     "50K/100ms": (50_000, 0.100, (640, 512), "68020"),
     "15K/20ms": (15_000, 0.020, (640, 512), "68020"),
@@ -37,7 +40,18 @@ LINKS = {  # name: (bytes per second, one-way delay, screen, profile[, amigentd 
     "68000 15K/100ms": (15_000, 0.100, (640, 256), "68000"),
     "68000 15K/100ms chunky": (15_000, 0.100, (640, 256), "68000", "old"),  # amigentd before planar
     "RTG 15K/100ms": (15_000, 0.100, (1024, 768), "68020", "rtg"),  # graphics card: format 2
+    # the same with an amigentd that knows the waiting frame
+    "15K/100ms p8": (15_000, 0.100, (640, 512), "68020", "yes", 8),
+    "50K/20ms p8": (50_000, 0.020, (640, 512), "68020", "yes", 8),
+    "68000 15K/100ms p8": (15_000, 0.100, (640, 256), "68000", "yes", 8),
+    "RTG 15K/100ms p8": (15_000, 0.100, (1024, 768), "68020", "rtg", 8),
+    # a LAN and a graphics card on a fast CPU: what reading the card costs decides
+    "LAN 1366x768": (1_500_000, 0.005, (1366, 768), "card", "rtg", 7),
+    "LAN 1366x768 p8": (1_500_000, 0.005, (1366, 768), "card", "rtg", 8),
+    "LAN 1920x1080": (1_500_000, 0.005, (1920, 1080), "card", "rtg", 7),
+    "LAN 1920x1080 p8": (1_500_000, 0.005, (1920, 1080), "card", "rtg", 8),
 }
+RECORDING = 1 / 30  # s: changes closer together than this are one change to a 30 fps recording
 TIMEOUT = 20.0
 
 
@@ -47,16 +61,20 @@ def rgb(c: int) -> tuple:
 
 # ---------------------------------------------------------------- the Amiga side, in a child
 
-def _amiga(conn, rate, delay, size, profile, kind) -> None:
+def _amiga(conn, rate, delay, size, profile, kind, protocol) -> None:
     from slowlink import FakeAmiga, SlowLink
 
-    amiga = FakeAmiga(*size, profile=profile, planar=kind)
-    link = SlowLink(amiga.port, rate, delay)
+    lan = {"buffer": 1 << 16} if rate > 1e6 else {}
+    amiga = FakeAmiga(*size, profile=profile, planar=kind, protocol=protocol,
+                      **({"sndbuf": 1 << 16} if lan else {}))
+    link = SlowLink(amiga.port, rate, delay, **lan)
     conn.send(link.port)
     while True:
         msg = conn.recv()
         if msg[0] == "busy":
-            amiga.busy = msg[1]
+            amiga.busy, amiga.busy_every = msg[1:]
+        elif msg[0] == "window":
+            amiga.window = msg[1]
         elif msg[0] == "stats":
             conn.send({"down": link.down, "up": link.up, "frames": amiga.frames, "cpu": amiga.cpu_time,
                        "commands": amiga.commands, "marks": amiga.marks,
@@ -66,10 +84,10 @@ def _amiga(conn, rate, delay, size, profile, kind) -> None:
 
 
 class Amiga:
-    def __init__(self, rate, delay, size, profile, kind="yes"):
+    def __init__(self, rate, delay, size, profile, kind="yes", protocol=3):
         ctx = multiprocessing.get_context("fork")
         self.conn, child = ctx.Pipe()
-        self.proc = ctx.Process(target=_amiga, args=(child, rate, delay, size, profile, kind), daemon=True)
+        self.proc = ctx.Process(target=_amiga, args=(child, rate, delay, size, profile, kind, protocol), daemon=True)
         self.proc.start()
         self.port = self.conn.recv()
         self.lock = threading.Lock()
@@ -79,9 +97,13 @@ class Amiga:
             self.conn.send(("stats",))
             return self.conn.recv()
 
-    def busy(self, region) -> None:
+    def busy(self, region, every: float = 0.2) -> None:
         with self.lock:
-            self.conn.send(("busy", region))
+            self.conn.send(("busy", region, every))
+
+    def window(self, *window) -> None:
+        with self.lock:
+            self.conn.send(("window", window))
 
     def close(self) -> None:
         with self.lock:
@@ -108,6 +130,7 @@ class Page:
         self.tiles: dict = {}  # (x, y) -> (w, h, data)
         self.bytes = 0
         self.first_tile = None
+        self.log: deque = deque(maxlen=100_000)  # (when, tiles) of every picture message
         self.cond = threading.Condition()
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -158,6 +181,7 @@ class Page:
             if self.first_tile is None:
                 self.first_tile = time.perf_counter()
             self.tiles.update(found)
+            self.log.append((time.perf_counter(), found.keys()))
             self.cond.notify_all()
 
     def pixel(self, x, y):
@@ -266,12 +290,12 @@ def run_one(name: str) -> dict:
 
     cursor = lambda s: (s["cursor"][0] + 2, s["cursor"][1] + 2)  # noqa: E731
 
-    def keys(label, n=5):
+    def keys(label, n=8):
         lat = []
         for _ in range(n):
-            time.sleep(0.3)
+            time.sleep(0.3 + random.random() * 0.4)  # at any moment between two sweeps
             lat.append(act(lambda: page.send({"t": "char", "c": "a", "q": 0}), cursor))
-        out[label] = statistics.median(v for _, v in lat)
+        out[label] = statistics.mean(v for _, v in lat)
         out[label + "_amiga"] = statistics.median(a for a, _ in lat)
         if os.environ.get("BENCH_DEBUG"):
             print(label, [(round(a * 1000), round(v * 1000)) for a, v in lat], file=sys.stderr)
@@ -283,14 +307,14 @@ def run_one(name: str) -> dict:
     keys("key_busy")
 
     clicks = []
-    for i in range(5):
-        px, py = 40 + i * 50, h // 2 - 40 + (i % 3) * 20
+    for i in range(8):
+        px, py = 40 + i * 30, h // 2 - 40 + (i % 3) * 20
         page.send({"t": "move", "x": px, "y": py})
-        time.sleep(0.4)
+        time.sleep(0.4 + random.random() * 0.4)
         clicks.append(act(lambda: (page.send({"t": "buttons", "mask": 1}),
                                    page.send({"t": "buttons", "mask": 0})),
                           lambda s, px=px, py=py: (px, py))[1])
-    out["click_busy"] = statistics.median(clicks)
+    out["click_busy"] = statistics.mean(clicks)
 
     # typing a word: from the first key to the last one visible
     time.sleep(0.5)
@@ -337,11 +361,109 @@ def run_one(name: str) -> dict:
         time.sleep(0.005)
     out["repeat_overrun"] = last - released
     amiga.busy(None)
+    out.update(_at_work(amiga, page, w, h))
 
     c9, wall9 = os.times(), time.perf_counter()
     out["cpu_pct"] = 100 * (c9.user + c9.system - cpu0.user - cpu0.system) / (wall9 - wall0)
     out["ws_bytes"] = page.bytes
     amiga.close()
+    return out
+
+
+class Wiggle:
+    """A hand that never rests: the pointer goes round in a small circle."""
+
+    def __init__(self, page, x, y):
+        self.page, self.x, self.y, self.on = page, x, y, True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        i = 0
+        while self.on:
+            i += 1
+            self.page.send({"t": "move", "x": self.x + i % 20, "y": self.y + i // 20 % 10})
+            time.sleep(0.008)
+
+    def stop(self):
+        self.on = False
+        self.thread.join()
+
+
+def _updates(page, start, end, where) -> float:
+    """Changes a second somebody sees in those tiles, as a 30 fps recording has them."""
+    with page.cond:
+        hits = [at for at, tiles in page.log if start <= at < end and where & tiles]
+    return len({int((at - start) / RECORDING) for at in hits}) / (end - start)
+
+
+def _at_work(amiga, page, w, h) -> dict:
+    """What the complaint was about: the picture while somebody works.
+
+    Something animates in the top right at 25 steps a second, the pointer
+    moves all the time at the bottom left, and clicks open windows far away."""
+    out = {}
+    right = (w - 64 * 4) // 64 * 64
+    tiles = {(x, y) for x in range(right, right + 256, 64) for y in (64, 128)}
+    amiga.busy((right, 64, 256, 128), 0.04)
+    time.sleep(1)
+    now = time.perf_counter()
+    time.sleep(4)
+    out["updates_still"] = _updates(page, now, now + 4, tiles)
+    hand = Wiggle(page, 70, h - 60)
+    time.sleep(1)
+    now, s0 = time.perf_counter(), amiga.stats()
+    time.sleep(5)
+    s1 = amiga.stats()
+    out["updates_moving"] = _updates(page, now, now + 5, tiles)
+    out["amiga_moving_pct"] = 100 * (s1["cpu"] - s0["cpu"]) / 5
+
+    # a key while all that goes on: when the Amiga has it
+    late = []
+    for _ in range(15):
+        time.sleep(0.13)
+        before, start = amiga.stats()["marks"], time.perf_counter()
+        page.send({"t": "char", "c": "a", "q": 0})
+        while amiga.stats()["marks"] == before and time.perf_counter() - start < TIMEOUT:
+            time.sleep(0.001)
+        late.append(time.perf_counter() - start)
+    out["input_moving"] = statistics.median(late)
+    out["input_moving_worst"] = max(late)
+    hand.stop()
+
+    whole, parts = [], []
+    ww, wh = min(448, w // 2), min(320, h // 2)
+    for i in range(10):
+        time.sleep(0.5 + 0.037 * i)
+        x, y, colour = w // 4 + (i * 61) % (w // 4), 8 + (i * 37) % max(1, h // 2 - 40), 4 + i % 12
+        shown = {((tx, ty), max(x, tx), max(y, ty)) for tx in range(x // 64 * 64, x + ww, 64)
+                 for ty in range(y // 64 * 64, y + wh, 64)}
+        # the rows at a tile's top stay plain; the last, cut tiles have them too
+        shown = {(t, px, py) for t, px, py in shown if py % 64 < 12 and t not in tiles}
+        want = rgb(colour)
+        page.send({"t": "move", "x": 30 + i, "y": h - 40})
+        time.sleep(0.15)
+        amiga.window(x, y, ww, wh, colour, 0.05)
+        first = [None]
+
+        def check():
+            good = [page.pixel(px, py) == want for _, px, py in shown]
+            if first[0] is None and any(good):
+                first[0] = time.perf_counter()
+            return all(good)
+
+        start = time.perf_counter()
+        page.send({"t": "buttons", "mask": 1})
+        page.send({"t": "buttons", "mask": 0})
+        done = page.wait(check) or start + TIMEOUT
+        whole.append(done - start)
+        parts.append(done - (first[0] or start))
+    out["window_whole"], out["window_worst"] = statistics.median(whole), max(whole)
+    out["window_parts"] = statistics.median(parts)
+    amiga.busy(None)
+    if os.environ.get("BENCH_DEBUG"):
+        print("windows", [(round(a * 1000), round(b * 1000)) for a, b in zip(whole, parts)],
+              "keys", [round(v * 1000) for v in late], file=sys.stderr)
     return out
 
 
@@ -352,6 +474,10 @@ ROWS = [("first_tile", "first tile", "s"), ("full_picture", "full picture", "s")
         ("key_busy_amiga", "  of it to the Amiga", "ms"),
         ("click_busy", "click, busy", "ms"), ("word_busy", "8-key word, last key", "ms"),
         ("drag_end_busy", "drag end, busy", "ms"), ("repeat_overrun", "key repeat overrun", "ms"),
+        ("updates_still", "updates, hand still", "/s"), ("updates_moving", "updates, hand moving", "/s"),
+        ("input_moving", "key meanwhile, to Amiga", "ms"), ("input_moving_worst", "  the slowest of 15", "ms"),
+        ("window_whole", "click to whole window", "ms"), ("window_worst", "  the slowest of 10", "ms"),
+        ("window_parts", "  first part to last", "ms"), ("amiga_moving_pct", "Amiga CPU, hand moving", "%"),
         ("idle_down_Bps", "idle wire down", "B/s"), ("idle_page_Bps", "idle to the page", "B/s"),
         ("idle_up_Bps", "idle wire up", "B/s"),
         ("idle_frames_per_s", "idle FRAMEs", "/s"),
@@ -375,10 +501,10 @@ def table(results: dict) -> str:
     lines = []
     for link in next(iter(results.values())):
         lines.append(f"\n{link}")
-        lines.append(f"  {'':24}" + "".join(f"{i:>12}" for i in impls))
+        lines.append(f"  {'':30}" + "".join(f"{i:>12}" for i in impls))
         for key, label, unit in ROWS:
             cells = "".join(f"{_fmt(results[i].get(link, {}).get(key), unit):>12}" for i in impls)
-            lines.append(f"  {label + ' (' + unit + ')':24}{cells}")
+            lines.append(f"  {label + ' (' + unit + ')':30}{cells}")
     return "\n".join(lines)
 
 
