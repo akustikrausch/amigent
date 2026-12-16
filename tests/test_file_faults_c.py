@@ -66,6 +66,7 @@ def build(folder: Path) -> Path:
     code = SOURCE.read_text(encoding="latin-1")
     parts = [_cut(code, sig) for sig in HELPERS + FIRST]
     parts.append(code[code.index(FILEWAIT[0]):code.index(FILEWAIT[1])])
+    parts.append(_cut(code, "static ULONG crc_table[256];"))  # and crc_init()
     parts += [code[code.index("#define Z_WIN 32768L"):code.index("#define Z_BUF")],
               code[code.index("static const UWORD z_lbase[29]"):code.index("static BOOL z_ready;")],
               code[code.index("/* ---- inflate"):code.index("/* ---- how fast this Amiga packs")]]
