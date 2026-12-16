@@ -120,7 +120,7 @@ Always 10 bytes: `u8 command`, `u8 arg`, `u16 x`, `u16 y`, `u16 w`, `u16 h`.
 | nr | command | arg | fields | reply |
 |---|---|---|---|---|
 | 1 | INFO | | | info |
-| 2 | FRAME | 1 = everything, 2 = planar welcome, 4 = more methods, 8/16 = deflate (protocol 5), 32 = full colour, 64 = RGB332 tiles allowed (1.8.0) | region | frame, or [planar](#planar) with 2 |
+| 2 | FRAME | 1 = everything, 2 = planar welcome, 4 = more methods, 8/16 = deflate (protocol 5), 32 = full colour, 64 = RGB332 tiles allowed (1.8.0), 128 = [wait](#waiting-for-a-change) for a change (protocol 8) | region | frame, or [planar](#planar) with 2 |
 | 3 | MOVE | | x, y | ok |
 | 4 | BUTTON | mask: 1 left, 2 right, 4 middle; 8 through the port's pins (1.8.0) | | ok |
 | 5 | RAWKEY | 1 = press | x = rawkey, y = qualifier | ok |
@@ -210,6 +210,13 @@ The fine print:
   happen for arg 1, for tiles older than that, and for everything read less
   than a quarter of a second after the last MOVE, BUTTON, RAWKEY or CHAR, so a
   look right after a click shows what the click did.
+- From protocol 8, a graphics card screen whose pixels are plain memory (15, 16,
+  24 or 32 bit) is compared with a copy in the card's own format, and only the
+  tiles that changed are converted. That takes the size of the screen in memory
+  once more; without plenty free, and for screens of 256 colours, the screen is
+  read as before. Such a look costs little, so there is no reading ahead then
+  and no answer is older than a tenth of a second. `direct=1` in SYSINFO says
+  the last look went this way.
 - A new screen size (another screen in front) starts over: the next frame sends
   every tile.
 - Screens on the chipset are read through their palette, HAM6 and HAM8
@@ -370,6 +377,41 @@ own encoder speaks RGB332 only, so in full colour amigentd reads the screen
 itself there. An amigentd before 1.8.0 ignores bits `32` and `64` and answers
 in format `2`. Format `3` shares the picture with formats 0 and 2; changing
 between full colour and RGB332 sends every tile again.
+
+### waiting for a change
+
+From protocol 8, FRAME with arg bit `128` together with `2` (and without `1`)
+need not be asked again and again:
+
+- If the region holds changed tiles, the answer is a normal frame, at once.
+- If not, amigentd goes on looking and answers as soon as it finds some, with an
+  empty frame (tile count 0) after at most 1000 ms, or at once when anything
+  arrives from the client, when a [pause](#pause) begins or when another screen
+  comes to the front. A new palette on a planar screen counts as a change: it
+  comes with a frame that may have no tiles.
+- Input that arrives during the wait is done first, then the frame goes out, then
+  the answers to the input: [the order](#input-during-a-reply) is the order asked.
+- A newcomer that asks for the screen gets it, as always; the old line closes.
+
+A client keeps one such request in flight, as the last frame it asked for, and may
+write input behind it at any time. The bit changes nothing else: formats,
+methods and the region mean what they mean without it. With `1`, without `2`,
+or during a pause it is ignored. A client that holds no picture gets everything
+at once, as it would without the bit.
+
+amigentd looks in steps of a few milliseconds: at the tiles round the pointer,
+then at the next rows of the region, and a round that input cut short goes on
+where it stopped in the next wait. Once a row has news, the rows next to it are
+read too, so a window that opens comes in one frame. Between the steps
+it rests: looking takes at most half of the Amiga's time for two seconds after
+input, or while the screen is busy (more than clocks and a cursor), a quarter
+after that and a tenth once nothing happened for 15 seconds; a little more where a
+look at the whole screen takes over a tenth of a second, half of that on a
+graphics card behind a slow bus. Packing a frame is followed by a rest as well,
+150 ms at most, so a screen that moves all the time leaves time for the program that
+moves it. On a graphics card screen that is busy or in use, a rest ends after a few
+milliseconds when no other program wants the CPU. A ZZ9000 is asked as often as
+before.
 
 ## windows
 

@@ -116,7 +116,7 @@ static struct Task *volatile audio_task;
 #include "os4compat.h"
 #endif
 
-#define PROTOCOL_VERSION 7
+#define PROTOCOL_VERSION 8
 #define NAMES_MAX 4096  /* SYSINFO ports= and tasks= */
 #define DEFAULT_PORT 6801
 #define TILE 64
@@ -130,6 +130,7 @@ static struct Task *volatile audio_task;
 #define IDLE_SECONDS 120
 #define MAX_AGE_MS 500
 #define SETTLE_MS 250
+#define DIRECT_AGE_MS 100  /* MAX_AGE_MS for a screen read straight from the card, see "direct" */
 #define IO_SECONDS 30
 #define LISTEN_QUEUE 10  /* our port: plain clients and the TLS pumps, several at once */
 #define PAUSE_MAX 65535  /* seconds, about 18 hours: what INFO's u16 can tell */
@@ -140,6 +141,9 @@ static struct Task *volatile audio_task;
  * line works while the CPU packs, late enough for full packets. Plipbox and
  * serial pay per packet, not per byte. */
 #define SEND_EARLY 8192
+/* For a client that waits for changes, also once packing took this long: the
+ * first tiles of a big change are on their way while the rest is packed. */
+#define SEND_EARLY_MS 20
 #define CHUNK 32768
 #define PENDING 12  /* connections that have not said yet what they are: the TLS pumps
                      * (up to 8) arrive together, and a slow machine takes them in turn */
@@ -303,6 +307,10 @@ static BOOL keep_reused;   /* found from before a warm restart */
 static void keep_close(void);
 static LONG hung_now(char *what, LONG size, ULONG *secs);
 
+/* E clock ticks: finer than now_ms(), for differences up to an hour. */
+static ULONG tick(void);
+static ULONG idle_ticks;  /* spent waiting for the client's socket, see frame_waited() */
+
 static LONG watch(fd_set *r, LONG top);
 static volatile BOOL tls_ready;
 static volatile BOOL tls_open;  /* the TLS port listens right now */
@@ -333,7 +341,7 @@ static BOOL ready(BOOL writing)
     for (;;) {
         fd_set r, w;
         struct timeval tv = {IO_SECONDS, 0};
-        ULONG sigs = SIGBREAKF_CTRL_C | rexx_signal() | cx_signal();
+        ULONG sigs = SIGBREAKF_CTRL_C | rexx_signal() | cx_signal(), since;
         LONG n, top;
 
         BOOL sneak = writing && in_have < (LONG)sizeof(in_cmd) && nacks < (LONG)sizeof(acks);
@@ -344,7 +352,9 @@ static BOOL ready(BOOL writing)
         if (sneak)  /* the mouse doesn't queue behind a frame */
             FD_SET(client, &r);
         top = watch(&r, client);
+        since = tick();
         n = WaitSelect(top + 1, &r, &w, NULL, &tv, &sigs);
+        idle_ticks += tick() - since;
         if (sigs & SIGBREAKF_CTRL_C)
             quit = TRUE;
         if (sigs & rexx_signal())  /* a question from ARexx doesn't wait for the frame */
@@ -817,6 +827,8 @@ static BOOL type_char(UWORD ch, UWORD extra)
 static struct SignalSemaphore picture;
 static struct Task *server, *reader;
 static BYTE reader_gone = -1;
+static BYTE cpu_free = -1;  /* signal from the reader to the server: nobody else wants the CPU */
+#define PROBE_PRI -20       /* below everything that works, jobs in the background included */
 static volatile BOOL reader_quit;
 static ULONG *stamp;
 static UBYTE *want;
@@ -839,6 +851,18 @@ static ULONG now_ms(void)
     ReadEClock(&ev);
     ms = (ULONG)((((unsigned long long)ev.ev_hi << 32) | ev.ev_lo) / khz);
     return ms ? ms : 1;  /* 0 means never read */
+}
+
+static ULONG tick_khz;  /* ticks a millisecond */
+
+static ULONG tick(void)
+{
+    struct EClockVal ev;
+
+    if (!tick_khz)
+        tick_khz = ReadEClock(&ev) / 1000;
+    ReadEClock(&ev);
+    return ev.ev_lo;
 }
 
 /* PAUSE: no screen is read until pause_end, so a test or a benchmark has the
@@ -905,9 +929,11 @@ static ULONG wait_ms(LONG ms, ULONG sigs)
 }
 
 static BOOL tc_buffers(BOOL on);
+static void raw_free(void);
 
 static void free_frame(void)
 {
+    raw_free();
     FreeVec(ref);
     FreeVec(cur);
     FreeVec(valid);
@@ -1367,6 +1393,337 @@ static void read_rgb(struct Screen *scr, LONG x0, LONG y0, LONG w, LONG h, UBYTE
                    read_lut8(scr, x0, y0, w, h, out)))
             ReadPixelArray(out, 0, 0, w * 3, &scr->RastPort, x0, y0, w, h, RECTFMT_RGB);
     }
+}
+
+/* ---- graphics card screens, read directly ------------------------------- */
+
+/* ReadPixelArray(RECTFMT_RGB), the split into planes and the compare with ref
+ * touch every pixel three times, whether it changed or not: most of a look at
+ * a big screen went there. So with memory to spare amigentd keeps a copy of
+ * the card's pixels as they are, in the card's own format. A look then moves
+ * a row of pixels into a small buffer and compares it with the copy, long by
+ * long; only a tile that differs is converted into cur.
+ *
+ * cur always comes from the copy and never from a second look at the card, so
+ * the two cannot disagree: rawv[] is 1 for a tile whose cur was made from its
+ * copy, and anything else that writes cur has to clear it (raw_forget()).
+ * Screens of 256 colours or less, screens that are not plain memory, unknown
+ * formats and AmigaOS 4 are read the old way. */
+static UBYTE *raw, *raw_line_mem, *raw_line, *rawv;
+static LONG raw_bpr, raw_bpp, raw_fmt = -1;
+static LONG raw_lines = 8;      /* rows read under one lock, see raw_read() */
+static ULONG raw_refused;       /* now_ms() when there was no memory for the copy; 0 for never */
+static BOOL raw_live;           /* the last tiles were read this way */
+static BOOL raw_burst;          /* MOVE16 from the card: Emu68 only */
+#define RAW_RESERVE (4L << 20)  /* the copy leaves this much memory free */
+#define RAW_LOCK_MS 3           /* the card is held about this long at most */
+#define RAW_TILES 64            /* tiles of one row compared in one go */
+
+#define PIX_RGB15 1
+#define PIX_BGR15 2
+#define PIX_RGB15PC 3
+#define PIX_BGR15PC 4
+#define PIX_RGB16 5
+#define PIX_BGR16 6
+#define PIX_RGB16PC 7
+#define PIX_BGR16PC 8
+#define PIX_RGB24 9
+#define PIX_BGR24 10
+#define PIX_ARGB32 11
+#define PIX_BGRA32 12
+#define PIX_RGBA32 13
+
+/* Bytes a pixel of a cybergraphics pixel format, 0 for one we don't convert. */
+static LONG raw_size(ULONG fmt)
+{
+    return fmt < PIX_RGB15 || fmt > PIX_RGBA32 ? 0 : fmt <= PIX_BGR16PC ? 2 : fmt <= PIX_BGR24 ? 3 : 4;
+}
+
+/* Where red, green and blue are in a pixel of 3 or 4 bytes. */
+static const UBYTE raw_at[5][3] = {{0, 1, 2}, {2, 1, 0}, {1, 2, 3}, {2, 1, 0}, {0, 1, 2}};
+
+/* n pixels of 15 or 16 bits as RGB888, the low bits 0 as ReadPixelArray leaves them. */
+static void raw_rgb16(LONG fmt, const UBYTE *src, UBYTE *dst, LONG n)
+{
+    LONG hi = fmt == PIX_RGB15PC || fmt == PIX_BGR15PC || fmt == PIX_RGB16PC || fmt == PIX_BGR16PC;
+    LONG r = fmt & 1 ? 0 : 2, b = 2 - r;  /* RGB formats are the odd ones */
+    BOOL six = fmt >= PIX_RGB16;
+    ULONG v;
+
+    for (; n > 0; n--, src += 2, dst += 3) {
+        v = (ULONG)src[hi] << 8 | src[1 - hi];
+        dst[b] = (UBYTE)(v << 3);
+        if (six) {
+            dst[1] = (UBYTE)(v >> 3 & 0xFC);
+            dst[r] = (UBYTE)(v >> 8 & 0xF8);
+        } else {
+            dst[1] = (UBYTE)(v >> 2 & 0xF8);
+            dst[r] = (UBYTE)(v >> 7 & 0xF8);
+        }
+    }
+}
+
+/* n pixels of 3 or 4 bytes into the planes of a full colour picture. */
+static void raw_split(const UBYTE *src, LONG size, const UBYTE *at, UBYTE *r, LONG plane, LONG n)
+{
+    UBYTE *g = r + plane, *b = g + plane, *end = r + n;
+    const UBYTE *sr = src + at[0], *sg = src + at[1], *sb = src + at[2];
+
+    for (; r < end; sr += size, sg += size, sb += size) {
+        *r++ = *sr;
+        *g++ = *sg;
+        *b++ = *sb;
+    }
+}
+
+/* And as RGB332. */
+static void raw_332(const UBYTE *src, LONG size, const UBYTE *at, UBYTE *dst, LONG n)
+{
+    const UBYTE *r = to332_at, *g = r + 256, *b = r + 512;
+    const UBYTE *sr = src + at[0], *sg = src + at[1], *sb = src + at[2];
+    UBYTE *end = dst + n;
+
+    for (; dst < end; sr += size, sg += size, sb += size)
+        *dst++ = r[*sr] | g[*sg] | b[*sb];
+}
+
+/* One row of a tile from the copy into cur. */
+static void raw_convert(LONG fmt, const UBYTE *src, UBYTE *dst, LONG n)
+{
+    LONG size = raw_size(fmt);
+
+    if (size == 2) {
+        UBYTE px[3 * TILE];
+        raw_rgb16(fmt, src, px, n);
+        if (pix == 1)
+            rgb_to_332(px, dst, n);
+        else
+            rgb_split(px, dst, ref_w * ref_h, n);
+    } else if (pix == 1)
+        raw_332(src, size, raw_at[fmt - PIX_RGB24], dst, n);
+    else
+        raw_split(src, size, raw_at[fmt - PIX_RGB24], dst, ref_w * ref_h, n);
+}
+
+/* Do n bytes differ? Both long aligned. Eight longs a turn and no way out
+ * before the end: rows are nearly always equal, and a second branch a turn
+ * doubled the time under Emu68. */
+static BOOL bytes_differ(const UBYTE *x, const UBYTE *y, LONG n)
+{
+    const ULONG *a = (const ULONG *)x, *b = (const ULONG *)y;
+    ULONG d = 0;
+
+    for (; n >= 32; n -= 32, a += 8, b += 8)
+        d |= (a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]) |
+             (a[4] ^ b[4]) | (a[5] ^ b[5]) | (a[6] ^ b[6]) | (a[7] ^ b[7]);
+    for (; n >= 4; n -= 4)
+        d |= *a++ ^ *b++;
+    for (x = (const UBYTE *)a, y = (const UBYTE *)b; n > 0; n--)
+        d |= *x++ ^ *y++;
+    return d != 0;
+}
+
+/* n times 32 bytes, n > 0, n < 32768. From a graphics card MOVEM is three
+ * times as fast as single longs under Emu68 and no slower elsewhere; MOVE16
+ * is faster still, but real boards do not all take a burst, so only there. */
+#if defined(__VBCC__) && !defined(__amigaos4__)
+void copy_movem(__reg("a0") const UBYTE *src, __reg("a1") UBYTE *dst, __reg("d0") LONG n) =
+    "\tmovem.l\td2-d7/a2,-(sp)\n\tsubq.w\t#1,d0\n"
+    "\tmovem.l\t(a0)+,d1-d7/a2\n\tmovem.l\td1-d7/a2,(a1)\n\tlea\t32(a1),a1\n\tdbra\td0,*-12\n"
+    "\tmovem.l\t(sp)+,d2-d7/a2";
+void copy_move16(__reg("a0") const UBYTE *src, __reg("a1") UBYTE *dst, __reg("d0") LONG n) =
+    "\tsubq.w\t#1,d0\n\tdc.w\t$F620,$9000,$F620,$9000\n\tdbra\td0,*-8";  /* move16 (a0)+,(a1)+ twice */
+#else
+static void copy_movem(const UBYTE *src, UBYTE *dst, LONG n)
+{
+    const ULONG *s = (const ULONG *)src;
+    ULONG *d = (ULONG *)dst;
+
+    for (; n > 0; n--, s += 8, d += 8) {
+        d[0] = s[0], d[1] = s[1], d[2] = s[2], d[3] = s[3];
+        d[4] = s[4], d[5] = s[5], d[6] = s[6], d[7] = s[7];
+    }
+}
+#define copy_move16 copy_movem
+#endif
+
+/* n bytes of the card at src, which is even, to dst, which is on a line of 16. */
+static void raw_fetch(const UBYTE *src, UBYTE *dst, LONG n)
+{
+    LONG blocks = n >> 5;
+
+    if (blocks) {
+        if (raw_burst && !((ULONG)src & 15))
+            copy_move16(src, dst, blocks);
+        else
+            copy_movem(src, dst, blocks);
+        src += blocks << 5, dst += blocks << 5;
+    }
+    for (n &= 31; n >= 4; n -= 4, src += 4, dst += 4)
+        *(ULONG *)dst = *(const ULONG *)src;
+    while (n-- > 0)
+        *dst++ = *src++;
+}
+
+static BOOL differs(LONG x, LONG y, LONG tw, LONG th);
+
+static void raw_free(void)
+{
+    FreeVec(raw);
+    FreeVec(raw_line_mem);
+    FreeVec(rawv);
+    raw = raw_line_mem = raw_line = rawv = NULL;
+    raw_fmt = -1;
+    raw_live = FALSE;
+}
+
+/* cur was written by someone else, or will be: the copy no longer vouches for it. */
+static void raw_forget(void)
+{
+    if (rawv)
+        memset(rawv, 0, cols * rows);
+}
+
+/* The copy for pixels of fmt, ref_w by ref_h; FALSE without memory to spare. */
+static BOOL raw_fit(LONG fmt)
+{
+    LONG size = raw_size(fmt), bpr = (ref_w * size + 3) & ~3;
+    ULONG need = (ULONG)bpr * ref_h;
+
+    if (raw && fmt == raw_fmt)
+        return TRUE;
+    if (raw && size == raw_bpp) {  /* same size, other order: nothing in it counts */
+        raw_fmt = fmt;
+        raw_forget();
+        return TRUE;
+    }
+    if (raw_refused && now_ms() - raw_refused < TC_RETRY_MS)
+        return FALSE;
+    raw_free();
+    raw_refused = 0;
+    if (AvailMem(MEMF_ANY | MEMF_LARGEST) > need && AvailMem(MEMF_ANY) > 2 * need + RAW_RESERVE) {
+        raw = AllocVec(need, MEMF_ANY);
+        raw_line_mem = AllocVec(bpr + 16, MEMF_ANY);
+        rawv = AllocVec(cols * rows, MEMF_ANY | MEMF_CLEAR);
+    }
+    if (!raw || !raw_line_mem || !rawv) {
+        raw_free();
+        raw_refused = now_ms();
+        return FALSE;
+    }
+    raw_line = (UBYTE *)(((ULONG)raw_line_mem + 15) & ~15UL);
+    raw_bpr = bpr;
+    raw_bpp = size;
+    raw_fmt = fmt;
+    return TRUE;
+}
+
+#define LBMI_PIXFMT 0x84001004
+#define LBMI_BYTESPERPIX 0x84001005
+#define LBMI_BYTESPERROW 0x84001006
+#ifndef LBMI_BASEADDRESS
+#define LBMI_BASEADDRESS 0x84001007
+#endif
+#ifndef CYBRMATTR_PIXFMT
+#define CYBRMATTR_PIXFMT 0x80000004
+#endif
+#ifndef CYBRMATTR_ISLINEARMEM
+#define CYBRMATTR_ISLINEARMEM 0x80000009
+#endif
+
+/* The card's pixels of rows y0..y0+th, tiles tx0..tx1, against the copy and
+ * into it; dirty[] gets 1 for each tile that differs. FALSE when the card
+ * would not say where they are. Nothing but memory is touched while the
+ * bitmap is locked, and not for longer than RAW_LOCK_MS or so: a slow bus
+ * gets fewer rows a lock. */
+static BOOL raw_rows(struct BitMap *bm, LONG y0, LONG th, LONG tx0, LONG tx1, UBYTE *dirty)
+{
+    LONG x0 = tx0 * TILE, x1 = (tx1 + 1) * TILE < ref_w ? (tx1 + 1) * TILE : ref_w;
+    LONG n = (x1 - x0) * raw_bpp, step = TILE * raw_bpp, y = y0, end, tx, at, left;
+    UBYTE *old = raw + y0 * raw_bpr + x0 * raw_bpp;
+
+    while (y < y0 + th) {
+        ULONG base = 0, bpr = 0, fmt = ~0UL, size = 0, took;
+        struct TagItem tags[5];
+        const UBYTE *src;
+        APTR lock;
+
+        tags[0].ti_Tag = LBMI_BASEADDRESS, tags[0].ti_Data = (ULONG)&base;
+        tags[1].ti_Tag = LBMI_BYTESPERROW, tags[1].ti_Data = (ULONG)&bpr;
+        tags[2].ti_Tag = LBMI_PIXFMT, tags[2].ti_Data = (ULONG)&fmt;
+        tags[3].ti_Tag = LBMI_BYTESPERPIX, tags[3].ti_Data = (ULONG)&size;
+        tags[4].ti_Tag = TAG_DONE;
+        took = tick();
+        if (!(lock = LockBitMapTagList(bm, tags)))
+            return FALSE;
+        if (!base || (base & 1) || (bpr & 1) || fmt != (ULONG)raw_fmt || size != (ULONG)raw_bpp ||
+            bpr < (ULONG)(ref_w * raw_bpp)) {
+            UnLockBitMap(lock);
+            return FALSE;
+        }
+        src = (const UBYTE *)base + y * bpr + x0 * raw_bpp;
+        end = y + raw_lines < y0 + th ? y + raw_lines : y0 + th;
+        left = end - y;
+        for (; y < end; y++, src += bpr, old += raw_bpr) {
+            raw_fetch(src, raw_line, n);
+            if (!bytes_differ(raw_line, old, n))
+                continue;
+            for (tx = tx0, at = 0; tx <= tx1; tx++, at += step)
+                if (!dirty[tx - tx0] && bytes_differ(raw_line + at, old + at, at + step < n ? step : n - at))
+                    dirty[tx - tx0] = 1;
+            memcpy(old, raw_line, n);
+        }
+        UnLockBitMap(lock);
+        took = (tick() - took) / (tick_khz ? tick_khz : 1);
+        if (took > RAW_LOCK_MS && raw_lines > 2)
+            raw_lines >>= 1;
+        else if (took < RAW_LOCK_MS - 1 && left == raw_lines && raw_lines < TILE)
+            raw_lines <<= 1;
+    }
+    return TRUE;
+}
+
+/* read_tiles() for a card's screen that is plain memory: FALSE when this one
+ * has to go the old way. Tiles that did not change keep cur, and with it what
+ * valid[] says about them. */
+static BOOL raw_read(struct Screen *scr, LONG ty, LONG tx0, LONG tx1)
+{
+    struct BitMap *bm = scr->RastPort.BitMap;
+    LONG y0 = ty * TILE, th = ref_h - y0 < TILE ? ref_h - y0 : TILE, tx, y;
+    ULONG fmt;
+    UBYTE dirty[RAW_TILES], *known = rawv;
+
+    if (os4_here() || !is_rtg(scr) || !GetCyberMapAttr(bm, CYBRMATTR_ISLINEARMEM))
+        return FALSE;
+    fmt = GetCyberMapAttr(bm, CYBRMATTR_PIXFMT);
+    if (!raw_size(fmt) || GetCyberMapAttr(bm, CYBRMATTR_BPPIX) != (ULONG)raw_size(fmt) || !raw_fit(fmt))
+        return FALSE;
+    for (; tx0 <= tx1; tx0 += RAW_TILES) {
+        LONG last = tx0 + RAW_TILES - 1 < tx1 ? tx0 + RAW_TILES - 1 : tx1;
+
+        known = rawv + ty * cols;
+        memset(dirty, 0, sizeof(dirty));
+        if (!raw_rows(bm, y0, th, tx0, last, dirty)) {
+            /* Rows already in the copy may not be in cur. */
+            memset(known + tx0, 0, tx1 - tx0 + 1);
+            return FALSE;
+        }
+        for (tx = tx0; tx <= last; tx++) {
+            LONG x = tx * TILE, tw = x + TILE < ref_w ? TILE : ref_w - x;
+            UBYTE *v = valid + ty * cols + tx;
+
+            if (known[tx] && !dirty[tx - tx0])
+                continue;
+            for (y = y0; y < y0 + th; y++)
+                raw_convert(fmt, raw + y * raw_bpr + x * raw_bpp, cur + y * ref_w + x, tw);
+            known[tx] = 1;
+            if (differs(x, y0, tw, th))
+                *v |= DIFF;
+            else
+                *v &= ~DIFF;
+        }
+    }
+    return TRUE;
 }
 
 /* ---- ZZ9000 ------------------------------------------------------------- */
@@ -1966,6 +2323,8 @@ static BOOL zz_sync(struct Screen *scr, BOOL force)
         zz.fails = 0;
         zz.ms = ms;
     }
+    raw_forget();  /* cur is the card's mirror now */
+    raw_live = FALSE;
     if (zz.cur != cur)
         zz_show_all();
     zz.live = zz.shown = TRUE;
@@ -1984,8 +2343,8 @@ static BOOL differs(LONG x, LONG y, LONG tw, LONG th)
         for (n = 0, at = p * plane + y * ref_w + x; n < th; n++, at += ref_w) {
             if (longs) {
                 const ULONG *a = (const ULONG *)(ref + at), *b = (const ULONG *)(cur + at);
-                for (i = 0; i < tw / 4; i++)
-                    if (a[i] != b[i])
+                for (i = tw >> 2; i > 0; i--)
+                    if (*a++ != *b++)
                         return TRUE;
             } else {
                 for (i = 0; i < tw; i++)
@@ -2003,8 +2362,14 @@ static void read_tiles(struct Screen *scr, LONG ty, LONG tx0, LONG tx1)
     LONG y0 = ty * TILE, x, n, t0;
     LONG th = ref_h - y0 < TILE ? ref_h - y0 : TILE;
     ULONG ms = now_ms();
+    BOOL direct = !zz.live && raw_read(scr, ty, tx0, tx1);
 
-    for (t0 = tx0; t0 <= tx1 && !zz.live; t0 += RGB_TILES) {  /* a couple of tiles at a time */
+    raw_live = direct;
+    if (direct)
+        zz.cur = NULL;
+    else if (rawv && !zz.live)
+        memset(rawv + ty * cols + tx0, 0, tx1 - tx0 + 1);
+    for (t0 = tx0; t0 <= tx1 && !zz.live && !direct; t0 += RGB_TILES) {  /* a couple of tiles at a time */
         LONG x0 = t0 * TILE, t1 = t0 + RGB_TILES - 1 < tx1 ? t0 + RGB_TILES - 1 : tx1;
         LONG cw = ((t1 + 1) * TILE < ref_w ? (t1 + 1) * TILE : ref_w) - x0;
         UBYTE *src = rgb;
@@ -2021,7 +2386,7 @@ static void read_tiles(struct Screen *scr, LONG ty, LONG tx0, LONG tx1)
         UBYTE *v = valid + ty * cols + x;
         /* Through the card, a tile it did not change kept its stamp: still as
          * different from ref as last time, so no compare of 4 KB. */
-        if (zz.live && stamp[ty * cols + x])
+        if (direct || (zz.live && stamp[ty * cols + x]))
             ;
         else if (differs(x * TILE, y0, (x + 1) * TILE < ref_w ? TILE : ref_w - x * TILE, th))
             *v |= DIFF;
@@ -2036,11 +2401,24 @@ static void read_tiles(struct Screen *scr, LONG ty, LONG tx0, LONG tx1)
 }
 
 /* Too old to answer from: never read, read before the last input had time to
- * show, or long ago. */
+ * show, or long ago. "Long" is short where a look costs little. An answer to
+ * FRAME_WAIT only needs what wait_change() has not read: it looked just now,
+ * and whatever changes next it finds in the next wait. */
+static BOOL waited;
+static LONG frame_tiles;  /* how many the last frame had */
+
 static BOOL stale(LONG t, ULONG ms)
 {
-    return !stamp[t] || (input_ms && (LONG)(stamp[t] - input_ms) < SETTLE_MS) ||
-           ms - stamp[t] > MAX_AGE_MS;
+    return !stamp[t] || (!waited && ((input_ms && (LONG)(stamp[t] - input_ms) < SETTLE_MS) ||
+                                     ms - stamp[t] > (raw_live ? DIRECT_AGE_MS : MAX_AGE_MS)));
+}
+
+/* Reading ahead for the next look pays where a look is slow. Straight from the
+ * card it would cost the Amiga more than it saves the client, and while a
+ * client waits for changes amigentd looks again by itself. */
+static BOOL ahead(void)
+{
+    return !waited && !raw_live;
 }
 
 /* Brings the tiles of a region up to date; FALSE without memory. */
@@ -2106,14 +2484,23 @@ static void refresh(void)
     UnlockIBase(lock);
 }
 
-/* Reads ahead at priority -1, a few tiles at a time, whenever a frame asks for it. */
+/* Reads ahead at priority -1, a few tiles at a time, whenever a frame asks for it.
+ * On Ctrl-E it tells the server once it gets the CPU at PROBE_PRI. */
 static void AMIGENT_SAVEDS reader_main(void)
 {
     struct Task *me = FindTask(NULL);
     BOOL more;
 
     while (!reader_quit) {
-        Wait(SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_F);
+        ULONG got = Wait(SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_E | SIGBREAKF_CTRL_F);
+
+        if ((got & SIGBREAKF_CTRL_E) && !reader_quit) {
+            SetTaskPri(me, PROBE_PRI);
+            Signal(server, 1UL << cpu_free);
+            SetTaskPri(me, -1);
+            if (!wanted)
+                continue;
+        }
         do {
             SetTaskPri(me, 2);
             ObtainSemaphore(&picture);
@@ -2207,7 +2594,8 @@ static BOOL frame_locked(BOOL force, LONG x, LONG y, LONG w, LONG h)
     }
     if (x1 > sw) x1 = sw;
     if (y1 > sh) y1 = sh;
-    want_region(x, y, x1, y1);  /* read again after the reply, for the next look */
+    if (ahead())
+        want_region(x, y, x1, y1);  /* read again after the reply, for the next look */
     for (ty = y / TILE; ty * TILE < y1; ty++) {
         for (tx = x / TILE; tx * TILE < x1; tx++) {
             UBYTE *v = valid + ty * cols + tx;
@@ -2221,6 +2609,7 @@ static BOOL frame_locked(BOOL force, LONG x, LONG y, LONG w, LONG h)
      * getting the changes, or starts over with everything. */
     if (count)
         owner = force || (client_id && owner == client_id) ? client_id : 0;
+    frame_tiles = count;
     be32(head, count);
     if (!put(head, 4))
         return FALSE;
@@ -2742,6 +3131,27 @@ static LONG planar_tile(LONG ttx, LONG tty, LONG bw, LONG th, BOOL ext, BOOL had
     return best;
 }
 
+/* Fills prgb with the screen's palette; TRUE when it is not the client's (ppal). */
+static BOOL planar_palette(struct Screen *scr, LONG *count)
+{
+    ULONG mode = GetVPModeID(&scr->ViewPort);
+    LONG colours = (mode & EXTRAHALFBRITE_KEY) && pdepth == 6 ? 32 : 1L << pdepth, i;
+
+    if (colours > scr->ViewPort.ColorMap->Count)
+        colours = scr->ViewPort.ColorMap->Count;
+    *count = colours;
+    get_rgb32(scr->ViewPort.ColorMap, 0, colours, prgb);
+    if (colours != pcolours)
+        return TRUE;
+    for (i = 0; i < 3 * colours; i++)
+        if ((UBYTE)(prgb[i] >> 24) != ppal[i])
+            return TRUE;
+    return FALSE;
+}
+
+static BOOL planar_poor;  /* no memory for the planes: the chunky way then */
+static UBYTE shown_as;    /* the last frame's kind, 1 planar, 2 chunky or classic */
+
 static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
 {
     struct Screen *scr;
@@ -2752,8 +3162,11 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
 
     lock = LockIBase(0);
     scr = pictured();
-    if (!planar_ok(scr) || !fit_planar(scr)) {
+    ok = planar_ok(scr);
+    planar_poor = ok && !fit_planar(scr);
+    if (!ok || planar_poor) {
         UnlockIBase(lock);
+        shown_as = 2;
         ObtainSemaphore(&picture);
         if (ext) {  /* format 2: chunky with all the tricks */
             ok = frame_chunky(force, x, y, w, h);
@@ -2766,6 +3179,7 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
             Signal(reader, SIGBREAKF_CTRL_F);
         return ok;
     }
+    shown_as = 1;
     zz.shown = FALSE;  /* a chipset screen, not through the card: the next look */
     zz.scr = NULL;     /* through it takes a new pass */
     /* Skipping and XOR need the client to hold pref: same connection, or the
@@ -2778,16 +3192,7 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
         flags |= 1;
     if ((mode & EXTRAHALFBRITE_KEY) && pdepth == 6)
         flags |= 4;
-    colours = 1L << pdepth;
-    if (flags & 4)
-        colours = 32;
-    if (colours > scr->ViewPort.ColorMap->Count)
-        colours = scr->ViewPort.ColorMap->Count;
-    get_rgb32(scr->ViewPort.ColorMap, 0, colours, prgb);
-    for (i = 0; i < 3 * colours; i++)
-        if ((UBYTE)(prgb[i] >> 24) != ppal[i])
-            break;
-    if (force || colours != pcolours || i < 3 * colours) {
+    if (planar_palette(scr, &colours) || force) {
         flags |= 2;
         for (i = 0; i < 3 * colours; i++)
             ppal[i] = prgb[i] >> 24;
@@ -2799,7 +3204,7 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
     if (y1 > ph) y1 = ph;
     tx1 = (x1 - 1) / TILE, ty1 = (y1 - 1) / TILE;
     for (ty = y / TILE; ty <= ty1 && x < x1 && y < y1; ty++) {
-        if (!force)
+        if (!force && !waited)  /* wait_change() has marked them */
             scan_changes(scr->RastPort.BitMap, ty, x / TILE, tx1);
         for (tx = x / TILE; tx <= tx1; tx++) {
             v = pvalid + ty * pcols + tx;
@@ -2827,6 +3232,7 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
             return FALSE;
     }
     n = count ? order_tiles(pvalid, pcols, (UWORD *)porder, x / TILE, y / TILE, tx1, ty1, mx, my) : 0;
+    frame_tiles = n;
     be32(head, n);
     if (!put(head, 4))
         return FALSE;
@@ -3042,8 +3448,8 @@ static LONG index_tile(const UBYTE *px, LONG tw, LONG th, UBYTE *dst, LONG *head
 
 /* index_tile() for a full colour tile, plane after plane: u8 k, k times red,
  * green, blue, then the same index rows. idx gets a pixel's index on the
- * way, tw * th bytes. A pixel like the one before costs three compares; the
- * 17th colour ends it, so a photo gives up within a row or two. */
+ * way, tw * th bytes. Four pixels like the one before cost three compares;
+ * the 17th colour ends it, so a photo gives up within a row or two. */
 static const UBYTE ident16[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 
 static LONG index_tile3(const UBYTE *t, LONG tw, LONG th, UBYTE *dst, LONG *head, UBYTE *idx)
@@ -3051,9 +3457,20 @@ static LONG index_tile3(const UBYTE *t, LONG tw, LONG th, UBYTE *dst, LONG *head
     LONG n = tw * th, i, j, k = 1;
     const UBYTE *r = t, *g = t + n, *b = g + n;
     UBYTE *col = dst + 1, lr = r[0], lg = g[0], lb = b[0], at = 0;
+    BOOL longs = !(n & 3);  /* then all three planes are long aligned, as t and idx are */
 
     col[0] = lr, col[1] = lg, col[2] = lb;
     for (i = 0; i < n; i++) {
+        if (longs && !(i & 3)) {
+            const ULONG *qr = (const ULONG *)(r + i), *qg = (const ULONG *)(g + i), *qb = (const ULONG *)(b + i);
+            ULONG *o = (ULONG *)(idx + i), fr = lr * 0x01010101UL, fg = lg * 0x01010101UL;
+            ULONG fb = lb * 0x01010101UL, fi = at * 0x01010101UL;
+
+            for (; i < n && *qr == fr && *qg == fg && *qb == fb; i += 4)
+                qr++, qg++, qb++, *o++ = fi;
+            if (i == n)
+                break;
+        }
         if (r[i] != lr || g[i] != lg || b[i] != lb) {
             lr = r[i], lg = g[i], lb = b[i];
             for (j = 0; j < k && (col[3 * j] != lr || col[3 * j + 1] != lg || col[3 * j + 2] != lb); j++)
@@ -3309,12 +3726,27 @@ static void sent(LONG t, LONG px, LONG py, LONG tw, LONG th)
     valid[t] = (valid[t] & ~(SEND | DIFF)) | 1;
 }
 
+/* Does the client need tile tx, ty, as far as cur goes? */
+static BOOL due(LONG tx, LONG ty)
+{
+    UBYTE v = valid[ty * cols + tx];
+    LONG px = tx * TILE, py = ty * TILE;
+
+    if (!(v & 1))
+        return TRUE;
+    if (!(v & LOSSY))
+        return (v & DIFF) != 0;
+    /* In a lossy frame only if it changed as RGB332. */
+    return !lossy_ok || ((v & DIFF) && !same_332(px, py, px + TILE < ref_w ? TILE : ref_w - px,
+                                                 py + TILE < ref_h ? TILE : ref_h - py));
+}
+
 static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
 {
     struct Screen *scr;
-    ULONG lock;
+    ULONG lock, since;
     LONG sw, sh, x1, y1, tx, ty, tx1, ty1, n = 0, i, dy, mx, my;
-    UBYTE head[12], *v;
+    UBYTE head[12];
     UWORD *order = NULL;
     BOOL known = cconn == conn_serial || (client_id && owner == client_id);
 
@@ -3332,30 +3764,25 @@ static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
         head[0] = 3, head[1] = 24;
     if (x1 > sw) x1 = sw;
     if (y1 > sh) y1 = sh;
-    want_region(x, y, x1, y1);  /* the reader gets them fresh for next time */
+    if (ahead())
+        want_region(x, y, x1, y1);  /* the reader gets them fresh for next time */
     tx1 = (x1 - 1) / TILE, ty1 = (y1 - 1) / TILE;
     for (ty = y / TILE; ty <= ty1 && x < x1 && y < y1; ty++)
-        for (tx = x / TILE; tx <= tx1; tx++) {
-            v = valid + ty * cols + tx;
-            if (force || !(*v & 1))
-                *v |= SEND;
-            else if (*v & LOSSY) {  /* in a lossy frame only if it changed as RGB332 */
-                if (!lossy_ok || ((*v & DIFF) && !same_332(tx * TILE, ty * TILE,
-                        tx * TILE + TILE < sw ? TILE : sw - tx * TILE, ty * TILE + TILE < sh ? TILE : sh - ty * TILE)))
-                    *v |= SEND;
-            } else if (*v & DIFF)
-                *v |= SEND;
-        }
+        for (tx = x / TILE; tx <= tx1; tx++)
+            if (force || due(tx, ty))
+                valid[ty * cols + tx] |= SEND;
     lock = LockIBase(0);
     scr = IntuitionBase->FirstScreen;
     mx = scr->MouseX, my = scr->MouseY;
     UnlockIBase(lock);
     if (x < x1 && y < y1)
         n = order_tiles(valid, cols, order, x / TILE, y / TILE, tx1, ty1, mx, my);
+    frame_tiles = n;
     be16(head + 4, sw), be16(head + 6, sh), be32(head + 8, n);
     if (!put(head, 12))
         goto fail;
     dy = force ? 0 : chunky_find_dy(order, n);
+    since = now_ms();
     for (i = 0; i < n; i++) {
         LONG t = order[i], ttx = t % cols, px = ttx * TILE, py = (t / cols) * TILE;
         LONG tw = px + TILE < sw ? TILE : sw - px, th = py + TILE < sh ? TILE : sh - py;
@@ -3376,8 +3803,14 @@ static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
         be16(tile_buf + 6, th);
         tile_buf[8] = method;
         be32(tile_buf + 9, best);
-        if (!put(tile_buf, 13) || !put(data, best) ||
-            (out_len >= SEND_EARLY && !flush()) || !sneak_input())
+        if (!put(tile_buf, 13) || !put(data, best))
+            goto fail;
+        if (out_len >= SEND_EARLY || (waited && now_ms() - since >= SEND_EARLY_MS)) {
+            if (!flush())
+                goto fail;
+            since = now_ms();
+        }
+        if (!sneak_input())
             goto fail;
     }
     /* All out: ref becomes the client's picture, now and not earlier, so the
@@ -3395,6 +3828,349 @@ fail:
     cconn = owner = 0;  /* half a frame out: start over next time */
     FreeVec(order);
     return FALSE;
+}
+
+/* ---- waiting for a change ------------------------------------------------ */
+
+/* FRAME_WAIT (FRAME arg 128, protocol 8): instead of answering "nothing new"
+ * amigentd looks on until there is something, for WAIT_MS at most. It looks in
+ * steps of a few tile rows: the tiles round the pointer, then the rest of the
+ * region, going on where the last step stopped, also over the end of a wait
+ * that input cut short. Marks of tiles found stay in valid[] and pvalid[].
+ *
+ * Between steps it listens to the client and rests, so that looking takes no
+ * more than wait_duty() percent of the Amiga's time. What it cost to pack the
+ * last frame counts as well: a screen that never stands still must not take
+ * the CPU away from the program that moves it.
+ *
+ * That holds when another program wants the CPU. While someone is at work and
+ * nobody does, a rest ends after FREE_REST_MS: the reader process, far down in
+ * priority, says so when it gets to run (rest_free()). */
+#define FRAME_WAIT 128
+#define WAIT_MS 1000
+#define STEP_MS 6         /* look this long before listening to the client again */
+#define BURST_MS 16       /* and this long before a rest */
+#define PASS_REST_MS 15   /* at least, once all of the region was seen */
+#define FREE_REST_MS 4    /* the shortest rest, when the CPU has nothing else to do */
+#define GLANCE_MS 8       /* while the mouse or a key is in use, rests are cut by glances round the pointer */
+#define PACK_REST_MS 150  /* at most, after a frame */
+#define DRIVEN_MS 2000    /* input this recent: someone is at work */
+#define BUSY_TILES 24     /* or this many changed tiles in that time: more than clocks and cursors */
+#define DOZE_MS 15000     /* nothing for this long */
+#define SLOW_ROUND_MS 150 /* all of a graphics card screen takes longer: a slow bus */
+static LONG look_at;      /* tile row the round goes on with */
+static LONG row_cost;     /* ticks a full row took, smoothed */
+static ULONG busy_ms;     /* when the screen was last busy by BUSY_TILES */
+static ULONG count_ms;    /* since when tiles are counted for that */
+static LONG count_tiles;
+static ULONG look_ticks;  /* looking and packing not rested for yet */
+static ULONG rest_from, rest_ms;  /* no new step until rest_ms after rest_from */
+
+static BOOL driven(void)
+{
+    return input_ms && now_ms() - input_ms < DRIVEN_MS;
+}
+
+/* Milliseconds since input or a busy screen. */
+static ULONG quiet_ms(void)
+{
+    ULONG ms = now_ms(), since = busy_ms ? ms - busy_ms : DOZE_MS;
+
+    return input_ms && ms - input_ms < since ? ms - input_ms : since;
+}
+
+/* Milliseconds a round of the whole screen takes, without the rests. */
+static LONG round_ms(void)
+{
+    return row_cost * (shown_as == 1 ? prows : rows) / (LONG)(tick_khz ? tick_khz : 1);
+}
+
+/* Slow reads keep the bus from everyone else as well. Read the old way, a
+ * screen that takes long may as well be short of CPU. */
+static BOOL slow_bus(void)
+{
+    return shown_as == 2 && round_ms() > (raw_live ? SLOW_ROUND_MS : 3 * SLOW_ROUND_MS);
+}
+
+/* The share of the Amiga's time, in percent, that looking may take: half of it
+ * while someone is at work. Later a quarter, then a tenth, or as much more as a
+ * round in half a second, then in a second, takes; never over half and a quarter. */
+static LONG wait_duty(void)
+{
+    ULONG since = quiet_ms();
+    LONG duty = 50, need = round_ms();
+
+    if (since >= DOZE_MS)
+        duty = need < 100 ? 10 : need > 250 ? 25 : need / 10;
+    else if (since >= DRIVEN_MS)
+        duty = need < 125 ? 25 : need > 250 ? 50 : need / 5;
+    if (slow_bus())
+        duty = duty > 20 ? duty / 2 : 10;
+    return duty;
+}
+
+/* A rest for the work done since the last one, at least least and at most most ms. */
+static void rest(ULONG least, ULONG most)
+{
+    LONG duty = wait_duty();
+    ULONG ms = look_ticks / (tick_khz ? tick_khz : 1) * (100 - duty) / duty;
+
+    look_ticks = 0;
+    rest_ms = ms < least ? least : ms > most ? most : ms;
+    rest_from = now_ms();
+}
+
+static LONG rest_left(void)
+{
+    ULONG gone = now_ms() - rest_from;
+
+    if (gone >= rest_ms)
+        rest_ms = 0;
+    return rest_ms ? rest_ms - gone : 0;
+}
+
+/* Reads tiles tx0..tx1 of row ty and tells whether one of them is due. */
+static BOOL look_row(struct Screen *scr, BOOL planar, LONG ty, LONG tx0, LONG tx1)
+{
+    LONG tx, run;
+
+    if (planar) {
+        scan_changes(scr->RastPort.BitMap, ty, tx0, tx1);
+        for (tx = tx0; tx <= tx1; tx++)
+            if (!(pvalid[ty * pcols + tx] & 1) || (pvalid[ty * pcols + tx] & DIFF))
+                return TRUE;
+        return FALSE;
+    }
+    if (zz.live) {  /* the card has looked: only what it says changed */
+        for (tx = tx0; tx <= tx1; tx++) {
+            for (run = tx; run <= tx1 && !stamp[ty * cols + run]; run++)
+                ;
+            if (run > tx) {
+                read_tiles(scr, ty, tx, run - 1);
+                tx = run - 1;
+            }
+        }
+    } else
+        read_tiles(scr, ty, tx0, tx1);
+    for (tx = tx0; tx <= tx1; tx++)
+        if (due(tx, ty))
+            return TRUE;
+    return FALSE;
+}
+
+/* One step over tile rows ty0..ty1, columns tx0..tx1: TRUE when the client has
+ * something to get. nearby: only round the pointer. *round: the region's end
+ * was reached. Once a row has news, the rows next to it are read until one has
+ * none, so a window comes in one piece and not row by row. */
+static BOOL look_step(struct Screen *scr, BOOL planar, BOOL nearby, LONG tx0, LONG ty0, LONG tx1, LONG ty1,
+                      BOOL *round)
+{
+    LONG px = scr->MouseX / TILE, py = scr->MouseY / TILE, ty, n, lo = -1, hi = -1;
+    LONG x0 = px - 1 > tx0 ? px - 1 : tx0, x1 = px + 1 < tx1 ? px + 1 : tx1;
+    ULONG start = tick(), at;
+
+    for (ty = py - 1 > ty0 ? py - 1 : ty0; ty <= py + 1 && ty <= ty1 && x0 <= x1; ty++)
+        if (look_row(scr, planar, ty, x0, x1)) {
+            if (lo < 0)
+                lo = ty;
+            hi = ty;
+        }
+    *round = FALSE;
+    if (lo < 0 && nearby)
+        return FALSE;
+    if (look_at < ty0 || look_at > ty1)
+        look_at = ty0;
+    for (n = ty1 - ty0 + 1; lo < 0 && n > 0; n--) {
+        ty = look_at;
+        look_at = ty < ty1 ? ty + 1 : ty0;
+        if (ty == ty1)
+            *round = TRUE;
+        at = tick();
+        if (look_row(scr, planar, ty, tx0, tx1))
+            lo = hi = ty;
+        if (tx0 == 0 && tx1 + 1 == (planar ? pcols : cols))
+            row_cost = (3 * row_cost + (LONG)(tick() - at)) / 4;
+        if (tick() - start >= STEP_MS * tick_khz)
+            break;
+    }
+    if (lo < 0)
+        return FALSE;
+    for (ty = lo; n == ty1 - ty0 + 1 && ty <= hi; ty++)  /* found round the pointer: all of those rows */
+        look_row(scr, planar, ty, tx0, tx1);
+    while (hi < ty1 && look_row(scr, planar, hi + 1, tx0, tx1))
+        hi++;
+    while (lo > ty0 && look_row(scr, planar, lo - 1, tx0, tx1))
+        lo--;
+    return TRUE;
+}
+
+/* A step on whatever is in front. Another screen, size or palette than the
+ * client has is news too. */
+static BOOL look(BOOL nearby, LONG x, LONG y, LONG w, LONG h, BOOL *round)
+{
+    struct Screen *scr, *was = seen;
+    ULONG lock;
+    LONG x1 = w ? x + w : 0x7FFF, y1 = h ? y + h : 0x7FFF, colours;
+    APTR pic = ref, view = view_was;
+    BOOL news = TRUE;
+
+    *round = TRUE;
+    lock = LockIBase(0);
+    scr = pictured();
+    if (planar_ok(scr) && !planar_poor) {
+        struct BitMap *bm = scr->RastPort.BitMap;
+
+        if (shown_as == 1 && pref && scr->Width == pw && scr->Height == ph && bm == pbm &&
+            bm_depth(bm) == (ULONG)pdepth && !planar_palette(scr, &colours) &&
+            (pconn == conn_serial || (client_id && powner == client_id))) {
+            if (x1 > pw) x1 = pw;
+            if (y1 > ph) y1 = ph;
+            news = x < x1 && y < y1 && look_step(scr, TRUE, nearby, x / TILE, y / TILE,
+                                                 (x1 - 1) / TILE, (y1 - 1) / TILE, round);
+        }
+        UnlockIBase(lock);
+        return news;
+    }
+    UnlockIBase(lock);
+    if (shown_as != 2)
+        return TRUE;
+    ObtainSemaphore(&picture);
+    if (!(scr = front(&lock)))
+        news = FALSE;  /* no memory: the empty answer can wait */
+    else {
+        if (pic && pic == ref && was == seen && view == view_was &&
+            (cconn == conn_serial || (client_id && owner == client_id))) {
+            if (x1 > ref_w) x1 = ref_w;
+            if (y1 > ref_h) y1 = ref_h;
+            news = FALSE;
+            if (x < x1 && y < y1) {
+                zz_sync(scr, FALSE);
+                news = look_step(scr, FALSE, nearby, x / TILE, y / TILE,
+                                 (x1 - 1) / TILE, (y1 - 1) / TILE, round);
+            }
+        }
+        UnlockIBase(lock);
+    }
+    ReleaseSemaphore(&picture);
+    return news;
+}
+
+/* May this rest end early when the CPU is free? Not while the bus is what is
+ * short, and not for a screen nobody works with. */
+static BOOL rest_free(void)
+{
+    return cpu_free >= 0 && reader && shown_as == 2 && !zz.live && !slow_bus() && quiet_ms() < DRIVEN_MS;
+}
+
+/* Up to ms milliseconds asleep, or until the client or a newcomer sends
+ * something; probe: or until the CPU has nothing else to do, which ends the
+ * rest. FALSE when the connection is to end, as in ready(). */
+static BOOL doze(LONG ms, BOOL probe)
+{
+    struct timeval tv;
+    fd_set r;
+    ULONG sigs = SIGBREAKF_CTRL_C | rexx_signal() | cx_signal(), spare = probe ? 1UL << cpu_free : 0;
+    LONG n, top;
+
+    if (probe) {
+        SetSignal(0, spare);
+        Signal(reader, SIGBREAKF_CTRL_E);
+        sigs |= spare;
+    }
+
+    tv.tv_secs = ms / 1000;
+    tv.tv_micro = ms % 1000 * 1000;
+    FD_ZERO(&r);
+    FD_SET(client, &r);
+    top = watch(&r, client);
+    n = WaitSelect(top + 1, &r, NULL, NULL, &tv, &sigs);
+    if (sigs & SIGBREAKF_CTRL_C)
+        quit = TRUE;
+    if (sigs & rexx_signal())
+        rexx_messages();
+    if (sigs & cx_signal())
+        cx_messages();
+    if (sigs & spare)
+        rest_ms = 0;
+    if (quit || (n < 0 && !sigs))
+        return FALSE;
+    if (n <= 0)
+        return TRUE;
+    if (newcomers(&r))
+        return FALSE;
+    return !FD_ISSET(client, &r) || sneak_input();
+}
+
+/* Looks until the region has news, the client sends something, a pause begins
+ * or WAIT_MS are over. FALSE when the connection is to end. */
+static BOOL wait_change(LONG x, LONG y, LONG w, LONG h)
+{
+    ULONG start = now_ms(), at;
+    LONG left, nap;
+    BOOL round, news, probe, glance;
+
+    while (!pause_left()) {
+        nap = rest_left();
+        glance = driven() && !slow_bus();
+        at = tick();
+        /* Even during a rest a glance round the pointer, if it is in use. */
+        news = (!nap || glance) && look(nap > 0, x, y, w, h, &round);
+        look_ticks += tick() - at;
+        if (news)
+            return TRUE;
+        if (!sneak_input())
+            return FALSE;
+        left = WAIT_MS - (LONG)(now_ms() - start);
+        if (in_have || nacks || left <= 0)
+            return TRUE;
+        if (!nap && (round || look_ticks >= BURST_MS * tick_khz)) {
+            rest(round ? PASS_REST_MS : 1, WAIT_MS);
+            nap = rest_left();
+        }
+        probe = FALSE;
+        if (nap && rest_free()) {
+            LONG least = FREE_REST_MS - (LONG)(now_ms() - rest_from);
+            if (least > 0)
+                nap = nap < least ? nap : least;
+            else
+                probe = TRUE;
+        }
+        if (nap > GLANCE_MS && glance)
+            nap = GLANCE_MS;
+        if (!doze(nap < left ? nap : left, probe))
+            return FALSE;
+        if (in_have || nacks)
+            return TRUE;
+    }
+    return TRUE;
+}
+
+/* The frame after a wait. What it took to pack, without the time the line was
+ * full, is rested for before the next round; a third of that when someone is
+ * at the mouse, who wants to see where it goes. */
+static BOOL frame_waited(BOOL ext, LONG x, LONG y, LONG w, LONG h)
+{
+    ULONG at;
+    BOOL ok;
+
+    if (!wait_change(x, y, w, h))
+        return FALSE;
+    if (pause_left())
+        x = y = 0x7FFF, w = h = 1;  /* off screen: nothing is read */
+    at = tick();
+    idle_ticks = 0;
+    waited = TRUE;
+    ok = frame_planar(FALSE, ext, x, y, w, h);
+    waited = FALSE;
+    if (now_ms() - count_ms > DRIVEN_MS)
+        count_ms = now_ms(), count_tiles = 0;
+    if ((count_tiles += frame_tiles) >= BUSY_TILES)
+        busy_ms = now_ms();
+    at = tick() - at - idle_ticks;
+    look_ticks += driven() ? at / 3 : at;
+    if (look_ticks >= BURST_MS * tick_khz)
+        rest(1, PACK_REST_MS);
+    return ok;
 }
 
 static BOOL info(void)
@@ -6559,6 +7335,7 @@ static BOOL c_sysinfo(struct link *l)
     t_pair(&t, "flight", 1);  /* 1.7.0: FLIGHT and STUCK, a spare channel, file calls with a time limit */
     t_pair(&t, "stuck", 1);
     t_pair(&t, "notice", 1);  /* NOTICE (57) is understood */
+    t_pair(&t, "direct", raw_live);  /* 1.9.0: the last look read the card's memory, see "direct" */
     t_pair(&t, "hands", 1);  /* 1.8.0: HANDS (58), turns, status 3 for "not your turn" */
     t_pair(&t, "keep", keep != NULL);  /* 1.8.0: flight and kprintf rings survive a warm restart */
     t_pair(&t, "keep_reused", keep_reused);
@@ -14112,6 +14889,8 @@ static BOOL command(const UBYTE *c)
         /* full colour (32) replaces format 2, so it needs bits 2 and 4 */
         pix_want = (c[1] & (2 | 4 | 32)) == (2 | 4 | 32) ? 3 : 1;
         lossy_ok = pix_want == 3 && (c[1] & 64);
+        if ((c[1] & (FRAME_WAIT | 2 | 1)) == (FRAME_WAIT | 2) && !pause_left())
+            return frame_waited((c[1] & 4) != 0, x, y, w, h);
         if (c[1] & 2)
             return frame_planar(c[1] & 1, (c[1] & 4) != 0, x, y, w, h);
         return frame(c[1] & 1, x, y, w, h);
@@ -15810,6 +16589,7 @@ int main(int argc, char **argv)
     os39 = GfxBase->LibNode.lib_Version >= 39;
     CyberGfxBase = OpenLibrary("cybergraphics.library", 40);  /* only with RTG */
     tables_init();
+    raw_burst = (SysBase->AttnFlags & AFF_68040) && emu68_present();
     if (!trial[0])
         zz_open();  /* a ZZ9000 looks at its own screen */
     if (!(SocketBase = wait_for("bsdsocket.library", 4)))
@@ -15839,6 +16619,7 @@ int main(int argc, char **argv)
         goto out;
     }
     probe_sig = AllocSignal(-1);  /* without it there are no probes, nothing else lacks */
+    cpu_free = AllocSignal(-1);  /* without it rests just last longer */
     if ((chan_gone = AllocSignal(-1)) < 0 || (reader_gone = AllocSignal(-1)) < 0) {
         complain("out of signals", 0);
         goto out;
@@ -15964,6 +16745,8 @@ out:
         Signal(reader, SIGBREAKF_CTRL_C);
         Wait(1UL << reader_gone);
     }
+    if (cpu_free >= 0)
+        FreeSignal(cpu_free);
     if (reader_gone >= 0)
         FreeSignal(reader_gone);
     ((struct Process *)server)->pr_WindowPtr = old_window;

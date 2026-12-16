@@ -49,6 +49,10 @@ static UBYTE *ref, *cur, *valid, *want;
 static LONG ref_w, ref_h, cols, rows, wanted, out_len;
 static LONG pix = 1, pix_want = 1;
 static BOOL lossy_ok;
+static BOOL waited;
+static LONG frame_tiles;
+static uint32_t now_ms(void) { return 0; }
+static BOOL ahead(void) { return TRUE; }
 static ULONG client_id, owner, cconn, conn_serial;
 static LONG frame_level;
 static struct zpack *frame_z;
@@ -63,13 +67,13 @@ static BOOL flush(void);
 static BOOL sneak_input(void);
 static BOOL grab(BOOL force, LONG x0, LONG y0, LONG x1, LONG y1, LONG *w, LONG *h);
 """
-DEFINES = ["SEND", "DIFF", "LOSSY", "SEND_EARLY", "SHIFT_MAX", "SHIFT_ROWS", "PB_MIN", "PENC_LONGS", "TC_BUF",
+DEFINES = ["SEND", "DIFF", "LOSSY", "SEND_EARLY", "SEND_EARLY_MS", "SHIFT_MAX", "SHIFT_ROWS", "PB_MIN", "PENC_LONGS", "TC_BUF",
            "Q7", "Q3", "IDX_PIXEL"]
 PARTS = ["to332", "to332_at", "islot", "from332", "from332_init", "tables_init", "rgb_to_332", "rgb_split",
          "be16", "be32", "packbits", "idx_row1", "idx_row2", "idx_row4", "idx_colours", "idx_rows",
          "index_tile", "ident16", "index_tile3", "planes_to_332", "xor_rows", "differs", "want_region",
          "clear_marks", "order_tiles", "pack_tile", "chunky_bytes", "chunky_shift_ok", "chunky_find_dy",
-         "lossy_tile", "chunky_tile", "same_332", "sent", "frame_chunky"]
+         "lossy_tile", "chunky_tile", "same_332", "due", "sent", "frame_chunky"]
 
 
 def cut(code: str, name: str) -> str:
