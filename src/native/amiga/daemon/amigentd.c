@@ -2497,7 +2497,7 @@ static void AMIGENT_SAVEDS reader_main(void)
         if ((got & SIGBREAKF_CTRL_E) && !reader_quit) {
             SetTaskPri(me, PROBE_PRI);
             Signal(server, 1UL << cpu_free);
-            SetTaskPri(me, -1);
+            SetTaskPri(me, reader_quit ? 2 : -1);
             if (!wanted)
                 continue;
         }
@@ -2507,7 +2507,7 @@ static void AMIGENT_SAVEDS reader_main(void)
             refresh();
             more = wanted > 0;
             ReleaseSemaphore(&picture);
-            SetTaskPri(me, -1);  /* lets the stack and every program go first */
+            SetTaskPri(me, reader_quit ? 2 : -1);  /* lets the stack and every program go first */
         } while (more && !reader_quit
 #ifdef AMIGENT_APOLLO
                  && !audio_hold
@@ -16744,6 +16744,7 @@ out:
         FreeSignal(probe_sig);
     if (reader) {
         reader_quit = TRUE;
+        SetTaskPri(reader, 2);  /* a busy program must not keep it, and us, from ending */
         Signal(reader, SIGBREAKF_CTRL_C);
         Wait(1UL << reader_gone);
     }
