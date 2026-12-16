@@ -15,16 +15,23 @@ held a dot (a paint program). Mark n always has colour mark_colour(n).
 
 from __future__ import annotations
 
+import ctypes
 import random
 import re
 import select
 import socket
 import struct
+import sys
 import threading
 import time
 from collections import deque
 
 from PIL import Image
+
+if sys.platform == "win32":
+    # A sleep of a millisecond takes 15 there before Python 3.11: the pretend Amiga
+    # would be far slower than the one it stands for.
+    ctypes.windll.winmm.timeBeginPeriod(1)
 
 TILE = 64
 SETTLE = 0.25  # amigentd: reads less than this after input count as stale
