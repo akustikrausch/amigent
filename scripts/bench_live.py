@@ -65,6 +65,7 @@ def median(values):
 def run(host: str, port: int) -> dict:
     out: dict = {}
     ctl = Commands(host, 6800, port)
+    ctl.person = True  # the pointer moves meanwhile: an agent's commands would be refused
     viewer = Viewer(host, screen_port=port)
     viewer.start(0)
     t0 = time.perf_counter()
@@ -91,23 +92,26 @@ def run(host: str, port: int) -> dict:
         mover = threading.Thread(target=wiggle, daemon=True)
         mover.start()
         ww, wh = min(700, w // 2), min(400, h // 2)
-        box = (w - ww - 40, 60, w - 40, 60 + wh)
+        box = ((w - ww) // 2, h // 5, (w + ww) // 2, h // 5 + wh)  # clear of clocks in the corners
         first, whole = [], []
+        for line, where in (("Echo bench*NList S: LFORMAT %n*NWait 2", "bench-window"),
+                            ("List C:*NList LIBS:*NList C:", "bench-text")):
+            ctl.exec(f'Echo >RAM:{where} "{line}"')
+        # the window opens somewhere in the first half second and is full soon after
         for i in range(5):
             start = time.perf_counter()
-            ctl.exec(f'Run >NIL: Wait >"CON:{box[0]}/{box[1]}/{ww}/{wh}/bench {i}/AUTO" 2')
-            # AUTO opens on the first output: a List into the window makes it open and fill
-            ctl.exec(f'Run >NIL: List >"CON:{box[0]}/{box[1]}/{ww}/{wh}/bench {i}" S:')
-            time.sleep(1.6)
+            ctl.exec(f'Run <NIL: >"CON:{box[0]}/{box[1]}/{ww}/{wh}/bench {i}" Execute RAM:bench-window')
+            time.sleep(3.5)
             hits = page.since(start, box)
             if hits:
                 first.append(hits[0] - start)
-                whole.append(max(t for t in hits if t - start < 1.5) - start)
+                # what closing it uncovers comes after the two seconds' wait
+                whole.append(next((a for a, b in zip(hits, hits[1:]) if b - a > 1), hits[-1]) - start)
         out["window_first_ms"], out["window_whole_ms"] = 1000 * median(first), 1000 * median(whole)
 
         # running text with the pointer moving: how often does the picture change?
         start = time.perf_counter()
-        ctl.exec(f'Run >NIL: List >"CON:{box[0]}/{box[1]}/{ww}/{wh}/bench" C: LIBS:')
+        ctl.exec(f'Run <NIL: >"CON:{box[0]}/{box[1]}/{ww}/{wh}/bench" Execute RAM:bench-text')
         time.sleep(3)
         times = page.since(start, box)
         span = max(times) - min(times) if len(times) > 1 else 1
@@ -116,6 +120,28 @@ def run(host: str, port: int) -> dict:
         out["text_longest_gap_ms"] = 1000 * max(gaps, default=float("nan"))
         stop.set()
         mover.join()
+        time.sleep(2)
+
+        # one key into a shell, as a hand types: when does the character show?
+        ctl.exec(f'NewShell "CON:{box[0]}/{box[1]}/{ww}/{wh}/bench"')
+        page.send({"t": "move", "x": box[0] + ww // 2, "y": box[1] + wh // 2})
+        time.sleep(3)
+        shown = []
+        for i in range(20):
+            start = time.perf_counter()
+            for down in (True, False):
+                page.send({"t": "key", "code": 0x32, "down": down, "q": 0})  # x
+            time.sleep(0.35 + 0.017 * i)
+            if hits := page.since(start, box):
+                shown.append(hits[0] - start)
+        for _ in range(20):
+            for down in (True, False):
+                page.send({"t": "key", "code": 0x41, "down": down, "q": 0})  # backspace
+            time.sleep(0.03)
+        page.send({"t": "text", "s": "endcli\n"})
+        out["key_to_picture_ms"] = 1000 * median(shown)
+        out["key_to_picture_worst_ms"] = 1000 * max(shown, default=float("nan"))
+        out["keys_shown"] = len(shown)
         out["input_answer_ms"] = viewer.rtt
         time.sleep(3)
 
@@ -126,6 +152,7 @@ def run(host: str, port: int) -> dict:
         out["cpu"] = c[0] if c else ""
     finally:
         stop.set()
+        ctl.exec("Delete RAM:bench-window RAM:bench-text QUIET")
         viewer.retire()
         ctl.close()
     return out
