@@ -42,10 +42,12 @@ FRAME_PLANAR = 2 | 4  # FRAME arg bits: planes or chunky tiles, all methods; PRO
 FRAME_FULL_COLOUR = 32  # with FRAME_PLANAR, amigentd 1.8.0: graphics card screens in full colour (format 3)
 FRAME_LOSSY = 64  # with it: a tile of many colours may come as RGB332 for now, exact in a later frame
 COLOURS = ("auto", "full", "fast")  # full colour, busy tiles as RGB332; always exact; RGB332 only
+FRAME_WAIT = 128  # with FRAME_PLANAR, protocol 8: nothing changed yet? Answer when something does
 FRAME_DEFLATE = {1: 8, 2: 16}  # FRAME arg bits, protocol 5: tiles may come deflated (fast, best)
 DEFLATED = 32  # tile method bit: the data are a raw deflate stream of what the other bits say
 PACK_PROTOCOL = 5
 FULL_COLOUR_PROTOCOL = 7  # amigentd 1.8.0: FRAME_FULL_COLOUR, format 3
+WAIT_PROTOCOL = 8  # FRAME_WAIT
 
 RAWKEYS = {
     "space": 0x40, "backspace": 0x41, "tab": 0x42, "enter": 0x43, "return": 0x44,
@@ -168,6 +170,7 @@ class Amigentd:
         self.policy: pack.Policy | None = None
         self.flags = 0
         self.paused_until = 0.0  # monotonic end of the screen pause, as INFO last told
+        self.pictures = 0  # counts pictures begun: a tile of an earlier one is not news
         self._pause_for = 0  # whole seconds last heard, not a sum folded into the clock
         self._pause_heard = 0.0
         self.listeners: list = []  # called as listener("size", (w, h)) or ("tiles", [...])
@@ -297,6 +300,7 @@ class Amigentd:
     # wait in _unpainted and are unpacked only when someone looks.
 
     def drop_picture(self) -> None:
+        self.pictures += 1
         self._frame = None
         self._planes = None
         self._rendered = None
@@ -667,6 +671,10 @@ class Amigentd:
             return len(tiles)
 
         return self._retry(call)
+
+    def can_wait(self) -> bool:
+        """Does this amigentd hold a frame until something changed (FRAME_WAIT)?"""
+        return self.planar and self.protocol >= WAIT_PROTOCOL
 
     def frame_arg(self, force: bool, busy: bool = False) -> int:
         """busy: the person at the remote desktop is at work, so in colour "auto"
@@ -1153,12 +1161,17 @@ class Pipeline:
         self.inbuf = bytearray()
         self.waiting: deque = deque()  # [parser, bytes wanted, kind]
         self.frames = self.inputs = self.moves = 0
+        self.waits = 0  # frames among them that wait on the Amiga (FRAME_WAIT): never more than one
+        self.asked = 0  # commands sent, to tell whether one came after another
         self.held_buttons = 0
         self.heard = time.monotonic()
         # perf_counter of the last bytes read, and of the read that ended the last
         # answer: the Amiga works through requests in order, so the next one can't
         # have started before that answer was out
         self.got_at = self.done_at = time.perf_counter()
+        self.service = 0.0  # seconds the frame that just ended took, its turn in the queue left out
+        self.at_work = 0.0  # the same without the round trip, as far as that was not filled by others
+        self.rtt = 0.0  # seconds, set by whoever knows
         self._tiles: list = []
         self.sock.settimeout(0.0)
 
@@ -1169,10 +1182,15 @@ class Pipeline:
     def busy(self) -> bool:
         return bool(self.waiting or self.out)
 
+    def prompt(self) -> bool:
+        """Will a command sent now be answered at once? A waiting frame gives way to it."""
+        return not self.out and len(self.waiting) == self.waits
+
     def _ask(self, kind: str, parser, cmd: int, arg: int = 0, a: int = 0, b: int = 0, c: int = 0,
              d: int = 0) -> None:
         self.out += struct.pack(">BBHHHH", cmd, arg, a, b, c, d)
         self.waiting.append([parser, next(parser), kind])
+        self.asked += 1
         if kind == "frame":
             self.frames += 1
         elif kind != "other":
@@ -1237,15 +1255,27 @@ class Pipeline:
                   handle >> 16 & 0xFFFF, handle & 0xFFFF, dx & 0xFFFF, dy & 0xFFFF)
 
     def frame(self, x: int, y: int, w: int, h: int, force: bool = False, on_done=None,
-              busy: bool = False) -> None:
-        """Ask for a region; tiles reach the picture as each one lands."""
+              busy: bool = False, wait: bool = False) -> None:
+        """Ask for a region; tiles reach the picture as each one lands.
+
+        wait: amigentd answers when something in it changed, at the latest after a
+        second, or as soon as any command follows (protocol 8). One at a time."""
         arg = self.screen.frame_arg(force, busy)
         packed = self.screen.frame_packed(arg)
+        if wait:
+            assert not force and not self.waits and self.screen.can_wait()
+            arg |= FRAME_WAIT
+            packed = None  # how long it took says nothing about packing
+            self.waits += 1
         asked = time.perf_counter()
         timing = (lambda: max(asked, self.done_at), lambda: self.got_at)
 
         def parse():
             result = yield from self.screen._frame_reply(self._landed, self.screen.planar, packed, timing)
+            if wait:
+                self.waits -= 1
+            self.service = self.got_at - max(asked, self.done_at)
+            self.at_work = max(0.0, self.got_at - max(asked + self.rtt, self.done_at))
             if on_done:
                 on_done(*result)
 
@@ -1283,9 +1313,12 @@ class Pipeline:
             raise AmigentdError("amigentd stopped answering")
         if self._tiles:
             tiles, self._tiles = self._tiles, []
-            if self.on_tiles:
-                self.on_tiles(tiles)  # first: it may want to know which tiles are news
+            if self.on_tiles:  # first: it may want to know which tiles are news
+                show = self.on_tiles(tiles)  # and may keep some back for a moment
+                tiles = tiles if show is None else show
             self.screen._take_tiles(tiles)
+        elif self.screen._planes is not None and self.screen._planes.repaint:
+            self.screen._take_tiles([])  # a new palette and nothing else
 
     def _write(self) -> None:
         try:

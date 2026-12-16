@@ -16,6 +16,8 @@ held a dot (a paint program). Mark n always has colour mark_colour(n).
 from __future__ import annotations
 
 import random
+import re
+import select
 import socket
 import struct
 import threading
@@ -32,14 +34,23 @@ MAX_AGE = 0.5  # and so does anything older than this
 PROFILES = {
     "68000": (0.015, 0.005),  # 7 MHz, chipset screen, c2p by hand
     "68020": (0.004, 0.0015),  # 14 MHz A1200
+    # a 32 bit graphics card on a fast CPU: 510 tiles read in 0.22 s, a first picture in about 0.7 s
+    "card": (0.00043, 0.0008),
     "fast": (0.0, 0.0),
 }
 # planar: (compare a tile's planes, pack it); the real 68000 did 80 ms / 0.64 s for a screen
 PLANAR_PROFILES = {
     "68000": (0.002, 0.014),
     "68020": (0.0005, 0.004),
+    "card": (0.00043, 0.0008),
     "fast": (0.0, 0.0),
 }
+# FRAME_WAIT, protocol 8: how amigentd looks while a frame waits
+WAIT = 128  # FRAME arg bit
+WAIT_MAX = 1.0  # s, then an empty frame
+WAIT_STEP = 8  # tiles a look reads before it checks for input
+WAIT_DUTY = 0.5, 0.25  # share of the CPU within 2 s of input, and later
+WAIT_REST = 0.02, 0.25  # s between two looks at least: a quiet screen costs no more than sweeping did
 
 
 def mark_colour(n: int) -> int:
@@ -68,6 +79,7 @@ class SlowLink:
     """TCP proxy: rate in bytes per second and delay in seconds, each way."""
 
     def __init__(self, target_port: int, rate: float, delay: float, buffer: int = 4096):
+        # a LAN wants a bigger buffer: what is under way counts too, so it caps at buffer / delay
         self.target = target_port
         self.rate, self.delay, self.buffer = rate, delay, buffer
         self.down = 0  # bytes towards the PC
@@ -94,7 +106,8 @@ class SlowLink:
             for s in (pc, amiga):
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 # small kernel buffers: the wire, not localhost, decides when a sender blocks
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+                if self.buffer <= 4096:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
             self._pipe(amiga, pc, "down")
             self._pipe(pc, amiga, "up")
 
@@ -158,11 +171,13 @@ class FakeAmiga:
     """amigentd on localhost (protocol 3 unless told), with a desktop that can be made busy."""
 
     def __init__(self, width: int = 640, height: int = 256, profile: str = "68020",
-                 seed: int = 1200, planar: str = "yes", depth: int = 4, protocol: int = 3):
+                 seed: int = 1200, planar: str = "yes", depth: int = 4, protocol: int = 3,
+                 sndbuf: int = 4096):
         self.protocol = protocol
         self.w, self.h = width, height
         self.read_cost, self.pack_cost = PROFILES[profile]
         self.compare_cost, self.planar_pack = PLANAR_PROFILES[profile]
+        self.in_time = profile == "card"  # packing in Python must not cost more than the model says
         self.planar = planar  # "yes", "rtg" (knows planar, the screen isn't), "old" (before planar)
         self.depth = depth
         self.input_between = planar != "old"
@@ -187,12 +202,22 @@ class FakeAmiga:
         self.takeovers = 0  # screen clients that came in
         self.cpu_time = 0.0  # seconds the 680x0 spent reading and packing for us
         self.busy = None  # (x, y, w, h) of a region that scrolls on its own
+        self.busy_every = 0.2  # seconds between its steps
+        self.new_palette = False  # planar: the colours changed, send them again
+        self.window = None  # (x, y, w, h, colour, delay): opens that long after the next click
+        self.paused = 0  # seconds of screen pause INFO tells; frames are empty meanwhile
+        self.sndbuf = sndbuf
+        self.look_at: deque = deque()  # tiles the waiting frames still have to look at, in turn
+        self.waits = 0  # waiting frames asked for
+        self.most_waiting = 0  # asked and not answered, as far as amigentd can see
+        self.wait_ends: list = []  # why each ended: "tiles", "input", "time", "pause"
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(8)
         self.port = self.listener.getsockname()[1]
         self.client: socket.socket | None = None
+        self.conn: _Conn | None = None
         self.closed = False
         for target in (self._accept, self._reader, self._animate):
             threading.Thread(target=target, daemon=True).start()
@@ -216,10 +241,9 @@ class FakeAmiga:
         return min(TILE, self.w - tx * TILE), min(TILE, self.h - ty * TILE)
 
     def _read(self, tiles) -> None:
-        if self.read_cost:
-            time.sleep(self.read_cost * len(tiles))
-            self.cpu_time += self.read_cost * len(tiles)
         now = time.perf_counter()
+        if self.read_cost:
+            self.cpu_time += self.read_cost * len(tiles)
         with self.screen_lock:
             for t in tiles:
                 tw, th = self._size(t)
@@ -228,6 +252,9 @@ class FakeAmiga:
                                        for r in range(th))
                 self.stamp[t] = now
                 self.wanted.pop(t, None)
+        left = now + self.read_cost * len(tiles) - time.perf_counter()
+        if left > 0:  # what copying took here already counts
+            time.sleep(left)
 
     def _stale(self, t, now) -> bool:
         s = self.stamp.get(t)
@@ -239,6 +266,17 @@ class FakeAmiga:
                 a = r * self.w
                 self.screen[a + max(0, x):a + min(self.w, x + w)] = bytes([colour]) * (min(self.w, x + w) - max(0, x))
 
+    def _open_window(self, x, y, w, h, colour, delay) -> None:
+        """A program answers the click: a window with a frame of one colour and text inside."""
+        time.sleep(delay)
+        with self.screen_lock:
+            for r in range(y, y + h):
+                a = r * self.w
+                self.screen[a + x:a + x + w] = bytes([colour]) * w
+            for line in range((y // TILE) * TILE + 16, y + h - 8, 10):
+                if line >= y and 16 <= line % TILE < 48:  # each tile keeps plain rows at its top
+                    _text_line(self.screen, self.w, x, line, w, self.rnd)
+
     def _mark(self, x, y, w, h) -> None:
         self.marks += 1
         self.paint(x, y, w, h, mark_colour(self.marks))
@@ -247,7 +285,7 @@ class FakeAmiga:
         """A region that scrolls by itself, like a log or a demo, when busy is set."""
         line = 0
         while not self.closed:
-            time.sleep(0.2)
+            time.sleep(self.busy_every)
             if not self.busy:
                 continue
             x, y, w, h = self.busy
@@ -264,6 +302,9 @@ class FakeAmiga:
             self.wake_reader.wait(0.5)
             self.wake_reader.clear()
             while self.wanted and not self.closed:
+                if self.in_time and self.conn and self.conn.anything():
+                    time.sleep(0.0005)  # a command came in: at priority -1 the reader is not next
+                    continue
                 with self.cpu:
                     if not self.wanted:
                         break
@@ -279,7 +320,7 @@ class FakeAmiga:
                 conn, _ = self.listener.accept()
             except OSError:
                 return
-            conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, self.sndbuf)
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             threading.Thread(target=self._serve, args=(_Conn(conn),), daemon=True).start()
 
@@ -303,9 +344,13 @@ class FakeAmiga:
                             self.client.shutdown(socket.SHUT_RDWR)
                         except OSError:
                             pass
-                    self.client = c.sock
+                    self.client, self.conn = c.sock, c
                 if c.sock is not self.client:
                     return
+                if cmd[0] == 58:  # HANDS: nobody else is here
+                    c.take(struct.unpack(">H", cmd[2:4])[0])
+                    c.sock.sendall(struct.pack(">I", 0))
+                    continue
                 with self.cpu:
                     self.commands += 1
                     reply = self._command(c, *struct.unpack(">BBHHHH", cmd))
@@ -319,17 +364,22 @@ class FakeAmiga:
 
     def _command(self, c, cmd, arg, x, y, w, h):
         if cmd == 1:
-            return struct.pack(">HHHH", self.w, self.h, TILE, 0)
+            return struct.pack(">HHHH", self.w, self.h, TILE, self.paused if self.protocol >= 4 else 0)
         if cmd == 2:
             extra = bool(arg & 4) and self.planar != "old"
+            found = None
+            if arg & WAIT and self.protocol >= 8 and arg & 2 and not arg & 1:
+                found = self._wait(c, x, y, w, h)
+            elif self.paused:
+                found = []
             if arg & 2 and self.planar == "yes":
-                self._planar_frame(c, arg & 1, x, y, w, h, extra)
+                self._planar_frame(c, arg & 1, x, y, w, h, extra, found)
             elif arg & 2 and self.planar == "rtg" and extra:
-                self._frame(c, arg & 1, x, y, w, h, chunky=True)
+                self._frame(c, arg & 1, x, y, w, h, chunky=True, found=found)
             else:
                 if arg & 2 and self.planar == "rtg":
                     c.sock.sendall(b"\0")  # format 0: the classic frame follows
-                self._frame(c, arg & 1, x, y, w, h)
+                self._frame(c, arg & 1, x, y, w, h, found=found)
             return None
         if cmd in INPUT:
             return self._input(cmd, arg, x, y)
@@ -341,6 +391,57 @@ class FakeAmiga:
             return b"\1"
         return b"\0"
 
+    def _wait(self, c, x, y, w, h) -> list:
+        """FRAME_WAIT: look until something changed, at most a second, or until anything
+        comes in. A look cut short goes on at the next frame where it stopped."""
+        self.waits += 1
+        self.most_waiting = max(self.most_waiting, 1 + c.waits_queued())
+        planar = self.planar == "yes"
+        ref = c.planes if planar else self.ref
+        inside = self._tiles(x, y, w, h)
+        px, py = self.pointer[0] // TILE, self.pointer[1] // TILE
+        near = [t for t in inside if max(abs(t[0] - px), abs(t[1] - py)) <= 1]
+        if set(self.look_at) != set(inside) or len(self.look_at) != len(inside):
+            self.look_at = deque(inside)
+        end = time.perf_counter() + WAIT_MAX
+        ended = "time"
+        while time.perf_counter() < end and not self.closed:
+            start = time.perf_counter()
+            left = len(inside)
+            step = near
+            while True:
+                if planar and self.new_palette:
+                    self.wait_ends.append("palette")
+                    return []
+                if self.paused:
+                    self.wait_ends.append("pause")
+                    return []
+                if planar:
+                    self._spend(self.compare_cost * len(step))
+                    with self.screen_lock:
+                        found = [t for t in step if ref.get(t) != self._planes(t)]
+                else:
+                    self._read(step)
+                    found = [t for t in step if ref.get(t) != self.cur[t]]
+                if found:
+                    self.wait_ends.append("tiles")
+                    return found
+                if c.sock is not self.client or c.anything():
+                    self.wait_ends.append("input")
+                    return []
+                if left <= 0:
+                    break
+                step = [self.look_at[i] for i in range(min(WAIT_STEP, left))]
+                self.look_at.rotate(-len(step))
+                left -= len(step)
+            took = time.perf_counter() - start
+            awake = time.perf_counter() - self.input_at < 2
+            rest = max(WAIT_REST[not awake], took * (1 / WAIT_DUTY[not awake] - 1))
+            rest = min(rest, max(0.0, end - time.perf_counter()))
+            select.select([c.sock], [], [], rest)
+        self.wait_ends.append(ended)
+        return []
+
     def _input(self, cmd, arg, x, y) -> bytes:
         self.input_at = time.perf_counter()
         if cmd == 3:
@@ -350,6 +451,9 @@ class FakeAmiga:
         elif cmd == 4:
             pressed = arg & ~self.buttons
             self.buttons = arg & 7
+            if pressed and self.window:
+                threading.Thread(target=self._open_window, args=self.window, daemon=True).start()
+                self.window = None
             if pressed:
                 self._mark(self.pointer[0] - 4, self.pointer[1] - 4, 9, 9)
         elif cmd == 7 or (cmd == 5 and arg & 1):
@@ -379,22 +483,30 @@ class FakeAmiga:
             time.sleep(seconds)
             self.cpu_time += seconds
 
-    def _frame(self, c, force, x, y, w, h, chunky: bool = False) -> None:
+    def _frame(self, c, force, x, y, w, h, chunky: bool = False, found=None) -> None:
         """Classic tiles, or format 2: the same picture, the planar methods plus indexed."""
         self.frames += 1
-        tiles = self._tiles(x, y, w, h)
+        tiles = self._tiles(x, y, w, h) if found is None else found
         now = time.perf_counter()
-        self._read([t for t in tiles if force or self._stale(t, now)])
+        if found is None:
+            self._read([t for t in tiles if force or self._stale(t, now)])
         send = [t for t in tiles if force or self.cur[t] != self.ref.get(t)]
 
         def pieces():
             for t in send:
-                self._spend(self.pack_cost)
+                began = time.perf_counter()
+                if not self.in_time:
+                    self._spend(self.pack_cost)
                 old = None if force else self.ref.get(t)
                 self.ref[t] = self.cur[t]
                 tw, th = self._size(t)
                 if chunky:
-                    method, data = best_method(self.cur[t], old, tw, None, chunky=True)
+                    if self.in_time:
+                        method, data = quick_method(self.cur[t], tw)
+                        self.cpu_time += self.pack_cost
+                        time.sleep(max(0.0, began + self.pack_cost - time.perf_counter()))
+                    else:
+                        method, data = best_method(self.cur[t], old, tw, None, chunky=True)
                     yield struct.pack(">HHHHBI", t[0] * TILE, t[1] * TILE, tw, th, method, len(data)) + data
                 else:
                     data = pack(self.cur[t])
@@ -402,17 +514,20 @@ class FakeAmiga:
 
         head = struct.pack(">BBBBHH", 2, 8, 0, 0, self.w, self.h) if chunky else b""
         self._send_tiles(c, bytearray(head + struct.pack(">I", len(send))), pieces())
-        for t in tiles:
-            self.wanted.setdefault(t, True)
-        self.wake_reader.set()
+        if found is None:
+            for t in tiles:
+                self.wanted.setdefault(t, True)
+            self.wake_reader.set()
 
-    def _planar_frame(self, c, force, x, y, w, h, extra: bool = False) -> None:
+    def _planar_frame(self, c, force, x, y, w, h, extra: bool = False,
+                      found=None) -> None:
         """Bitplanes straight from chip RAM: compare, pack, no reading ahead."""
         self.frames += 1
-        tiles = self._tiles(x, y, w, h)
+        tiles = self._tiles(x, y, w, h) if found is None else found
         known = c.planes  # per connection, as amigentd keeps it for a client it knows
         force = force or not c.palette_sent
-        self._spend(self.compare_cost * len(tiles))
+        if found is None:
+            self._spend(self.compare_cost * len(tiles))
         with self.screen_lock:
             now = {t: self._planes(t) for t in tiles}
         send = [t for t in tiles if force or known.get(t) != now[t]]
@@ -420,6 +535,9 @@ class FakeAmiga:
         send.sort(key=lambda t: (max(abs(t[0] - px), abs(t[1] - py)) > 1, t[1], t[0]))
         flags = 0 if c.palette_sent and not force else 2
         head = struct.pack(">BBBBHH", 1, self.depth, flags, 0, self.w, self.h)
+        if self.new_palette:
+            flags, self.new_palette = 2, False
+            head = head[:2] + b"\2" + head[3:]
         if flags & 2:
             colours = 1 << self.depth
             head += struct.pack(">H", colours) + bytes(
@@ -542,6 +660,45 @@ def best_method(raw: bytes, old, row: int, scrolled=None, rows: int = 0, chunky:
     return min(tries, key=lambda m: len(m[1]))
 
 
+_RUN3 = re.compile(rb"(.)\1{2,127}", re.S)
+
+
+def quick_packbits(data: bytes) -> bytes:
+    """packbits() with the search for runs left to re: a tile in well under a millisecond."""
+    out, at = bytearray(), 0
+    for m in _RUN3.finditer(data):
+        for i in range(at, m.start(), 128):
+            part = data[i:min(i + 128, m.start())]
+            out.append(len(part) - 1)
+            out += part
+        out += bytes((257 - (m.end() - m.start()), data[m.start()]))
+        at = m.end()
+    for i in range(at, len(data), 128):
+        part = data[i:i + 128]
+        out.append(len(part) - 1)
+        out += part
+    return bytes(out)
+
+
+def quick_method(tile: bytes, w: int) -> tuple:
+    """Indexed or plain, packed or not: what is cheap to try, for the fast card profile."""
+    tries = [(0, tile), (1, quick_packbits(tile))]
+    colours = sorted(set(tile))
+    if len(colours) <= 16 and w % 8 == 0:
+        bits = 1 if len(colours) <= 2 else 2 if len(colours) <= 4 else 4
+        table = bytearray(256)
+        for i, c in enumerate(colours):
+            table[c] = i
+        rows, width = tile.translate(bytes(table)), bits
+        while width < 8:  # two neighbours into one, until a byte is full
+            high, low = int.from_bytes(rows[::2], "big"), int.from_bytes(rows[1::2], "big")
+            rows = (high << width | low).to_bytes(len(rows) // 2, "big")
+            width *= 2
+        head = bytes([len(colours)]) + bytes(colours)
+        tries += [(16, head + rows), (17, head + quick_packbits(rows))]
+    return min(tries, key=lambda m: len(m[1]))
+
+
 def packbits(data: bytes) -> bytes:
     """Apple's PackBits as amigentd writes it: runs of 3+ repeat, the rest literal."""
     out = bytearray()
@@ -581,6 +738,36 @@ class _Conn:
         cmd = bytes(self.buf[:10])
         del self.buf[:10]
         return cmd
+
+    def take(self, n: int) -> bytes:
+        """A payload behind a command."""
+        while len(self.buf) < n:
+            more = self.sock.recv(4096)
+            if not more:
+                break
+            self.buf += more
+        data = bytes(self.buf[:n])
+        del self.buf[:n]
+        return data
+
+    def anything(self) -> bool:
+        """Has the client sent anything, or gone away?"""
+        try:
+            return bool(self.buf) or bool(select.select([self.sock], [], [], 0)[0])
+        except (OSError, ValueError):
+            return True  # closed meanwhile
+
+    def waits_queued(self) -> int:
+        """Waiting frames behind the one in service: the client must not send any."""
+        self.sock.setblocking(False)
+        try:
+            self.buf += self.sock.recv(4096)
+        except OSError:
+            pass
+        finally:
+            self.sock.setblocking(True)
+        return sum(self.buf[at] == 2 and bool(self.buf[at + 1] & WAIT)
+                   for at in range(0, len(self.buf) - 9, 10))
 
     def input_waiting(self) -> list:
         """Input commands at the head of what came in, without waiting for more."""

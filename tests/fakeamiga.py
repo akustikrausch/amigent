@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import queue
 import re
+import select
 import socket
 import struct
 import threading
@@ -93,6 +94,7 @@ class FakeAmiga:
         self.hands_off = False
         self.person_until = 0.0
         self.hands_seen: list[tuple[str, str, int]] = []  # (name, kind, arg) of every HANDS
+        self.waits: list[tuple] = []  # regions of the waiting frames, protocol 8
         self.lock = threading.Lock()
         self.listener = socket.socket()
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -151,7 +153,7 @@ class FakeAmiga:
             conn.close()
             return
         rd = conn.makefile("rb")
-        channel, me = False, {"client": None}
+        channel, me = False, {"client": None, "conn": conn, "rd": rd}
         try:
             while len(head := rd.read(10)) == 10:
                 cmd, arg, x, y, w, h = struct.unpack(">BBHHHH", head)
@@ -519,6 +521,8 @@ class FakeAmiga:
             return b"\0" if me["client"] == self.owner else b"\1"
         if cmd == 2:
             self.owner = me["client"]
+            if arg & 128 and self.protocol >= 8 and arg & 2 and not arg & 1:
+                return b"\0" + self._wait_frame(me, x, y, w or width, h or height)
             frame = self._frame(bool(arg & 1), x, y, w or width, h or height)
             return b"\0" + frame if arg & 2 and self.protocol >= 4 else frame
         if cmd == 11:
@@ -532,6 +536,29 @@ class FakeAmiga:
             width, height = picture.size
             return self._rgb(arg, x, y, w or width - x, h or height - y, picture)
         return b"\0"
+
+    def _wait_frame(self, me, x, y, w, h) -> bytes:
+        """FRAME_WAIT (protocol 8): the frame once something changed, empty after a second
+        or when anything comes in, a pause begins or the screen's size changes."""
+        self.waits.append((x, y, w, h))
+        size, end = self.picture.size, time.monotonic() + 1.0
+        while True:
+            frame = self._frame(False, x, y, w, h)
+            if frame != b"\0\0\0\0" or time.monotonic() >= end or self._came_in(me):
+                return frame
+            if self.pause_left() or self.picture.size != size:
+                return b"\0\0\0\0"
+            time.sleep(0.01)
+
+    @staticmethod
+    def _came_in(me) -> bool:
+        """Has this client sent anything yet unread, or gone away?"""
+        me["conn"].setblocking(False)
+        try:
+            waiting = bool(me["rd"].peek(1))
+        finally:
+            me["conn"].setblocking(True)
+        return waiting or bool(select.select([me["conn"]], [], [], 0)[0])
 
     def _aimed(self, handle: int) -> Image.Image:
         for s in self.screen_list or ():

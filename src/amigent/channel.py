@@ -52,7 +52,7 @@ PACK_WRITE_MIN = 512  # bytes; below this packing a WRITE is not worth the bothe
 PAUSE = 19  # also on the screen connection: x = seconds, 0 ends it
 PAUSE_PROTOCOL = 4
 LOADED_PROTOCOL = 6
-NEWEST_PROTOCOL = 7  # the newest amigentd this Amigent knows: 1.8.0, turns
+NEWEST_PROTOCOL = 8  # the newest amigentd this Amigent knows: 1.9.0, frames that wait for a change
 
 
 def pc_outdated(protocol: int) -> str:
