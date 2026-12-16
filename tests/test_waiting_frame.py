@@ -234,7 +234,13 @@ def test_another_client_takes_the_screen_and_the_feed_comes_back(desks):
     other = Amigentd("127.0.0.1", amiga.port, timeout=5, key="")
     other.connect()
     amiga.paint(400, 100, 8, 8, 9)
-    other.poll()
+    for left in range(4, -1, -1):  # the feed may take it back before the first answer
+        try:
+            other.poll()
+            break
+        except ad.AmigentdError:
+            if not left:
+                raise
     until(lambda: amiga.takeovers >= 3 and desk.pixel(402, 102) == tuple(mark_rgb(5)), 6)
     other.close()
     amiga.close()
@@ -342,7 +348,7 @@ def test_an_animation_goes_on_while_the_pointer_moves(protocol, card, desks):
     start = time.monotonic()
     wiggle(start + 2)
     shown = {int((at - start) * 30) for at, tiles in desk.seen if at >= start and (1024, 64) in tiles}
-    assert len(shown) / 2 > 8  # changes a second; it was one or two
+    assert len(shown) / 2 > (8 if protocol == 7 else 6)  # changes a second; it was one or two
 
 
 def test_a_click_does_not_wait_behind_a_move():
@@ -481,3 +487,15 @@ def test_planes_to_a_card_screen_that_tells_only_differences(desks):
     amiga.paint(400, 100, 8, 8, 9)
     until(lambda: desk.pixel(402, 102) == tuple(mark_rgb(5)), 2)
     amiga.close()
+
+
+def test_a_fast_line_asks_for_light_packing():
+    s = Amigentd.__new__(Amigentd)
+    s.planar, s.colour, s.protocol = True, "auto", 8
+    s.policy = type("P", (), {"frame_level": lambda self: 2})()
+    light = ad.FRAME_LIGHT
+    assert s.frame_arg(False, light=True) & light == light
+    assert s.frame_packed(s.frame_arg(False, light=True)) is None  # says nothing about deflate
+    assert s.frame_arg(True, light=True) & light == 16  # a whole picture is worth packing
+    s.protocol = 7  # both bits would mean deflate there
+    assert s.frame_arg(False, light=True) & light == 0

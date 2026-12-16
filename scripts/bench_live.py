@@ -94,10 +94,7 @@ def run(host: str, port: int) -> dict:
         ww, wh = min(700, w // 2), min(400, h // 2)
         box = ((w - ww) // 2, h // 5, (w + ww) // 2, h // 5 + wh)  # clear of clocks in the corners
         first, whole = [], []
-        for line, where in (("Echo bench*NList S: LFORMAT %n*NWait 2", "bench-window"),
-                            ("List C:*NList LIBS:*NList C:", "bench-text")):
-            ctl.exec(f'Echo >RAM:{where} "{line}"')
-        # the window opens somewhere in the first half second and is full soon after
+        ctl.exec('Echo >RAM:bench-window "Echo bench*NWait 2"')
         for i in range(5):
             start = time.perf_counter()
             ctl.exec(f'Run <NIL: >"CON:{box[0]}/{box[1]}/{ww}/{wh}/bench {i}" Execute RAM:bench-window')
@@ -105,19 +102,22 @@ def run(host: str, port: int) -> dict:
             hits = page.since(start, box)
             if hits:
                 first.append(hits[0] - start)
-                # what closing it uncovers comes after the two seconds' wait
-                whole.append(next((a for a, b in zip(hits, hits[1:]) if b - a > 1), hits[-1]) - start)
+                whole.append(max(t for t in hits if t < hits[0] + 1) - start)  # it closes after two
         out["window_first_ms"], out["window_whole_ms"] = 1000 * median(first), 1000 * median(whole)
 
-        # running text with the pointer moving: how often does the picture change?
-        start = time.perf_counter()
-        ctl.exec(f'Run <NIL: >"CON:{box[0]}/{box[1]}/{ww}/{wh}/bench" Execute RAM:bench-text')
-        time.sleep(3)
-        times = page.since(start, box)
-        span = max(times) - min(times) if len(times) > 1 else 1
-        out["text_updates_per_s"] = updates(times, max(span, 0.25))
-        gaps = [b - a for a, b in zip(times, times[1:])]
-        out["text_longest_gap_ms"] = 1000 * max(gaps, default=float("nan"))
+        # running text with the pointer moving: how often does the picture change,
+        # and how long does the program take while somebody watches?
+        rates, gaps, spans = [], [], []
+        for i in range(3):
+            start = time.perf_counter()
+            ctl.exec(f'List >"CON:{box[0]}/{box[1]}/{ww}/{wh}/bench" C: LFORMAT %n', timeout=60)
+            spans.append(time.perf_counter() - start)
+            times = [t for t in page.since(start, box) if t < start + spans[-1]]
+            rates.append(updates(times, spans[-1]))
+            gaps.append(max((b - a for a, b in zip(times, times[1:])), default=float("nan")))
+            time.sleep(1.5)
+        out["text_updates_per_s"], out["text_longest_gap_ms"] = median(rates), 1000 * median(gaps)
+        out["text_takes_s"] = median(spans)
         stop.set()
         mover.join()
         time.sleep(2)
@@ -152,7 +152,7 @@ def run(host: str, port: int) -> dict:
         out["cpu"] = c[0] if c else ""
     finally:
         stop.set()
-        ctl.exec("Delete RAM:bench-window RAM:bench-text QUIET")
+        ctl.exec("Delete RAM:bench-window QUIET")
         viewer.retire()
         ctl.close()
     return out

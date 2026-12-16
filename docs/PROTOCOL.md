@@ -120,7 +120,7 @@ Always 10 bytes: `u8 command`, `u8 arg`, `u16 x`, `u16 y`, `u16 w`, `u16 h`.
 | nr | command | arg | fields | reply |
 |---|---|---|---|---|
 | 1 | INFO | | | info |
-| 2 | FRAME | 1 = everything, 2 = planar welcome, 4 = more methods, 8/16 = deflate (protocol 5), 32 = full colour, 64 = RGB332 tiles allowed (1.8.0), 128 = [wait](#waiting-for-a-change) for a change (protocol 8) | region | frame, or [planar](#planar) with 2 |
+| 2 | FRAME | 1 = everything, 2 = planar welcome, 4 = more methods, 8/16 = deflate (protocol 5), both = pack lightly (protocol 8), 32 = full colour, 64 = RGB332 tiles allowed (1.8.0), 128 = [wait](#waiting-for-a-change) for a change (protocol 8) | region | frame, or [planar](#planar) with 2 |
 | 3 | MOVE | | x, y | ok |
 | 4 | BUTTON | mask: 1 left, 2 right, 4 middle; 8 through the port's pins (1.8.0) | | ok |
 | 5 | RAWKEY | 1 = press | x = rawkey, y = qualifier | ok |
@@ -307,6 +307,12 @@ bits describe; inflate it first, then go on as usual. Planar and chunky alike.
 Worth it only when the Amiga packs much faster than the line carries; SYSINFO
 tells how fast it packs.
 
+From protocol 8, both bits together mean the opposite: the line is fast, pack
+lightly. Nothing is deflated, and a tile of up to 16 colours comes as indices,
+any other as it is, each with one PackBits pass; no search for the smallest, no
+compare with the old tile. A frame is larger then, but the Amiga is through with
+it several times sooner.
+
 Format `2` shares its picture with the classic frame (CLIENT and arg 1 work the
 same way), and like that one reads ahead in the background. A desktop tile has
 a handful of colours more often than not: the 640×256 Workbench above came to
@@ -393,8 +399,9 @@ need not be asked again and again:
   the answers to the input: [the order](#input-during-a-reply) is the order asked.
 - A newcomer that asks for the screen gets it, as always; the old line closes.
 
-A client keeps one such request in flight, as the last frame it asked for, and may
-write input behind it at any time. The bit changes nothing else: formats,
+A client keeps one such request open, as the last thing it asked for, and may
+write input behind it at any time. That ends the wait, so the next request may go
+out right behind the input, without waiting for the answers. The bit changes nothing else: formats,
 methods and the region mean what they mean without it. With `1`, without `2`,
 or during a pause it is ignored. A client that holds no picture gets everything
 at once, as it would without the bit.
@@ -403,7 +410,7 @@ amigentd looks in steps of a few milliseconds: at the tiles round the pointer,
 then at the next rows of the region, and a round that input cut short goes on
 where it stopped in the next wait. Once a row has news, the rows next to it are
 read too, so a window that opens comes in one frame. Between the steps
-it rests: looking takes at most half of the Amiga's time for two seconds after
+it rests: looking and packing take at most 40 % of the Amiga's time for two seconds after
 input, or while the screen is busy (more than clocks and a cursor), a quarter
 after that and a tenth once nothing happened for 15 seconds; a little more where a
 look at the whole screen takes over a tenth of a second, half of that on a

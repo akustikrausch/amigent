@@ -49,7 +49,7 @@ PLANAR_PROFILES = {
 WAIT = 128  # FRAME arg bit
 WAIT_MAX = 1.0  # s, then an empty frame
 WAIT_STEP = 8  # tiles a look reads before it checks for input
-WAIT_DUTY = 0.5, 0.25  # share of the CPU within 2 s of input, and later
+WAIT_DUTY = 0.4, 0.25  # share of the CPU within 2 s of input, and later
 WAIT_REST = 0.02, 0.25  # s between two looks at least: a quiet screen costs no more than sweeping did
 
 
@@ -409,6 +409,15 @@ class FakeAmiga:
             start = time.perf_counter()
             left = len(inside)
             step = near
+
+            def look(tiles):
+                if planar:
+                    self._spend(self.compare_cost * len(tiles))
+                    with self.screen_lock:
+                        return [t for t in tiles if ref.get(t) != self._planes(t)]
+                self._read(tiles)
+                return [t for t in tiles if ref.get(t) != self.cur[t]]
+
             while True:
                 if planar and self.new_palette:
                     self.wait_ends.append("palette")
@@ -416,16 +425,16 @@ class FakeAmiga:
                 if self.paused:
                     self.wait_ends.append("pause")
                     return []
-                if planar:
-                    self._spend(self.compare_cost * len(step))
-                    with self.screen_lock:
-                        found = [t for t in step if ref.get(t) != self._planes(t)]
-                else:
-                    self._read(step)
-                    found = [t for t in step if ref.get(t) != self.cur[t]]
-                if found:
+                found = look(step)
+                if found:  # these rows whole, then the rows next to them until one has no news
+                    rows = {ty for _, ty in found}
+                    news = {t for ty in rows for t in look([t for t in inside if t[1] == ty])}
+                    for at, way in ((min(rows), -1), (max(rows), 1)):
+                        while more := look([t for t in inside if t[1] == at + way]):
+                            news.update(more)
+                            at += way
                     self.wait_ends.append("tiles")
-                    return found
+                    return [t for t in inside if t in news]
                 if c.sock is not self.client or c.anything():
                     self.wait_ends.append("input")
                     return []
@@ -758,7 +767,8 @@ class _Conn:
             return True  # closed meanwhile
 
     def waits_queued(self) -> int:
-        """Waiting frames behind the one in service: the client must not send any."""
+        """Waiting frames right behind the one in service, with nothing between that ends it:
+        the client must not send any."""
         self.sock.setblocking(False)
         try:
             self.buf += self.sock.recv(4096)
@@ -766,8 +776,7 @@ class _Conn:
             pass
         finally:
             self.sock.setblocking(True)
-        return sum(self.buf[at] == 2 and bool(self.buf[at + 1] & WAIT)
-                   for at in range(0, len(self.buf) - 9, 10))
+        return int(len(self.buf) >= 10 and self.buf[0] == 2 and bool(self.buf[1] & WAIT))
 
     def input_waiting(self) -> list:
         """Input commands at the head of what came in, without waiting for more."""

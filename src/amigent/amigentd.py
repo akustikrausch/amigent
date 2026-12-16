@@ -43,6 +43,7 @@ FRAME_FULL_COLOUR = 32  # with FRAME_PLANAR, amigentd 1.8.0: graphics card scree
 FRAME_LOSSY = 64  # with it: a tile of many colours may come as RGB332 for now, exact in a later frame
 COLOURS = ("auto", "full", "fast")  # full colour, busy tiles as RGB332; always exact; RGB332 only
 FRAME_WAIT = 128  # with FRAME_PLANAR, protocol 8: nothing changed yet? Answer when something does
+FRAME_LIGHT = 8 | 16  # both, protocol 8: one quick way to pack a tile, not the smallest of several
 FRAME_DEFLATE = {1: 8, 2: 16}  # FRAME arg bits, protocol 5: tiles may come deflated (fast, best)
 DEFLATED = 32  # tile method bit: the data are a raw deflate stream of what the other bits say
 PACK_PROTOCOL = 5
@@ -676,19 +677,22 @@ class Amigentd:
         """Does this amigentd hold a frame until something changed (FRAME_WAIT)?"""
         return self.planar and self.protocol >= WAIT_PROTOCOL
 
-    def frame_arg(self, force: bool, busy: bool = False) -> int:
+    def frame_arg(self, force: bool, busy: bool = False, light: bool = False) -> int:
         """busy: the person at the remote desktop is at work, so in colour "auto"
-        a tile of many colours may come as RGB332 now and exact later."""
+        a tile of many colours may come as RGB332 now and exact later. light: the line
+        is fast, so packing changes hard would cost the Amiga more than it saves."""
         arg = int(force) | (FRAME_PLANAR if self.planar else 0)
         if self.planar and self.colour != "fast":
             arg |= FRAME_FULL_COLOUR | (FRAME_LOSSY if busy and self.colour == "auto" else 0)
         if self.planar and self.protocol >= PACK_PROTOCOL:
+            if light and not force:
+                return arg | (FRAME_LIGHT if self.protocol >= WAIT_PROTOCOL else 0)
             arg |= FRAME_DEFLATE.get(self.packing().frame_level(), 0)
         return arg
 
     def frame_packed(self, arg: int) -> bool | None:
         """Whether a frame asked with arg comes packed; None when packing is not in play."""
-        if not (self.planar and self.protocol >= PACK_PROTOCOL):
+        if not (self.planar and self.protocol >= PACK_PROTOCOL) or arg & FRAME_LIGHT == FRAME_LIGHT:
             return None
         return any(arg & bit for bit in FRAME_DEFLATE.values())
 
@@ -1161,7 +1165,8 @@ class Pipeline:
         self.inbuf = bytearray()
         self.waiting: deque = deque()  # [parser, bytes wanted, kind]
         self.frames = self.inputs = self.moves = 0
-        self.waits = 0  # frames among them that wait on the Amiga (FRAME_WAIT): never more than one
+        self.waits = 0  # frames among them asked with FRAME_WAIT
+        self.last_wait = 0  # what asked was right after the newest of them
         self.asked = 0  # commands sent, to tell whether one came after another
         self.held_buttons = 0
         self.heard = time.monotonic()
@@ -1181,6 +1186,11 @@ class Pipeline:
 
     def busy(self) -> bool:
         return bool(self.waiting or self.out)
+
+    @property
+    def waiting_on(self) -> bool:
+        """Is a waiting frame the last thing asked, so that nothing has ended it yet?"""
+        return self.waits > 0 and self.asked == self.last_wait
 
     def prompt(self) -> bool:
         """Will a command sent now be answered at once? A waiting frame gives way to it."""
@@ -1255,15 +1265,16 @@ class Pipeline:
                   handle >> 16 & 0xFFFF, handle & 0xFFFF, dx & 0xFFFF, dy & 0xFFFF)
 
     def frame(self, x: int, y: int, w: int, h: int, force: bool = False, on_done=None,
-              busy: bool = False, wait: bool = False) -> None:
+              busy: bool = False, wait: bool = False, light: bool = False) -> None:
         """Ask for a region; tiles reach the picture as each one lands.
 
         wait: amigentd answers when something in it changed, at the latest after a
-        second, or as soon as any command follows (protocol 8). One at a time."""
-        arg = self.screen.frame_arg(force, busy)
+        second, or as soon as any command follows (protocol 8). One at a time, but the
+        next may go out right behind such a command: that one has ended the wait."""
+        arg = self.screen.frame_arg(force, busy, light)
         packed = self.screen.frame_packed(arg)
         if wait:
-            assert not force and not self.waits and self.screen.can_wait()
+            assert not force and not self.waiting_on and self.screen.can_wait()
             arg |= FRAME_WAIT
             packed = None  # how long it took says nothing about packing
             self.waits += 1
@@ -1280,6 +1291,8 @@ class Pipeline:
                 on_done(*result)
 
         self._ask("frame", parse(), CMD_FRAME, arg, x, y, w, h)
+        if wait:
+            self.last_wait = self.asked
 
     def _landed(self, tile) -> None:
         self._tiles.append(tile)  # the list is swapped per round, so no bound .append

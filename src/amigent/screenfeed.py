@@ -41,6 +41,7 @@ PAUSE_LOOK = 5.0  # s: while the Amiga pauses its screen, an INFO this often see
 SWEEP_ACTIVE = 0.5  # thin line or slow Amiga: full screen at most this often while driving
 FOLLOW_UP = 0.3  # a second look at the focus, for programs that take their time
 QUICK_LINK = 150_000  # bytes/s from which a whole screen comes soon enough to ask all the time
+LIGHT_LINK = 250_000  # from here on changes come packed lightly: the Amiga's time counts for more
 LEAN_TILE, PACK_TIME = 400, 0.003  # tiles smaller and quicker than this (bytes, s) kept the Amiga busy, not the line
 QUICK_LOOK = 0.0015  # s to look at a tile: an Amiga slower than this keeps the gentle pace
 QUICK_DUTY = 0.7  # share of the Amiga's time sweeps may take while someone drives a quick one
@@ -73,6 +74,7 @@ BUDGET = 0.25  # seconds of wire a piece of screen may cost while someone drives
 SLOW_BUS_PIECE = 48  # tiles a request may cover on a Zorro II card: each read crosses the bus
 SLOW_BUS_DUTY = 0.25, 0.1  # DUTY there: a quiet look costs the Amiga a full read of the card
 LOOKS_IN_FLIGHT = 0.12  # s the Amiga may have to look for all of them, and the round trip on top
+WAITS_IN_FLIGHT = 3  # the last one waits, those before were ended by input behind them
 FRAMES_IN_FLIGHT = 2  # always allowed, however big they may be
 MAX_FRAMES_IN_FLIGHT = 16  # cheap ones fill the round trip up to here
 INPUTS_IN_FLIGHT = 64  # a long paste must not bury the frames behind it
@@ -352,6 +354,11 @@ class Planner:
         """A line and an Amiga that can keep up with asking all the time."""
         return self.rate >= QUICK_LINK and self.look <= QUICK_LOOK and not self.slow_bus
 
+    @property
+    def light(self) -> bool:
+        """Is the line fast enough to spare the Amiga the search for the smallest tile?"""
+        return self.quick and self.rate >= LIGHT_LINK
+
     def news(self, tile, now: float) -> bool:
         """Did this tile lie still until now, away from the pointer? Asked before note_tiles."""
         return now - self.moved.get(tile, -1e9) > NEWS_AFTER and not self._near_pointer(*tile)
@@ -474,6 +481,7 @@ class Feed:
         self.held_picture = 0
         self.since = 0.0  # when this burst began: others want the lock too
         self.wait_mark = None  # (commands sent, when, colour bits) as of the waiting frame
+        self.wait_at_once = False  # it goes out right behind a click or a key
         self.cut = False  # something went out to end it
         self.wait_box = None  # what the next one covers, when one is due
         self.near_from = 0.0  # no waiting frame near the pointer before this
@@ -504,7 +512,9 @@ class Feed:
                     or (self.follow_up and now >= self.follow_up) or self._hot_due() <= now)
 
     def _hot_due(self) -> float:
-        return self.next_hot if self.planner.quick and self.planner.moved else float("inf")
+        if not self.planner.quick or not self.planner.moved or self.screen.can_wait():
+            return float("inf")  # a waiting frame sees what moves by itself, and keeps to its share
+        return self.next_hot
 
     def run(self) -> None:
         retried, shared_since = False, 0.0
@@ -665,22 +675,23 @@ class Feed:
     def _look_quick(self, ops, now: float) -> None:
         """What to look at right behind this input, on a fast line.
 
-        A click or a key: the pointer's neighbourhood and the text cursor's, a round trip
-        sooner than the next waiting frame, and again when the program had a moment to
-        answer. A move needs the pointer's only with sweeps, a waiting frame starts there."""
+        A click or a key: the pointer's neighbourhood and the text cursor's, and again when
+        the program had a moment to answer. A move needs the pointer's only."""
         moves = all(op.get("t") in ("move", "rel") for op in ops)
+        if self.screen.can_wait():
+            # The next waiting frame starts at the pointer and the rest follows. Behind a
+            # click or a key it goes out at once; behind a move, 25 a second, that would
+            # take the Amiga's time from the program, so there it follows the answer.
+            self.wait_at_once = self.wait_at_once or not moves
+            return
         if not (moves and now - self.looked_near < QUICK_FOLLOW_UP):
             self._urge(now, keys=not moves)
-        if not (moves and self.screen.can_wait()):
-            self.follow_up = self.follow_up or now + QUICK_FOLLOW_UP
+        self.follow_up = self.follow_up or now + QUICK_FOLLOW_UP
 
     def _urge(self, now: float, keys: bool = True) -> None:
         boxes = self.planner.priority(self.screen.width, self.screen.height, now)
-        if not self.screen.can_wait():
-            self.looked_near = now
-            boxes = boxes if keys else boxes[:1]
-        elif not keys:
-            boxes = boxes[1:]
+        self.looked_near = now
+        boxes = boxes if keys else boxes[:1]
         self.urgent.clear()
         self.urgent.extend(boxes)
 
@@ -706,7 +717,7 @@ class Feed:
         w, h = self.screen.width, self.screen.height
         if self.follow_up and now >= self.follow_up:
             self.follow_up = 0.0
-            if self.planner.quick:
+            if self.planner.quick and not self.screen.can_wait():
                 self._urge(now)
             elif not self.urgent:
                 self.urgent.extend(self.planner.priority(w, h, now))
@@ -719,7 +730,7 @@ class Feed:
             if self.screen.protocol >= FULL_COLOUR_PROTOCOL:
                 self.pipe.window_layout(self.on_windows)
         paused = self.screen.paused_until > now
-        if self.planner.quick and not paused and not self.screen.missing_tiles():
+        if self.planner.quick and not (paused or self.screen.missing_tiles() or self.screen.can_wait()):
             self._plan_hot(now)
         else:
             self.next_hot = max(self.next_hot, now + HOT_EVERY[0])
@@ -728,7 +739,8 @@ class Feed:
         if self.sweep:
             return
         if not paused and self._wait_for_all(now):
-            if not self.pipe.waits and now >= self.next_sweep:
+            may = self.pipe.waits < WAITS_IN_FLIGHT if self.wait_at_once else not self.pipe.waits
+            if may and not self.pipe.waiting_on and now >= self.next_sweep:
                 self.wait_box = (0, 0, w, h)
             return
         if self.pipe.frames > self.pipe.waits:
@@ -804,18 +816,19 @@ class Feed:
     def _wait(self, now: float, box) -> None:
         if self.early or now - self.last_info >= INFO_EVERY:
             self._info(now)
-        self.cut = False
+        self.cut = self.wait_at_once = False
         busy = self.busy(now)
         whole = box == (0, 0, self.screen.width, self.screen.height)
         if whole:
             self.next_sweep = float("inf")  # until it is answered
-        self.pipe.frame(*box, busy=busy, wait=True, on_done=lambda *r: self._wait_done(whole, *r))
-        self.wait_mark = self.pipe.asked, now, (busy, self.screen.colour)
+        self.pipe.frame(*box, busy=busy, light=self.planner.light, wait=True,
+                        on_done=lambda *r: self._wait_done(whole, mark, *r))
+        mark = self.wait_mark = self.pipe.asked, now, (busy, self.screen.colour)
 
     def _mind_wait(self, now: float) -> None:
         """End a waiting frame that is in somebody's way: the colour was changed, or
         others have wanted the lock for long enough."""
-        if self.cut or self.pipe.asked != self.wait_mark[0]:
+        if self.cut or not self.pipe.waiting_on:
             return
         _, _, (busy, colour) = self.wait_mark
         if colour != self.screen.colour or (busy and not self.busy(now)) or (
@@ -825,9 +838,9 @@ class Feed:
             self.cut = True
             self._info(now)
 
-    def _wait_done(self, whole: bool, count: int, nbytes: int, seconds: float) -> None:
+    def _wait_done(self, whole: bool, mark, count: int, nbytes: int, seconds: float) -> None:
         now = time.monotonic()
-        sent, asked, _ = self.wait_mark
+        sent, asked, _ = mark
         self.planner.note_rate(nbytes, seconds, count)
         self.quiet = 0 if count else self.quiet + 1
         if whole:
@@ -873,7 +886,8 @@ class Feed:
             box = _box(w, h, left - reach, top - reach, right + reach, bottom + reach)
             if _count(box) * self.planner.look <= NEWS_LOOK:
                 self.hunting = True
-                self.pipe.frame(*box, busy=self.busy(time.monotonic()), on_done=self._timed(self._hunted, box))
+                self.pipe.frame(*box, busy=self.busy(time.monotonic()), light=self.planner.light,
+                                on_done=self._timed(self._hunted, box))
                 return
 
     def _hunted(self, count: int, nbytes: int, seconds: float) -> None:
@@ -914,8 +928,9 @@ class Feed:
             x, y, w, h = self.urgent.popleft()
             missing = self.screen.missing_tiles()
             force = any(x <= tx < x + w and y <= ty < y + h for tx, ty in missing)
-            pipe.frame(x, y, w, h, force=force, on_done=self._timed(self._frame_done, (x, y, w, h)), busy=busy)
-        if self.wait_box and not self.pipe.waits:  # last in line: what comes behind it ends it
+            pipe.frame(x, y, w, h, force=force, busy=busy, light=self.planner.light,
+                       on_done=self._timed(self._frame_done, (x, y, w, h)))
+        if self.wait_box and not self.pipe.waiting_on:  # last in line: what comes behind it ends it
             self._wait(now, self.wait_box)
         self.wait_box = None
         while self.sweep and self._room(self.sweep[0]):
@@ -924,7 +939,8 @@ class Feed:
             self.in_flight += guess
             last = not self.sweep
             done = lambda *r, p=piece, g=guess, last=last: self._piece_done(p, g, last, *r)  # noqa: E731
-            pipe.frame(*piece[:4], force=piece[4], busy=busy, on_done=self._timed(done, piece))
+            pipe.frame(*piece[:4], force=piece[4], busy=busy, light=self.planner.light,
+                       on_done=self._timed(done, piece))
 
     def _timed(self, done, box):
         """done, and the planner hears how long the frame took the Amiga and the line."""
@@ -1009,7 +1025,8 @@ class Feed:
         if self.held and self.held_picture != self.screen.pictures:
             self.held = {}
         show = []
-        if self.planner.quick and not missing:
+        # an amigentd that waits for changes reads round them itself and sends a window whole
+        if self.planner.quick and not missing and not self.screen.can_wait():
             for tile in tiles:
                 t = tile[:2]
                 if t in self.held or self.planner.news(t, now):

@@ -3060,6 +3060,9 @@ static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h);
 /* FRAME arg 8 or 16: tiles may come deflated as well (method bit 32), when that
  * is shorter. Level 1 or 2, as the client asked for this frame. */
 static LONG frame_level;
+/* Both bits, from protocol 8: the line is fast. Then a tile gets one quick way to
+ * pack and no search for the smallest, which took most of a frame's time. */
+static BOOL frame_light;
 static struct zpack *frame_z;
 static struct zpack *z_new(LONG level, LONG osize);
 static void z_free(struct zpack *z);
@@ -3628,7 +3631,7 @@ static LONG chunky_tile(LONG px, LONG py, LONG tw, LONG th, BOOL had, LONG dy, L
         memcpy(o, pold, ihead);
         best = ihead + packbits(pold + ihead, irows, o + ihead);
         method = 1 | 16;
-        if (ihead + PB_MIN(irows) < best) {
+        if (!frame_light && ihead + PB_MIN(irows) < best) {
             o = penc(1 - b);
             memcpy(o, pold, ihead);
             xor_rows(pold + ihead, pwork, irows / th, th);
@@ -3638,14 +3641,14 @@ static LONG chunky_tile(LONG px, LONG py, LONG tw, LONG th, BOOL had, LONG dy, L
     } else {
         best = packbits(ptile, raw, penc(0));
         method = 1;
-        if (best > raw / 4) {  /* as for planar: only where there is room to win */
+        if (!frame_light && best > raw / 4) {  /* as for planar: only where there is room to win */
             for (p = 0; p < pix; p++)
                 xor_rows(ptile + p * n, pwork + p * n, tw, th);
             if ((size = packbits(pwork, raw, penc(1 - b))) < best)
                 best = size, method = 1 | 4, b = 1 - b;
         }
     }
-    if (had && PB_MIN(raw) < best) {  /* the client has the old tile */
+    if (had && !frame_light && PB_MIN(raw) < best) {  /* the client has the old tile */
         ULONG *a = (ULONG *)pwork, *c = (ULONG *)ptile, *o = (ULONG *)pold;
         chunky_bytes(ref, px, py, tw, th, pold);
         for (k = (raw + 3) >> 2; k > 0; k--)
@@ -3781,7 +3784,7 @@ static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h)
     be16(head + 4, sw), be16(head + 6, sh), be32(head + 8, n);
     if (!put(head, 12))
         goto fail;
-    dy = force ? 0 : chunky_find_dy(order, n);
+    dy = force || frame_light ? 0 : chunky_find_dy(order, n);
     since = now_ms();
     for (i = 0; i < n; i++) {
         LONG t = order[i], ttx = t % cols, px = ttx * TILE, py = (t / cols) * TILE;
@@ -3893,13 +3896,14 @@ static BOOL slow_bus(void)
     return shown_as == 2 && round_ms() > (raw_live ? SLOW_ROUND_MS : 3 * SLOW_ROUND_MS);
 }
 
-/* The share of the Amiga's time, in percent, that looking may take: half of it
- * while someone is at work. Later a quarter, then a tenth, or as much more as a
- * round in half a second, then in a second, takes; never over half and a quarter. */
+/* The share of the Amiga's time, in percent, that looking and packing may
+ * take: two fifths while someone is at work. Later a quarter, then a tenth,
+ * or as much more as a round in half a second, then in a second, takes; never
+ * over half and a quarter. */
 static LONG wait_duty(void)
 {
     ULONG since = quiet_ms();
-    LONG duty = 50, need = round_ms();
+    LONG duty = 40, need = round_ms();
 
     if (since >= DOZE_MS)
         duty = need < 100 ? 10 : need > 250 ? 25 : need / 10;
@@ -4148,8 +4152,8 @@ static BOOL wait_change(LONG x, LONG y, LONG w, LONG h)
 }
 
 /* The frame after a wait. What it took to pack, without the time the line was
- * full, is rested for before the next round; a third of that when someone is
- * at the mouse, who wants to see where it goes. */
+ * full, is rested for before the next round: the program that draws all this
+ * needs the CPU too. When nothing else does, rest_free() ends the rest. */
 static BOOL frame_waited(BOOL ext, LONG x, LONG y, LONG w, LONG h)
 {
     ULONG at;
@@ -4169,7 +4173,7 @@ static BOOL frame_waited(BOOL ext, LONG x, LONG y, LONG w, LONG h)
     if ((count_tiles += frame_tiles) >= BUSY_TILES)
         busy_ms = now_ms();
     at = tick() - at - idle_ticks;
-    look_ticks += driven() ? at / 3 : at;
+    look_ticks += at;
     if (look_ticks >= BURST_MS * tick_khz)
         rest(1, PACK_REST_MS);
     return ok;
@@ -14887,7 +14891,8 @@ static BOOL command(const UBYTE *c)
     }
     switch (c[0]) {
     case CMD_FRAME:
-        frame_level = c[1] & 16 ? 2 : c[1] & 8 ? 1 : 0;
+        frame_light = (c[1] & 24) == 24;
+        frame_level = frame_light ? 0 : c[1] & 16 ? 2 : c[1] & 8 ? 1 : 0;
         /* full colour (32) replaces format 2, so it needs bits 2 and 4 */
         pix_want = (c[1] & (2 | 4 | 32)) == (2 | 4 | 32) ? 3 : 1;
         lossy_ok = pix_want == 3 && (c[1] & 64);

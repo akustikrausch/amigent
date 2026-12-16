@@ -90,6 +90,7 @@ int main(void)
             else
                 rgb_split(rgb_in + 3 * y * w, cur + y * w, w * h, w);
         lossy_ok = (flags & 2) != 0;
+        frame_light = (flags & 4) != 0;
         sent_len = 0;
         if (!frame_chunky(flags & 1, 0, 0, 0, 0))
             return 3;

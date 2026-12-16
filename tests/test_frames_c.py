@@ -55,6 +55,7 @@ static uint32_t now_ms(void) { return 0; }
 static BOOL ahead(void) { return TRUE; }
 static ULONG client_id, owner, cconn, conn_serial;
 static LONG frame_level;
+static BOOL frame_light;
 static struct zpack *frame_z;
 static UBYTE tile_buf[13];
 static UBYTE *penc_at[2], *ptile_at, *pwork_at, *pold_at;
@@ -224,6 +225,21 @@ def test_full_colour_frames_are_exact_and_match_the_reference(frames, w, h):
         got = b"".join(bytes(p) for p in surface.planes)
         assert got == planes(picture)
         assert got == ref
+
+
+@pytest.mark.parametrize("pix", [3, 1])
+def test_lightly_packed_frames_are_exact_and_only_pack(frames, pix):
+    """Both deflate bits (protocol 8): no XOR with the old tile, no scroll, no row XOR."""
+    w, h = 200, 150
+    pictures = story(random.Random(3), w, h)
+    replies = run_frames(frames, w, h, pix, [(4 if i else 0, p) for i, p in enumerate(pictures)])
+    surface = (Truecolour if pix == 3 else Chunky)(w, h)
+    for i, (picture, (reply, ref)) in enumerate(zip(pictures, replies)):
+        methods = decode(surface, reply, w, h, 3 if pix == 3 else 2)
+        assert not i or set(methods) <= {0, 1, 1 | 16}
+        assert b"".join(bytes(p) for p in surface.planes) == ref
+        if pix == 3:
+            assert ref == planes(picture)
 
 
 @pytest.mark.parametrize("w,h", [(256, 192), (200, 150)])
