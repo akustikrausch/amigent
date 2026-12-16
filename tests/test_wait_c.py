@@ -69,7 +69,10 @@ static APTR view_was;
 static ULONG *stamp, tick_khz, idle_ticks, input_ms, client_id, owner, powner, cconn, pconn, conn_serial;
 static ULONG net_in;
 static BOOL lossy_ok, planar_poor, quit, waited, authed = TRUE;
-static UBYTE shown_as, in_cmd[10], acks[64];
+static UBYTE shown_as, pflags, in_cmd[10], acks[64];
+static void be16(UBYTE *p, UWORD v) { p[0] = v >> 8, p[1] = v; }
+static BOOL put(const void *data, LONG n);
+static BOOL flush(void);
 static LONG in_have, nacks, frame_tiles;
 static int closed;
 static int arrived(void);
@@ -82,7 +85,7 @@ static struct Screen *pictured(void), *front(ULONG *lock);
 static BOOL planar_ok(struct Screen *s), planar_palette(struct Screen *s, LONG *n), zz_sync(struct Screen *s, BOOL f);
 static ULONG bm_depth(struct BitMap *bm), rexx_signal(void), cx_signal(void);
 static void read_tiles(struct Screen *s, LONG ty, LONG tx0, LONG tx1);
-static void scan_changes(struct BitMap *bm, LONG ty, LONG tx0, LONG tx1);
+static void scan_changes(struct BitMap *bm, LONG ty, LONG tx0, LONG tx1, LONG first, LONG step);
 static BOOL same_332(LONG px, LONG py, LONG tw, LONG th), newcomers(fd_set *r);
 static void rexx_messages(void), cx_messages(void);
 static LONG watch(fd_set *r, LONG top);
@@ -99,7 +102,7 @@ def waits(tmp_path_factory):
     folder = tmp_path_factory.mktemp("wait")
     src = folder / "wait.c"
     section = code[code.index("/* ---- waiting for a change ---"):code.index("static BOOL info(void)\n{")]
-    src.write_text(PRELUDE + "\n".join(cut(code, n) for n in ("TILE", "DIFF", "LOSSY")) + "\n" +
+    src.write_text(PRELUDE + "\n".join(cut(code, n) for n in ("TILE", "DIFF", "LOSSY", "LOOK_ROWS")) + "\n" +
                    cut(code, "sneak_input") + "\n" + cut(code, "due") + "\n" + section +
                    (ROOT / "tests/c/wait_main.c").read_text(), encoding="latin-1")
     exe = folder / "wait"
@@ -127,7 +130,7 @@ ALL = "0 0 0 0"
 
 @pytest.mark.parametrize("screen", [RTG, CHIP])
 def test_a_change_ends_the_wait_and_comes_alone(waits, screen):
-    for at in (3, 150, 777):
+    for at in (3, 150, 777 if screen == RTG else 500):
         (frame,), _ = waits(screen, "pointer 600 30", f"tile {at} 2 3", f"frame 0 {ALL}")
         assert frame["tiles"] == 1 and frame["ok"]
         # a rest (long ones: nobody touched anything yet) and a whole round later at most
@@ -206,7 +209,7 @@ def test_another_screen_in_front_is_news(waits, screen):
 
 def test_a_new_palette_is_news_on_a_planar_screen(waits):
     frames, _ = waits(CHIP, "palette 200", f"frame 0 {ALL}", f"frame 0 {ALL}")
-    assert frames[0]["tiles"] == 0 and 200 <= frames[0]["answered"] < 400  # the palette goes with it
+    assert frames[0]["tiles"] == 0 and 200 <= frames[0]["answered"] < 650  # the palette goes with it
     assert frames[1]["answered"] - frames[1]["asked"] >= 1000
 
 

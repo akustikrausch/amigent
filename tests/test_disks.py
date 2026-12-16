@@ -503,7 +503,7 @@ def on(machine_session, fakes):
 def test_tools_end_to_end(on, tmp_path, monkeypatch):
     monkeypatch.setattr(diskimage, "PACE", 0)
     disk, ffs = standard()
-    fake = on(fake_with(disk))
+    on(fake_with(disk))
     text = server.amiga_disks()
     assert "DH0: FFS" in text and "scsi.device unit 0" in text
     image = tmp_path / "dh0.hdf"

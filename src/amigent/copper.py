@@ -235,14 +235,14 @@ def render(start: int, chip: Chip):
     """The picture of the copper list at start: (width, height, RGB bytes)."""
     # First the list alone, to know which memory the bitplanes need.
     spans, rows = [], []
-    width = top = None
+    width = None
     for line, st in _frame(start, chip):
         v0, v1, w = st.window()
         if not (v0 <= line < v1) or not st.depth:
             continue
         n = st.fetch_bytes()
         if width is None:
-            width, top = min(w, n * 8), line
+            width = min(w, n * 8)
         mods = (st.regs.get(BPL1MOD, 0), st.regs.get(BPL2MOD, 0))
         planes = []
         for p in range(st.depth):

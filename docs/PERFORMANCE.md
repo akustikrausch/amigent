@@ -19,11 +19,13 @@ Workbench 3.1 at 640×256 with 4 colours, before and after the planar frames:
 What makes the difference:
 
 - **Bitplanes as they are.** Chipset screens go out in the planes the Amiga
-  keeps anyway, so a 68000 converts nothing. A helper at the lowest priority
-  notices changes by comparing the planes in chip RAM, 40 KB in about 76 ms.
-- **Packing that costs the Amiga almost nothing.** Each 64×64 tile is
-  PackBits, optionally the difference to the previous tile, to the row above,
-  or to the same picture scrolled, whichever is smallest.
+  keeps anyway, so a 68000 converts nothing. It notices changes by comparing the
+  planes in chip RAM with a copy, 40 KB in about 54 ms; while it waits for a
+  change, a fourth of the rows each time.
+- **Packing that costs the Amiga little.** Each 64×64 tile is PackBits of the
+  difference to the previous tile, to the same picture scrolled, or to the row
+  above, whichever is small enough first (1.9.0). Where the CPU is fast and the line
+  slow, the smallest of all is searched for instead.
 - **Graphics-card screens** go out as tiles with their own palette of 2 to 16
   colours where that fits. Other tiles travel in full colour from 1.8.0 on, as
   three packed planes, or as 8-bit colour with *Economical*. With 8-bit colour
@@ -41,6 +43,32 @@ End to end with the PC client, on the slowest machine we have: an A500+ with a
 | whole screen, the first time | 0.96 s |
 | unchanged screen | 80–94 ms |
 | mouse move and the area around the pointer | 39–56 ms |
+
+### A slow Amiga at work
+
+What watching costs the program that runs there, and how it feels: a 68000 at
+7 MHz with a 640×256 Workbench in 4 colours and 4 MB of fast memory, emulated with
+real CPU timing at the speed of the real clock, on a line that is faster than that of a
+real one. Measured with `scripts/bench_slow.py`, 1.8.0 on both sides (medians of two
+runs) against 1.9.0 on both sides (medians of three):
+
+| | 1.8.0 | 1.9.0 |
+|---|---|---|
+| a text file runs through a window, pointer moving (2.7 s with nobody watching) | 45 s | 5.0 s |
+| the same, pointer still | 21 s | 4.4 s |
+| a command starts, pointer moving | 27 s | 1.5 s |
+| a command starts, pointer still | 4.2 s | 1.5 s |
+| picture changes a second while the text runs, pointer moving | 0.5 | 1.5 |
+| a typed key shows, typical | 0.20 s | 0.10 s |
+| first picture | 1.0 s | 0.6 s |
+
+For one picture of a scrolling window, 19 tiles, the 68000 used to spend 90 ms on
+finding the changes, 44 on fetching the tiles, 700 on packing and 39 on its books. Now
+it is 28, 26, 100 and at most 32: the inner loops are in assembler and go through a tile a long
+at a time, rows that did not change are skipped, scrolling is recognised, and nothing
+is copied around before it is packed. `scripts/planar_bench.py` builds the program that
+takes these times, from the functions as they are in amigentd.c. Pointer moves
+no longer make amigentd look at the screen: the pointer is a sprite and changes nothing.
 
 Every screen depth was checked pixel for pixel against the full-colour path:
 16 and 256 colours, HAM6, HAM8 and Extra Halfbrite.
@@ -64,20 +92,20 @@ full colour, the default from 1.8.0 on, takes more data where a tile has more th
 
 Measured with `scripts/bench_live.py` on an accelerated A1200 (PiStorm with Emu68,
 1920×1080 Workbench in 24 bit, WiFi, ping 7 to 90 ms), 1.8.0 on both sides against
-1.9.0 on both sides, medians of four runs each. The pointer moves all the time, as a
+1.9.0 on both sides, medians of four and of nine runs. The pointer moves all the time, as a
 hand does, except while typing:
 
 | | 1.8.0 | 1.9.0 |
 |---|---|---|
-| picture changes a second while a directory scrolls through a window | 1.2 | 14 |
+| picture changes a second while a directory scrolls through a window | 1.2 | 9.5 |
 | longest time without a change meanwhile | 1.4 s | 0.4 s |
 | a new window is complete, from the command that opens it | 1.1 s | 0.5 s |
-| a typed key shows, typical | 37 ms | 49 ms |
-| the same, slowest of 20 keys | 365 ms | 124 ms |
+| a typed key shows, typical | 37 ms | 54 ms |
+| the same, slowest of 20 keys | 365 ms | 141 ms |
 | keys of 20 that showed before the next one was typed | 15 | 20 |
-| that directory listing takes (3.0 s with nobody watching) | 4.7 s | 5.3 s |
+| that directory listing takes (3.0 s with nobody watching) | 4.7 s | 5.2 s |
 
-The single runs of the first row lay between 1.0 and 1.5, and between 7.8 and 18.
+The single runs of the first row lay between 1.0 and 1.5, and between 6.4 and 16.
 The typical time counts only the keys that showed before the next one; with 1.8.0 five
 of 20 did not.
 Watching still costs the program on the Amiga time, a little more than before.
@@ -95,8 +123,9 @@ What changed:
 - **The page draws regions, not tiles.** In the browser a full 1920×1080
   repaint went from 309 to 41 ms.
 
-Screens of 256 colours or less, chipset screens and AmigaOS 4 are read as before
-and gain from the open request only. An Amiga still on amigentd 1.8.0 is asked more
+Graphics card screens of 256 colours or less and AmigaOS 4 are read as before
+and gain from the open request only; for chipset screens see
+[A slow Amiga at work](#a-slow-amiga-at-work). An Amiga still on amigentd 1.8.0 is asked more
 often by a 1.9.0 PC over a fast line; that was measured against a simulated Amiga only.
 Over a slow line the pace is mostly as it was. In one simulated case it got worse: a
 graphics card screen over 15 KB/s with 100 ms delay, where a key typed while something
@@ -174,8 +203,12 @@ python scripts/bench_mcp.py
 python scripts/bench_live.py <name or address>
 ```
 
+```bash
+python scripts/bench_slow.py <name or address>
+```
+
 The first two run offline against the simulated link and print a table; `--save` and
 `--compare` keep a run for a before/after. The third measures the remote desktop on a real
-Amiga; nobody should use that Amiga meanwhile. Against a real Amiga,
+Amiga, the fourth what it costs a slow one; nobody should use that Amiga meanwhile. Against a real Amiga,
 `amigent-doctor` reports the link speed and the time for a whole and an
 unchanged screen.

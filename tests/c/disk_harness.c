@@ -34,7 +34,7 @@ int main(int argc, char **argv)
             if (n == size)
                 buf = realloc(buf, size *= 2);
         }
-        disk_crc_init();
+        crc_init();
         disk_sum(buf, (ULONG)n, out);
         for (i = 0; i < 8; i++)
             printf("%02x", out[i]);

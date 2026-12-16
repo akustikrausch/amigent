@@ -14,7 +14,7 @@ from amigent.channel import (
     AUDIO, CHECKSUM, CMD_AUTH, CMD_CHANNEL, COMPRESS, CPU, DEBUGLOG, DELETE, DIR,
     DRAG, EMU68, EXEC, LOADED, LOCKS, MAKEDIR, NOTE, PEEK, POKE, QUIET, READ,
     RENAME, STAT, SYSINFO, TASKCTL, TASKS, TEXT, TRACE, TREE, VOLUMES, WAIT, WRITE,
-    AmigaChannel, AmigaError, audio_request, feature_opcode,
+    AmigaChannel, AmigaError, feature_opcode,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -91,16 +91,6 @@ def test_emu68_stays_48_and_refuses_legacy_audio_1_overload():
     channel.sysinfo = lambda: {"emu68": "0", "audio": "1"}
     with pytest.raises(AmigaError, match="legacy audio=1 on opcode 48"):
         channel._need_emu68("asking Emu68")
-
-
-def test_audio_headers_are_ten_bytes_on_opcode_49():
-    assert audio_request() == struct.pack(">BBHHHH", 49, 0, 0, 0, 0, 0)
-    assert audio_request(1, 200) == struct.pack(">BBHHHH", 49, 1, 0, 200, 0, 0)
-    assert audio_request(2, 0) == struct.pack(">BBHHHH", 49, 2, 0, 0, 0, 0)
-    with pytest.raises(AmigaError):
-        audio_request(protocol=5)
-    with pytest.raises(AmigaError):
-        audio_request(protocol=4)
 
 
 def test_one_shot_and_stream_use_opcode_49_and_reject_legacy_audio_1():

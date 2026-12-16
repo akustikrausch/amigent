@@ -92,10 +92,14 @@ static void read_tiles(struct Screen *s, LONG ty, LONG tx0, LONG tx1)
         look_tile(tx0, ty, valid), stamp[ty * cols + tx0] = now_ms();
 }
 
-static void scan_changes(struct BitMap *bm, LONG ty, LONG tx0, LONG tx1)
+static void scan_changes(struct BitMap *bm, LONG ty, LONG tx0, LONG tx1, LONG first, LONG step)
 {
+    double all = tile_us;
+
+    tile_us /= step;
     for (; tx0 <= tx1; tx0++)
         look_tile(tx0, ty, pvalid);
+    tile_us = all;
 }
 
 static BOOL same_332(LONG px, LONG py, LONG tw, LONG th) { return FALSE; }
@@ -148,6 +152,8 @@ static UBYTE do_input(const UBYTE *c) { input_ms = now_ms(); return 0; }
 
 /* The real one's bookkeeping: what is due goes out and is the client's then. */
 static int went;
+static BOOL put(const void *data, LONG n) { went = 0; return n == 12; }  /* nothing_new() */
+static BOOL flush(void) { return TRUE; }
 static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
 {
     UBYTE *marks = is_planar ? pvalid : valid;

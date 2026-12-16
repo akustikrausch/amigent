@@ -1,14 +1,13 @@
 """Machine identity and management must not reroute other saved Amigas."""
 import json
 from pathlib import Path
-import threading
 import urllib.error
 import urllib.request
 from unittest.mock import Mock
 
 import pytest
 
-from amigent import fleet, install, machines, notes, paths, roster, secret, tls
+from amigent import fleet, install, machines, notes, roster, secret, tls
 from amigent.viewer import Viewer
 
 

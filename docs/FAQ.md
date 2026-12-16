@@ -175,8 +175,8 @@ graphics, and when the text says something is missing. Start amigentd with
 `NOTEXT` to leave the recording out.
 
 **How smooth is the remote desktop?**
-With 1.9.0 on both sides, a fast Amiga and a home network, the picture changes about
-ten times as often as with 1.8.0 while something moves. *Updates* in the status bar shows how often a second it is
+With 1.9.0 on both sides, a fast Amiga and a home network, the picture changes several
+times as often as with 1.8.0 while something moves. *Updates* in the status bar shows how often a second it is
 redrawn, *Response* the time from a click or key to the next change on the screen. If it
 feels slow, look there first: a high ping means the network, and with an older
 amigentd `amigent-setup --update` brings the new one onto the Amiga. Numbers are in

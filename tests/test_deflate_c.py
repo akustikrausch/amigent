@@ -1,8 +1,6 @@
 """amigentd's own deflate and inflate, built for the PC with gcc, against zlib."""
 
-import os
 import random
-import re
 import shutil
 import subprocess
 import zlib

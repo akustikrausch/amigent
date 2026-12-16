@@ -14,7 +14,6 @@
   --line: #8d939b;        /* borders */
   --line-soft: #b3b8bf;   /* separators, progress track */
   --text: #16191d;        /* 10.6:1 on the panel, 9.4:1 on the chrome */
-  --fg: var(--text);
   --muted: #3f454e;       /* 5.8:1 on the panel, 5.1:1 on the chrome */
   --accent: #ff8a1f;      /* primary action and lit LEDs only */
   --accent-hover: #ff9d47;

@@ -710,15 +710,6 @@ def test_wait_reports(monkeypatch):
     assert server.amiga_wait_window("Req", gone=True) == "window 'Req' is gone"
 
 
-def test_changed_box_covers_the_new_tiles(monkeypatch):
-    class S:
-        changes = [(1.0, 0, 0, 64, 64), (5.0, 128, 64, 64, 64), (6.0, 192, 128, 64, 32)]
-
-    monkeypatch.setattr(server._session(), 'screen', S())
-    assert server._changed_box(2.0) == (128, 64, 128, 96)
-    assert server._changed_box(9.0) is None
-
-
 def test_separate_changes_stay_separate(monkeypatch):
     class S:
         changes = [(5.0, 0, 0, 64, 64), (5.0, 64, 0, 64, 64), (5.0, 1856, 1024, 64, 56)]
@@ -946,15 +937,3 @@ def test_drag_calibrates_against_mouse_acceleration(monkeypatch):
     sent_x, sent_y = sum(c[1] for c in walked), sum(c[2] for c in walked)
     assert abs(sent_x * 0.85 + 266) <= 2 and abs(sent_y * 1.6 + 156) <= 2
     assert [c for c in calls[pressed:] if c[0] == "move"] == []  # landed: no jump
-
-
-def test_drag_jumps_on_an_old_amigentd(monkeypatch):
-    from amigent import amigentd as ad
-    monkeypatch.setattr(ad.time, "sleep", lambda s: None)
-    calls = []
-    a = ad.Amigentd.__new__(ad.Amigentd)
-    a._sock, a.protocol = object(), 1
-    a.move = lambda x, y: calls.append(("move", x, y))
-    a.button = lambda b, down: calls.append(("button", down))
-    a.drag(10, 10, 50, 60)
-    assert calls == [("move", 10, 10), ("button", True), ("move", 50, 60), ("button", False)]

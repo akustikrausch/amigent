@@ -166,7 +166,6 @@ class Amigentd:
         self._unpainted: dict = {}  # tiles received but not yet painted: paid for on look only
         self._buttons = 0
         self._hw_buttons = 0  # held through the mouse port's pins (amigentd 1.8.0)
-        self._last_used = 0.0
         self.protocol = 0
         self.policy: pack.Policy | None = None
         self.flags = 0
@@ -195,10 +194,9 @@ class Amigentd:
                                     "no key was sent")
             if self.flags & 1:  # bit 0: a key is required, bit 1: TLS on the next port
                 self._authenticate()
-            if self.protocol >= 2:
-                self._send(CMD_CLIENT, 0, self.client_id >> 16, self.client_id & 0xFFFF)
-                if self._exact(1) != b"\0":
-                    self.drop_picture()  # frames went to someone else meanwhile
+            self._send(CMD_CLIENT, 0, self.client_id >> 16, self.client_id & 0xFFFF)
+            if self._exact(1) != b"\0":
+                self.drop_picture()  # frames went to someone else meanwhile
             if self.protocol >= turns.HANDS_PROTOCOL:
                 self._hands(turns.NAME)  # so a turn this agent took covers its mouse and keys
             self.planar = self.protocol >= PLANAR_PROTOCOL
@@ -564,13 +562,8 @@ class Amigentd:
         except AmigentdRefused:
             raise
         except (OSError, AmigentdError, AssertionError):
-            if self.protocol < 2 and time.monotonic() - self._last_used < 100:
-                # Old amigentd: not the idle timeout, so another client took over
-                # and may have received tiles our picture is missing.
-                self.drop_picture()
             self.connect()
             result = fn()
-        self._last_used = time.monotonic()
         return result
 
     def _hands(self, arg: int = turns.ASK) -> turns.Report:
@@ -724,7 +717,7 @@ class Amigentd:
         (a window partly outside the screen gives such coordinates)."""
         x, y = int(x), int(y)
         w, h = self.width, self.height  # of the last picture: another screen may be in front now
-        if w and h and (x >= w or y >= h) and self.protocol >= 2:
+        if w and h and (x >= w or y >= h):
             try:
                 front = next((s for s in self.screens() if s["front"]), None)
                 if front:
@@ -803,11 +796,6 @@ class Amigentd:
         isn't there. A single jump (IECLASS_NEWPOINTERPOS) puts the pointer at the end
         but window drag bars and size gadgets on OS 3.2 stay put: they follow mouse
         movement (RAWMOUSE) with the button held, as menus and icons need not."""
-        if relative is None:
-            if not self._sock:
-                self._retry(lambda: None)  # connect: the protocol decides
-            if self.protocol < 2:
-                relative = False  # no mouse deltas before protocol 2
         dx, dy = x2 - x1, y2 - y1
         if relative is not False:
             dx, dy = self.calibrate_walk(x1, y1, dx, dy)

@@ -1,6 +1,5 @@
 """amigentd's pure disk helpers (DEVICES, RAWREAD, BLOCKSUM), built for the PC with gcc."""
 
-import os
 import random
 import shutil
 import subprocess
@@ -21,6 +20,8 @@ def harness(tmp_path_factory):
         pytest.skip("no gcc")
     code = SOURCE.read_text(encoding="latin-1")
     part = code[code.index("/* ---- disk helpers (pure C"):code.index("/* ---- disk commands")]
+    at = code.index("static ULONG crc_table[256];")  # shared with the file commands
+    part = code[at:code.index("\n}\n", at) + 3] + part
     folder = tmp_path_factory.mktemp("diskharness")
     src = folder / "disk_harness.c"
     src.write_text((ROOT / "tests/c/disk_harness.c").read_text().replace("/*@@HELPERS@@*/", part),

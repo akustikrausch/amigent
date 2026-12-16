@@ -53,10 +53,6 @@ def log_file(machine: str) -> Path:
     return folder() / f"{paths.safe(roster.identity(machine) or machine or 'Amiga')}.log"
 
 
-def state_file(machine: str) -> Path:
-    return log_file(machine).with_suffix(".json")
-
-
 def open_port(port: str, baud: int = BAUD):
     """A pyserial port for reading only, or a clear message without pyserial."""
     try:

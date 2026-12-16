@@ -186,10 +186,6 @@ class AmigaCtl(VolumeFlush):
         info, data = self._binary(f"EXEC {prefix}{command}", timeout)
         return ExecResult(int(info.split("=", 1)[1]), data.decode(ENCODING))
 
-    def exec_async(self, command: str) -> int:
-        """Fire and forget, no output captured; returns the daemon's process id."""
-        return int(self._text(f"EXEC ASYNC {command}")[0])
-
     # system state
 
     def sysinfo(self) -> dict:

@@ -299,22 +299,6 @@ def _upload_plain(ctl: Commands, local: Path, target: str, total: int) -> None:
         raise SystemExit("checksum mismatch, file on the Amiga is damaged")
 
 
-def send_legacy(ch, source, target, size, crc, offset, progress, call=lambda fn: fn()):
-    """The plain loop for one open stream (the viewer's uploads to older daemons)."""
-    source.seek(offset)
-    while offset < size or size == 0:
-        block = source.read(STAGE_BLOCK)
-        if not block and offset < size:
-            raise AmigaError("source shrank during upload", 1)
-        call(lambda: ch.write_file(target, block, append=offset > 0))
-        offset += len(block)
-        progress(offset)
-        if not block:
-            break
-    if call(lambda: ch.checksum(target, size)) != crc:
-        raise AmigaError("checksum differs after the transfer", 1)
-
-
 def upload(host: str, local: Path, target: str) -> None:
     from .files import crc_of
 

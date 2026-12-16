@@ -310,7 +310,9 @@ tells how fast it packs.
 From protocol 8, both bits together mean the opposite: the line is fast, pack
 lightly. Nothing is deflated, and a tile of up to 16 colours comes as indices,
 any other as it is, each with one PackBits pass; no search for the smallest, no
-compare with the old tile. A frame is larger then, but the Amiga is through with
+compare with the old tile. Planar tiles go the quick way whenever deflate is not
+asked for: the difference to the old tile, to the old one moved, or row against
+row, a long at a time, whichever is small enough first. A frame is larger then, but the Amiga is through with
 it several times sooner.
 
 Format `2` shares its picture with the classic frame (CLIENT and arg 1 work the
@@ -409,14 +411,17 @@ at once, as it would without the bit.
 amigentd looks in steps of a few milliseconds: at the tiles round the pointer,
 then at the next rows of the region, and a round that input cut short goes on
 where it stopped in the next wait. Once a row has news, the rows next to it are
-read too, so a window that opens comes in one frame. Between the steps
+read too, so a window that opens comes in one frame. On a chipset screen a look
+compares every fourth row of pixels, another fourth each time: a lone line shows
+by the fourth look. Between the steps
 it rests: looking and packing take at most 40 % of the Amiga's time for two seconds after
 input, or while the screen is busy (more than clocks and a cursor), a quarter
-after that and a tenth once nothing happened for 15 seconds; a little more where a
+after that and a tenth once nothing happened for 15 seconds; looking at a chipset
+screen as much as ten rounds a second need at first, then four, then two or three; a little more where a
 look at the whole screen takes over a tenth of a second, half of that on a
 graphics card behind a slow bus. Packing a frame is followed by a rest as well,
-150 ms at most, so a screen that moves all the time leaves time for the program that
-moves it. On a graphics card screen that is busy or in use, a rest ends after a few
+150 ms at most (500 on a chipset screen), so a screen that moves all the time leaves time for the program that
+moves it. On a screen that is busy or in use, a rest ends after a few
 milliseconds when no other program wants the CPU. A ZZ9000 is asked as often as
 before.
 

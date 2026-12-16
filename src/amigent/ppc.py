@@ -302,7 +302,6 @@ def task_table(tasks: list[PPCTask], totals: dict[str, str], name: str = "") -> 
 
 # ---- the crash window
 
-WARPOS_EXCEPTION = "powerpc exception"  # 'Warp-OS - PowerPC Exception', the CON: window of crashfile
 CRASH_WORDS = ("powerpc exception", "ppc exception", "ppc crash", "powerpc crash", "warp-os - powerpc",
                "warpos - powerpc")
 

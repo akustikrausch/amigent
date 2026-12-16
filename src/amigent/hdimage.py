@@ -92,10 +92,6 @@ def _bstr(raw: bytes, at: int, most: int) -> str:
     return raw[at + 1:at + 1 + n].decode("iso-8859-1")
 
 
-def _sum(raw: bytes) -> int:
-    return sum(struct.unpack(f">{len(raw) // 4}I", raw)) & 0xFFFFFFFF
-
-
 @dataclass
 class Partition:
     name: str

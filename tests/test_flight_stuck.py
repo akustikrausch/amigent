@@ -1,6 +1,5 @@
 """1.7.0: the flight recorder (#69), what hangs (#70) and Workbench programs in LOADED (#82)."""
 
-import struct
 
 import pytest
 
@@ -96,7 +95,6 @@ def test_the_pc_keeps_each_snapshot_once(tmp_path, monkeypatch):
     assert flight.store("A1200", data["snaps"]) == 3
     assert flight.store("A1200", data["snaps"]) == 0
     assert [s["seq"] for s in flight.stored("A1200")] == [1, 2, 3]
-    assert flight.newest_seq("A1200", data["head"]) == 3
 
 
 def test_amiga_flight_shows_the_pc_copy_when_the_amiga_is_away(tmp_path, monkeypatch):

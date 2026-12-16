@@ -380,7 +380,6 @@ class Viewer:
         self.inputs = InputQueue()
         self.feed = Feed(self.screen, self.lock, self.inputs, watching=self._watching,
                          on_online=self._set_online, on_screens=self._show_screens,
-                         on_refused=lambda text: self.event("toast", key="not_supported", text=text),
                          alive=self._answers,
                          on_windows=lambda lines: self.event("windows", **window_layout(lines)))
         self.uploads: queue.Queue = queue.Queue()
@@ -831,8 +830,7 @@ class Viewer:
 
     def _read_screens(self) -> None:
         """Ask for the screen list on the feed's pipeline; no round trip of its own."""
-        if self.screen.protocol >= 2:
-            self.feed.want_screens = True
+        self.feed.want_screens = True
 
     def _show_screens(self, found: list) -> None:
         """Tell the pages about the Amiga's screens when the list changes."""

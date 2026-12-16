@@ -263,7 +263,7 @@ def test_the_c_detection_reads_only_exec_and_never_the_board_register():
 
 
 def test_apolloos_and_aros_are_not_taken_for_amigaos_4():
-    from amigent.system import describe_system, native_ppc, reconcile_system
+    from amigent.system import describe_system, native_ppc
 
     apollo = describe_system("Kickstart 51.16, Workbench 51.1\n", "System: 68080 68882\n")
     assert apollo["os"] == "ApolloOS" and not native_ppc(apollo)

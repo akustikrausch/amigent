@@ -181,6 +181,8 @@ feel quick, for the AI agent and for you at the mouse:
   it the moment the picture changes.
 - **The Amiga keeps its time.** While nothing happens, watching the screen takes
   little of the CPU, and while a program is at work Amigent leaves it the larger share.
+  On a 7 MHz 68000 a text that takes 2.7 s to run through a window takes 5 s while you
+  watch and move the mouse; with 1.8.0 it took 45 s.
 - **Files go in one go.** Whole folders travel in a single stream, and files
   that are already there stay where they are.
 - **Text where text is enough.** The AI agent reads what programs write on
@@ -210,7 +212,7 @@ On a fast Amiga in a home network it is not the line that counts but how soon a
 change is noticed. Version 1.9.0 against 1.8.0, on the same accelerated A1200 with a
 1920×1080 Workbench over WiFi:
 
-![Version 1.8.0 against 1.9.0: picture changes a second while text scrolls 1.2 and 14; a new window is complete after 1.1 s and 0.5 s; longest time the picture stands still while text scrolls 1.4 s and 0.4 s; slowest of 20 typed keys to show 0.37 s and 0.12 s](https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/speed-lan.svg)
+![Version 1.8.0 against 1.9.0: picture changes a second while text scrolls 1.2 and 9.5; a new window is complete after 1.1 s and 0.5 s; longest time the picture stands still while text scrolls 1.4 s and 0.4 s; slowest of 20 typed keys to show 0.37 s and 0.14 s](https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/speed-lan.svg)
 
 ![Before 1.9.0 the PC asked for the whole screen every half second, so a change waited for the next question; from 1.9.0 one question stays open and the Amiga answers when something changes](https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/how-it-waits.svg)
 

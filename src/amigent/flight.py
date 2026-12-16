@@ -10,7 +10,6 @@ from pathlib import Path
 from . import paths
 
 FINE, LOAD, HOG, STARVE, MEMDROP, GAP, STUCK, START = 1, 2, 4, 8, 16, 32, 64, 128
-ODD = HOG | STARVE | MEMDROP | GAP | STUCK
 EPOCH = datetime(1978, 1, 1)
 KEEP = 400  # snapshots this PC keeps per Amiga
 
@@ -213,18 +212,6 @@ def store(amiga: str, snaps: list[dict]) -> int:
     tmp.write_text("".join(json.dumps(s) + "\n" for s in keep), encoding="utf-8")
     tmp.replace(path)
     return len(new)
-
-
-def newest_seq(amiga: str, head: dict) -> int:
-    """The newest number this PC has from the amigentd run that answers now, 0 for none."""
-    if not head:
-        return 0
-    start = head["clock"] - head["ms"] // 1000
-    best = 0
-    for s in stored(amiga):
-        if abs((s["clock"] - s["ms"] // 1000) - start) <= 5 and s["seq"] <= head.get("seq", 0):
-            best = max(best, s["seq"])
-    return best
 
 
 def before_the_freeze(machine: str) -> str:

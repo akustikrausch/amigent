@@ -105,7 +105,6 @@ CHIPS = {
 # and the driver names only, and is said so in docs/GUIDE.md.
 TESTED = {"PiStorm (Raspberry Pi VideoCore)", "UAE graphics card (emulator)"}
 
-DEPTH_NAMES = {8: "8 bit (256 colours)", 15: "15 bit", 16: "16 bit", 24: "24 bit", 32: "32 bit"}
 
 
 @dataclass

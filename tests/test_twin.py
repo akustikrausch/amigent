@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from amigent import hdimage, server, twin
+from amigent import server, twin
 from amigent.errors import AmigaError
 from diskimages import Volume, rdb_disk
 

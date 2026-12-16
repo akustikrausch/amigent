@@ -8,13 +8,24 @@ Versions follow [semver](https://semver.org). The number lives in
 - The remote desktop is much quicker on a fast line (#84). One request stays open and
   amigentd answers it the moment the picture changes, instead of the PC asking for the
   whole screen every half second (protocol 8, see PROTOCOL.md). On an accelerated A1200 with a
-  1920×1080 Workbench over WiFi the picture changed 14 times a second while text
+  1920×1080 Workbench over WiFi the picture changed 9.5 times a second while text
   scrolled, with 1.8.0 1.2 times, and a new window was complete after 0.5 s instead
   of 1.1 s. Needs 1.9.0 on both sides.
 - amigentd: graphics card screens in 15 to 32 bit are compared with a copy in the card's
   own format, and only tiles that changed are converted. On a fast line changes are
   packed lightly. While another program wants the CPU, looking and packing keep to
   two fifths of it.
+- Watching a slow Amiga costs it far less (#84). On a 7 MHz 68000 a text file that takes
+  2.7 s alone took 45 s while somebody watched and moved the pointer; now it takes 5 s.
+  Starting a command meanwhile took 27 s, now 1.5 s. Packing a tile of a
+  chipset screen is in assembler and about seven times as fast, scrolling is recognised,
+  unchanged rows are skipped, and moving the pointer alone no longer makes amigentd
+  look at the screen.
+- amigentd needs less memory on a 68000 or 68010: the first status question no longer
+  takes 330 KB for a moment to time a packing those never use.
+- A picture cut short by a dropped line no longer leaves marks behind that could spoil
+  a later one.
+- Cleaned up: leftovers for amigentd before 1.0 and functions nothing used are gone.
 - The remote desktop's page draws neighbouring tiles in one go and sends pointer moves
   at once; a slow page no longer holds up the others. A window dragged as an outline keeps
   the outline until its new picture is there.

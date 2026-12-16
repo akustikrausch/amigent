@@ -47,7 +47,7 @@ QUICK_LOOK = 0.0015  # s to look at a tile: an Amiga slower than this keeps the 
 QUICK_DUTY = 0.7  # share of the Amiga's time sweeps may take while someone drives a quick one
 QUICK_FOLLOW_UP = 0.05  # FOLLOW_UP there, and the pointer's neighbourhood at most this often
 LOOK_PIECE = 0.02  # s a look may take in one go there: input waits behind it
-MOVE_EVERY = 0.04  # s between pointer moves while a frame waits: each one interrupts its look
+MOVE_EVERY = 0.04, 0.08  # on a quick Amiga, on a slow one: s between pointer moves while a frame waits: each one interrupts its look
 HOT_KEEP = 0.6  # s a tile that changed is looked at again and again, between the sweeps
 HOT_EVERY = 0.05, 0.1  # s between those looks, while someone drives and otherwise
 HOT_DUTY = 0.2  # and their share of the Amiga's time
@@ -74,6 +74,7 @@ BUDGET = 0.25  # seconds of wire a piece of screen may cost while someone drives
 SLOW_BUS_PIECE = 48  # tiles a request may cover on a Zorro II card: each read crosses the bus
 SLOW_BUS_DUTY = 0.25, 0.1  # DUTY there: a quiet look costs the Amiga a full read of the card
 LOOKS_IN_FLIGHT = 0.12  # s the Amiga may have to look for all of them, and the round trip on top
+WAIT_ALONE = 0.6  # s of wire a whole chipset screen may take for that
 WAITS_IN_FLIGHT = 3  # the last one waits, those before were ended by input behind them
 FRAMES_IN_FLIGHT = 2  # always allowed, however big they may be
 MAX_FRAMES_IN_FLIGHT = 16  # cheap ones fill the round trip up to here
@@ -430,7 +431,7 @@ class Feed:
 
     def __init__(self, screen, lock, inputs: InputQueue, planner: Planner | None = None,
                  watching=lambda: True, on_online=lambda online, reason: None,
-                 on_screens=lambda found: None, on_refused=lambda text: None,
+                 on_screens=lambda found: None,
                  alive=lambda: False, on_windows=lambda lines: None):
         self.screen = screen
         self.lock = lock
@@ -440,7 +441,6 @@ class Feed:
         self.on_online = on_online
         self.on_screens = on_screens
         self.on_windows = on_windows  # the window layout, for dragging windows as an outline
-        self.on_refused = on_refused
         self.alive = alive  # the Amiga answers on another line, so the screen was taken
         self.wake = threading.Event()
         self._bell_r, self._bell_w = socket.socketpair()
@@ -609,7 +609,7 @@ class Feed:
         if self.held:
             due.append(self._held_until())
         if len(self.inputs):
-            due.append(self.last_move + MOVE_EVERY)
+            due.append(self.last_move + self._move_every())
         if self.pipe.waits and not self.cut:
             due.append(self.since + HOLD[0])
         if self.near_from:
@@ -621,8 +621,8 @@ class Feed:
         """The newest position wins, so one move at a time is enough; but a click never waits."""
         if not self.inputs.only_moves():
             return False
-        return self.pipe.moves > 0 or (self.screen.can_wait() and self.planner.quick
-                                       and now - self.last_move < MOVE_EVERY)
+        return self.pipe.moves > 0 or (self._wait_alone()
+                                       and now - self.last_move < self._move_every())
 
     def _feed_inputs(self, now: float) -> None:
         pipe = self.pipe
@@ -639,16 +639,13 @@ class Feed:
             press = press_of(op)
             if op.get("repeat") and self.keys_out[press]:
                 continue  # the last press of this key is still on its way: no pile-up
-            if op.get("t") == "rel" and self.screen.protocol < 2:
-                self.on_refused("relative mouse needs amigentd protocol 2")
-                continue
             self.planner.note_input(op, now)
             if op.get("t") in ("move", "rel"):
                 self.last_move = now
             self.backlog.extend((cmd, press) for cmd in cmds)
         if ops:
             self.quiet = 0
-            quick = self.planner.quick
+            quick = self.planner.quick or self._wait_alone()
             if quick:
                 self._look_quick(ops, now)
                 if self.next_hot - now < HOT_EVERY[0] / 2:
@@ -723,8 +720,7 @@ class Feed:
                 self.urgent.extend(self.planner.priority(w, h, now))
         if self.want_screens:
             self.want_screens = False
-            if self.screen.protocol >= 2:
-                self.pipe.screens(self.on_screens)
+            self.pipe.screens(self.on_screens)
         if self.want_windows:
             self.want_windows = False
             if self.screen.protocol >= FULL_COLOUR_PROTOCOL:
@@ -788,12 +784,29 @@ class Feed:
 
     # waiting frames (protocol 8)
 
+    def _wait_alone(self) -> bool:
+        """Does one waiting frame over the whole screen carry the picture, whatever happens?
+
+        On a quick line and Amiga, and for a chipset screen whenever even all of it is
+        through soon: a slow Amiga then compares and packs at its own pace, instead of
+        being asked for the same corner again and again."""
+        if not self.screen.can_wait():
+            return False
+        if self.planner.quick:
+            return True
+        whole = -(-self.screen.width // TILE) * -(-self.screen.height // TILE)
+        return (self.screen._planes is not None and bool(whole)
+                and whole * self.planner.avg_tile <= self.planner.rate * WAIT_ALONE)
+
+    def _move_every(self) -> float:
+        return MOVE_EVERY[not self.planner.quick]
+
     def _wait_for_all(self, now: float) -> bool:
         """May one waiting frame cover the whole screen? Over a thin line its answer
         must not be fat, and while someone works nobody knows what it will bring."""
         if not self.screen.can_wait() or self.screen.missing_tiles():
             return False
-        if self.planner.quick:
+        if self._wait_alone():
             return True
         if self.planner.active(now):
             return False
@@ -805,7 +818,7 @@ class Feed:
         most likely shows. Small enough that the next key is not held up by it. An Amiga
         that looks slowly keeps its time for the sweeps, or both would come later."""
         if (not self.screen.can_wait() or self.planner.quick or self.planner.look > QUICK_LOOK
-                or self.pipe.waits or self.urgent
+                or self.pipe.waits or self.urgent or self._wait_alone()
                 or now < self.near_from or not self.planner.active(now) or self.screen.missing_tiles()):
             return
         boxes = self.planner.priority(self.screen.width, self.screen.height, now)
@@ -846,7 +859,7 @@ class Feed:
         if whole:
             self.expect = nbytes
             self.next_sweep = now
-            if not self.planner.quick:  # a thin line breathes between two pictures
+            if not self._wait_alone():  # a thin line breathes between two pictures
                 breath = min(IDLE_STEPS[0], nbytes / self.planner.rate) if count else 0.0
                 self.next_sweep += SWEEP_ACTIVE if self.planner.active(now) else breath
         else:

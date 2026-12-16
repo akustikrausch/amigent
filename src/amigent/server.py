@@ -33,7 +33,7 @@ from . import blackbox, diskimage, disks, modplay, opus, trail, turns
 from .sessions import Sessions, active, bound, bind_callback, current as _session
 from .client import join_path
 from .errors import AmigaError
-from .amigentd import Amigentd, AmigentdError
+from .amigentd import AmigentdError
 from .channel import Commands, Request, pc_outdated, peer_is_loopback, perform
 from .power import BOOT_WAIT, RESTART_WAIT, power_cycle, set_power, wait_for_port, flush_volumes, reboot, wait_gone
 from .power import available as power_available
@@ -2112,7 +2112,7 @@ def _bench_compare(others: str) -> str:
     return text
 
 
-def _graphics_info() -> "graphics.Info":
+def _graphics_info():
     """Board, driver and 3D libraries; remembered for the screenshot note."""
     from . import graphics
     ctl = _session().ctl
@@ -5412,17 +5412,6 @@ def _changed_boxes(since: float, most: int = 4) -> list[tuple[int, int, int, int
         boxes.append((x0, y0, x1 - x0, y1 - y0))
     boxes.sort(key=lambda b: -b[2] * b[3])
     return boxes[:most]
-
-
-def _changed_box(since: float) -> tuple[int, int, int, int] | None:
-    tiles = [(tx, ty, tw, th) for t, tx, ty, tw, th in list(_session().screen.changes) if t > since]
-    if not tiles:
-        return None
-    x0 = min(t[0] for t in tiles)
-    y0 = min(t[1] for t in tiles)
-    x1 = max(t[0] + t[2] for t in tiles)
-    y1 = max(t[1] + t[3] for t in tiles)
-    return x0, y0, x1 - x0, y1 - y0
 
 
 def changed_shot() -> list:

@@ -238,6 +238,8 @@ static UBYTE keys_down[16];  /* raw keys pressed and not yet let go, one bit eac
  * client has it only as RGB332 (full colour, see frame_chunky()). */
 #define SEND 2
 #define DIFF 4
+#define LOOK_ROWS 4  /* waiting for a change on a planar screen: every fourth row of pixels is compared */
+#define KEPT 16  /* planar: pref has this tile already, see quick_tile() */
 #define LOSSY 8
 static UBYTE *ref, *cur, *valid, *rgb;
 static LONG ref_w, ref_h, cols, rows;
@@ -329,7 +331,7 @@ static void rexx_messages(void);
 static ULONG rexx_signal(void);
 static void cx_messages(void);
 static ULONG cx_signal(void);
-static UBYTE tile_buf[12 + TILE * TILE * 2];
+static UBYTE tile_buf[12 + TILE * TILE + 128];  /* a tile's head, and a classic tile: see pack() */
 
 /* ---- network ---------------------------------------------------------- */
 
@@ -820,8 +822,8 @@ static BOOL type_char(UWORD ch, UWORD extra)
 
 /* ---- screen ----------------------------------------------------------- */
 
-/* cur is kept fresh between commands: after each frame a reader process reads its tiles
- * again, so the next look only checks flags. stamp[] says when a tile was last read.
+/* Where a look is slow (see ahead()), cur is kept fresh between commands: after each
+ * frame a reader process reads its tiles again, so the next look only checks flags. stamp[] says when a tile was last read.
  * The semaphore guards everything about the picture; both processes hold it only
  * while at priority 2, so neither waits on the other behind a busy program. */
 static struct SignalSemaphore picture;
@@ -1840,10 +1842,6 @@ LONG __ZZ9KCancelAsync(__reg("a6") struct Library *, __reg("a0") struct zz_async
     struct Library *, ZZ9KBase)
 #endif
 
-#ifndef LBMI_BASEADDRESS
-#define LBMI_BASEADDRESS 0x84001007
-#endif
-
 static struct {
     struct zz_shared out;   /* where the card writes its answer; handle 0 when there is none */
     struct zz_shared plain; /* and inflates it */
@@ -2355,8 +2353,8 @@ static BOOL differs(LONG x, LONG y, LONG tw, LONG th)
     return FALSE;
 }
 
-/* Reads tiles tx0..tx1 of tile row ty from the screen into cur, as RGB332;
- * through the card, zz_sync() has put them there already. */
+/* Reads tiles tx0..tx1 of tile row ty from the screen into cur, as RGB332
+ * or full colour; through the card, zz_sync() has put them there already. */
 static void read_tiles(struct Screen *scr, LONG ty, LONG tx0, LONG tx1)
 {
     LONG y0 = ty * TILE, x, n, t0;
@@ -2654,16 +2652,20 @@ static BOOL frame_locked(BOOL force, LONG x, LONG y, LONG w, LONG h)
  * pref: the planes as the client has them, pcur: the planes as just read, both
  * [plane][row][pbpr]. pvalid: one byte a tile, set once the client has it. */
 static UBYTE *pref, *pcur, *pvalid, *porder;
+static UBYTE *plo, *phi;  /* behind pvalid, one byte a tile each. With DIFF: the first and last row of pixels that moved on from pref */
 static LONG pw, ph, pbpr, pdepth, pcols, prows;
+static LONG pplane;  /* ph * pbpr: a 68000 multiplies longs in 300 cycles */
 static struct BitMap *pbm;
 static ULONG powner, pconn, conn_serial;  /* pref belongs to: CLIENT id, connection */
 static UBYTE ppal[3 * 256];
 static LONG pcolours = -1;
+static UBYTE pflags;  /* of the last frame, without the palette's */
 static ULONG prgb[3 * 256];
 /* ULONG backed: the XOR and the row copies go a long at a time, and a 68000
  * takes an odd address as a personal insult. PackBits of noise is a byte in
- * 128 longer than the tile, and a scrolled delta two more. */
-#define PENC_LONGS ((8 * 8 * TILE + 8 * 8 * TILE / 128 + 16) / 4)
+ * 128 longer than the tile, a scrolled delta two more, and xor_pack() looks at
+ * its limit only where a new piece begins. */
+#define PENC_LONGS ((8 * 8 * TILE + 8 * 8 * TILE / 128 + 16 + 256) / 4)
 static ULONG penc_mem[2][PENC_LONGS], ptile_mem[8 * 8 * TILE / 4];
 static ULONG pwork_mem[8 * 8 * TILE / 4], pold_mem[8 * 8 * TILE / 4];
 /* A full colour tile is three times as big: while one is in use the five
@@ -2728,13 +2730,15 @@ static BOOL fit_planar(struct Screen *scr)
     pbpr = pcols * (TILE / 8);
     pref = AllocVec(depth * h * pbpr, MEMF_ANY | MEMF_CLEAR);
     pcur = AllocVec(depth * h * pbpr, MEMF_ANY | MEMF_CLEAR);
-    pvalid = AllocVec(pcols * prows, MEMF_ANY | MEMF_CLEAR);
+    pvalid = AllocVec(3 * pcols * prows, MEMF_ANY | MEMF_CLEAR);
     porder = AllocVec(pcols * prows * sizeof(UWORD), MEMF_ANY);
     if (!pref || !pcur || !pvalid || !porder) {
         free_planar();
         return FALSE;
     }
+    plo = pvalid + pcols * prows, phi = plo + pcols * prows;
     pw = w, ph = h, pdepth = depth, pbm = bm;
+    pplane = h * pbpr;
     return TRUE;
 }
 
@@ -2763,51 +2767,145 @@ static inline LONG cmp_longs(const ULONG *a, const ULONG *b, LONG n)
 }
 #endif
 
+/* Goes on to the first row with a long that differs: src and old are at its
+ * start then, rows counts it and those to come, at is the long. rows 0: none.
+ * n longs a row, n > 0; smod and omod from the end of a row to the next. */
+struct scan {
+    const UBYTE *src, *old;
+    LONG rows, at;
+};
+
+#if defined(__VBCC__) && !defined(__amigaos4__)
+void next_diff(__reg("a2") struct scan *s, __reg("d0") LONG n, __reg("d1") LONG smod, __reg("d2") LONG omod) =
+    "\tmovem.l\td2-d6/a2-a3,-(sp)\n"
+    "\tmovem.l\t(a2),a0-a1/a3\n"
+    "\tmove.l\ta3,d4\n"
+    "\tbeq.s\t.nnone\n"
+    "\tsubq.w\t#1,d0\n"
+    "\tsubq.w\t#1,d4\n"
+    ".nrow:\tmove.w\td0,d3\n"
+    ".nlong:\tcmpm.l\t(a0)+,(a1)+\n"
+    "\tdbne\td3,.nlong\n"
+    "\tbne.s\t.nhit\n"
+    "\tadda.l\td1,a0\n"
+    "\tadda.l\td2,a1\n"
+    "\tdbra\td4,.nrow\n"
+    "\tclr.l\t8(a2)\n"
+    "\tbra.s\t.nnone\n"
+    ".nhit:\tmoveq\t#0,d5\n"
+    "\tmove.w\td0,d5\n"
+    "\tsub.w\td3,d5\n"
+    "\tmove.l\td5,12(a2)\n"
+    "\taddq.w\t#1,d5\n"
+    "\tadd.w\td5,d5\n"
+    "\tadd.w\td5,d5\n"
+    "\tsuba.l\td5,a0\n"
+    "\tsuba.l\td5,a1\n"
+    "\tmoveq\t#0,d6\n"
+    "\tmove.w\td4,d6\n"
+    "\taddq.l\t#1,d6\n"
+    "\tmovem.l\ta0-a1,(a2)\n"
+    "\tmove.l\td6,8(a2)\n"
+    ".nnone:\tmovem.l\t(sp)+,d2-d6/a2-a3";
+#else
+static void next_diff(struct scan *s, LONG n, LONG smod, LONG omod)
+{
+    LONG r;
+
+    for (; s->rows > 0; s->rows--, s->src += 4 * n + smod, s->old += 4 * n + omod)
+        if ((r = cmp_longs((const ULONG *)s->src, (const ULONG *)s->old, n)) >= 0) {
+            s->at = n - 1 - r;
+            return;
+        }
+}
+#endif
+
+/* Row y of the tile v points to in pvalid is not what the client has. */
+static void row_differs(UBYTE *v, LONG y)
+{
+    LONG tiles = plo - pvalid;
+
+    if (!(*v & DIFF))
+        *v |= DIFF, v[tiles] = v[2 * tiles] = (UBYTE)y;
+    else if (y < v[tiles])
+        v[tiles] = (UBYTE)y;
+    else if (y > v[2 * tiles])
+        v[2 * tiles] = (UBYTE)y;
+}
+
 /* Marks the tiles of tile row ty, columns tx0..tx1, that moved on from pref.
  * Row by row across the whole width, as the planes lie in memory: one pass
- * over chip RAM, and a quiet screen costs nothing more. */
-static void scan_changes(struct BitMap *bm, LONG ty, LONG tx0, LONG tx1)
+ * over chip RAM, and a quiet screen costs nothing more. Only every step-th row
+ * of pixels from first on; 0 and 1 for all. */
+static void scan_changes(struct BitMap *bm, LONG ty, LONG tx0, LONG tx1, LONG first, LONG step)
 {
-    LONG y0 = ty * TILE, th = y0 + TILE < ph ? TILE : ph - y0, p, y, i;
-    LONG full = tx1 - tx0 + 1, edge = -1, ebw = 0;
-    UBYTE *mark = pvalid + ty * pcols;
+    LONG y0 = ty * TILE, th = y0 + TILE < ph ? TILE : ph - y0, p, y, i, n;
+    LONG full = tx1 - tx0 + 1, ebw = 0, count = (th - first + step - 1) / step;
+    LONG ostep = step * pbpr, sstep = step * bm->BytesPerRow, skip = (y0 + first) * bm->BytesPerRow + tx0 * (TILE / 8);
+    const UBYTE *ref = pref + (y0 + first) * pbpr + tx0 * (TILE / 8);
+    UBYTE *mark = pvalid + ty * pcols + tx0;
+    struct scan s;
 
     if (tx1 * TILE + TILE > pw) {  /* the last column is narrower: bytes for that one */
-        edge = tx1;
         ebw = (pw - tx1 * TILE + 7) >> 3;
         full--;
     }
-    for (p = 0; p < pdepth; p++) {
+    n = full * (TILE / 32);
+    for (p = 0; p < pdepth && count > 0; p++, ref += pplane) {
         PLANEPTR plane = bm->Planes[p];
-        const UBYTE *old = pref + (p * ph + y0) * pbpr + tx0 * (TILE / 8);
-        const UBYTE *src = plane + y0 * bm->BytesPerRow + tx0 * (TILE / 8);
 
-        for (y = 0; y < th; y++, old += pbpr, src += bm->BytesPerRow) {
-            if (plane == NULL || plane == (PLANEPTR)-1) {  /* V39 constant planes */
-                UBYTE fill = plane ? 0xFF : 0;
+        if (plane == NULL || plane == (PLANEPTR)-1) {  /* V39 constant planes */
+            UBYTE fill = plane ? 0xFF : 0;
+            const UBYTE *old = ref;
+            for (y = first; y < th; y += step, old += ostep)
                 for (i = 0; i < full * 8 + ebw; i++)
                     if (old[i] != fill)
-                        mark[tx0 + (i >> 3)] |= DIFF;
-                continue;
-            }
-            if (full > 0) {
-                LONG at = 0, n = full * 2, r;
-                while ((r = cmp_longs((const ULONG *)src + at, (const ULONG *)old + at, n - at)) >= 0) {
-                    LONG k = at + (n - at - 1 - r);  /* the long that differs */
-                    mark[tx0 + (k >> 1)] |= DIFF;
-                    at = (k | 1) + 1;  /* on to the next tile */
-                    if (at >= n)
-                        break;
-                }
-            }
-            for (i = 0; i < ebw; i++)
-                if (src[full * 8 + i] != old[full * 8 + i]) {
-                    mark[edge] |= DIFF;
+                        row_differs(mark + (i >> 3), y);
+            continue;
+        }
+        s.src = plane + skip, s.old = ref, s.rows = full > 0 ? count : 0;
+        for (;;) {
+            LONG at, r;
+            next_diff(&s, n, sstep - 4 * n, ostep - 4 * n);
+            if (!s.rows)
+                break;
+            y = first + (count - s.rows) * step;
+            for (at = s.at;;) {
+                row_differs(mark + (at >> 1), y);
+                at = (at | 1) + 1;  /* on to the next tile */
+                if (at >= n || (r = cmp_longs((const ULONG *)s.src + at, (const ULONG *)s.old + at, n - at)) < 0)
                     break;
-                }
+                at = n - 1 - r;
+            }
+            s.src += sstep, s.old += ostep, s.rows--;
+        }
+        if (ebw) {
+            const UBYTE *src = plane + skip + full * 8, *old = ref + full * 8;
+            for (y = first; y < th; y += step, src += sstep, old += ostep)
+                for (i = 0; i < ebw; i++)
+                    if (src[i] != old[i]) {
+                        row_differs(mark + full, y);
+                        break;
+                    }
         }
     }
 }
+
+/* th rows of two longs. The steps count from the second long. */
+#if defined(__VBCC__) && !defined(__amigaos4__)
+void copy_tile(__reg("a0") const UBYTE *src, __reg("a1") UBYTE *dst, __reg("d0") LONG th, __reg("d1") LONG sstep,
+               __reg("a2") LONG dstep) =
+    "\tsubq.w\t#1,d0\n\tmove.l\t(a0)+,(a1)+\n\tmove.l\t(a0),(a1)\n\tadda.l\td1,a0\n\tadda.l\ta2,a1\n"
+    "\tdbra\td0,*-8";
+#else
+static void copy_tile(const UBYTE *src, UBYTE *dst, LONG th, LONG sstep, LONG dstep)
+{
+    for (; th > 0; th--, src += sstep + 4, dst += dstep + 4) {
+        ((ULONG *)dst)[0] = ((const ULONG *)src)[0];
+        ((ULONG *)dst)[1] = ((const ULONG *)src)[1];
+    }
+}
+#endif
 
 /* Copies th rows of bw bytes, the strides apart. The common case is a full tile:
  * two longs a row, pointers only. Multiplies are a library call on a 68000,
@@ -2815,11 +2913,8 @@ static void scan_changes(struct BitMap *bm, LONG ty, LONG tx0, LONG tx1)
 static void copy_rows(UBYTE *dst, LONG dstep, const UBYTE *src, LONG sstep, LONG bw, LONG th)
 {
     if (bw == 8) {
-        while (th-- > 0) {
-            ((ULONG *)dst)[0] = ((const ULONG *)src)[0];
-            ((ULONG *)dst)[1] = ((const ULONG *)src)[1];
-            dst += dstep, src += sstep;
-        }
+        if (th > 0)
+            copy_tile(src, dst, th, sstep - 4, dstep - 4);
     } else {
         while (th-- > 0) {
             LONG i;
@@ -2830,12 +2925,13 @@ static void copy_rows(UBYTE *dst, LONG dstep, const UBYTE *src, LONG sstep, LONG
     }
 }
 
-/* The tile from the screen into pcur, to be packed after Intuition is let go. */
-static void grab_tile(struct BitMap *bm, LONG tx, LONG ty)
+/* Rows lo..hi of a tile from the screen into pcur, to be packed after Intuition
+ * is let go. The others are there already: pcur is pref where nothing changed. */
+static void grab_tile(struct BitMap *bm, LONG tx, LONG ty, LONG lo, LONG hi)
 {
-    LONG bx = tx * (TILE / 8), y0 = ty * TILE, p, y;
+    LONG bx = tx * (TILE / 8), y0 = ty * TILE + lo, p, y;
     LONG bw = ((tx * TILE + TILE < pw ? TILE : pw - tx * TILE) + 7) >> 3;
-    LONG th = y0 + TILE < ph ? TILE : ph - y0;
+    LONG th = hi - lo + 1;
     UBYTE *dst = pcur + y0 * pbpr + bx;
 
     for (p = 0; p < pdepth; p++, dst += ph * pbpr) {
@@ -3021,32 +3117,49 @@ static BOOL rows_match(const UBYTE *cur, LONG cy, LONG ttx, LONG bw, LONG s, LON
     return TRUE;
 }
 
+/* Where the row with this long at word offset at turns up in the old picture's
+ * column, nearest first; 0 for nowhere. One long a row: the rest is only looked
+ * at where that one fits. */
+static LONG find_row(const UBYTE *cur, LONG y, LONG ttx, LONG bw, LONG at)
+{
+    const UBYTE *old = pref + ttx * (TILE / 8) + at + y * pbpr, *up = old, *down = old;
+    ULONG key = *(const ULONG *)(cur + at);
+    LONG s, above = y, below = ph - 1 - y;
+
+    for (s = 1; s <= SHIFT_MAX && (above > 0 || below > 0); s++) {
+        down += pbpr, up -= pbpr;
+        if (below-- > 0 && *(const ULONG *)down == key && rows_match(cur, y, ttx, bw, s, SHIFT_ROWS))
+            return s;
+        if (above-- > 0 && *(const ULONG *)up == key && rows_match(cur, y, ttx, bw, -s, SHIFT_ROWS))
+            return -s;
+    }
+    return 0;
+}
+
 static LONG find_dy(LONG n)
 {
     LONG i, r, s, tries = 0;
 
-    for (i = 0; i < n && tries < 4; i++) {
+    if (n < 3)  /* a letter, a clock: nothing scrolls in so few tiles */
+        return 0;
+    for (i = 0; i < n && tries < 3; i++) {
         LONG t = ((UWORD *)porder)[i], ttx = t % pcols, tty = t / pcols;
         LONG py = tty * TILE, th = py + TILE < ph ? TILE : ph - py;
-        LONG bw = ((ttx * TILE + TILE < pw ? TILE : pw - ttx * TILE) + 7) >> 3;
         const UBYTE *cur = pcur + py * pbpr + ttx * (TILE / 8);
-        const UBYTE *old = pref + ttx * (TILE / 8);
+        const UBYTE *old = pref + py * pbpr + ttx * (TILE / 8);
 
-        if (!(pvalid[t] & 1))
+        if (!(pvalid[t] & 1) || ttx * TILE + TILE > pw)
             continue;
-        tries++;
-        for (r = 0; r + SHIFT_ROWS <= th; r++, cur += pbpr) {
-            LONG k;
-            for (k = 0; k < bw && !cur[k]; k++)
-                ;
-            if (k == bw || !memcmp(cur, old + (py + r) * pbpr, bw))
-                continue;  /* empty or unchanged rows tell nothing */
-            for (s = 1; s <= SHIFT_MAX; s++) {
-                if (rows_match(cur, py + r, ttx, bw, s, SHIFT_ROWS))
-                    return s;
-                if (rows_match(cur, py + r, ttx, bw, -s, SHIFT_ROWS))
-                    return -s;
-            }
+        cur += plo[t] * pbpr, old += plo[t] * pbpr;
+        for (r = plo[t]; r + SHIFT_ROWS <= th; r++, cur += pbpr, old += pbpr) {
+            const ULONG *c = (const ULONG *)cur, *o = (const ULONG *)old;
+            LONG at = c[0] && c[0] != o[0] ? 0 : c[1] && c[1] != o[1] ? 4 : -1;
+
+            if (at < 0 || c[at >> 2] == 0xFFFFFFFFUL)
+                continue;  /* empty, full or unchanged rows tell nothing */
+            tries++;
+            if ((s = find_row(cur, py + r, ttx, TILE / 8, at)))
+                return s;
             break;  /* this tile didn't scroll, try the next */
         }
     }
@@ -3055,8 +3168,6 @@ static LONG find_dy(LONG n)
 
 static BOOL frame_chunky(BOOL force, LONG x, LONG y, LONG w, LONG h);
 
-/* FRAME with arg 2: planar tiles for chipset screens, else the classic ones.
- * See "planar" in docs/PROTOCOL.md. */
 /* FRAME arg 8 or 16: tiles may come deflated as well (method bit 32), when that
  * is shorter. Level 1 or 2, as the client asked for this frame. */
 static LONG frame_level;
@@ -3088,6 +3199,224 @@ static UBYTE *pack_tile(UBYTE *data, LONG *len, LONG *method)
     *len = n;
     *method |= 32;
     return zpack_out(frame_z);
+}
+
+/* The inner loop of xor_pack(): rows of two longs, cur against other, both step
+ * bytes further after each. Equal longs count as zeros, the rest goes out as
+ * literals; keep: into other as well. p holds what carries over to the next call;
+ * p->d is NULL once it ran over p->end. */
+struct packer {
+    UBYTE *d, *head;  /* where the next byte goes; the count of the literals being written, or NULL */
+    LONG zeros;       /* bytes of zeros not written yet */
+    UBYTE *end;
+};
+
+#if defined(__VBCC__) && !defined(__amigaos4__)
+/* An equal row takes 86 cycles, the compiler's loop took 370. */
+void pack_rows(__reg("a0") const UBYTE *cur, __reg("a1") UBYTE *other, __reg("a2") struct packer *p,
+               __reg("d0") LONG rows, __reg("d1") LONG step, __reg("d2") LONG keep) =
+    "\tmovem.l\td2-d4/d7/a2-a3/a6,-(sp)\n"
+    "\tmove.l\ta2,a6\n"
+    "\tmove.l\td2,d7\n"
+    "\tmove.l\td1,d3\n"
+    "\tmove.l\td0,d4\n"
+    "\tsubq.w\t#1,d4\n"
+    "\tmovem.l\t(a6),d0/a3\n"
+    "\tmove.l\td0,a2\n"
+    "\tmove.l\t8(a6),d2\n"
+    ".prow:\tcmpm.l\t(a0)+,(a1)+\n"
+    "\tbne.s\t.pone\n"
+    "\tcmpm.l\t(a0)+,(a1)+\n"
+    "\tbne.s\t.ptwo\n"
+    "\taddq.w\t#8,d2\n"
+    ".pnext:\tadda.l\td3,a0\n"
+    "\tadda.l\td3,a1\n"
+    "\tdbra\td4,.prow\n"
+    "\tmovem.l\ta2-a3,(a6)\n"
+    "\tmove.l\td2,8(a6)\n"
+    "\tbra\t.pend\n"
+    ".pone:\tbsr.s\t.pput\n"
+    "\tcmpm.l\t(a0)+,(a1)+\n"
+    "\tbne.s\t.pboth\n"
+    "\taddq.w\t#4,d2\n"
+    "\tbra.s\t.pnext\n"
+    ".ptwo:\taddq.w\t#4,d2\n"
+    ".pboth:\tbsr.s\t.pput\n"
+    "\tbra.s\t.pnext\n"
+    ".pput:\tmove.l\t-4(a0),d0\n"  /* one long that differs */
+    "\tmove.l\t-4(a1),d1\n"
+    "\teor.l\td0,d1\n"
+    "\ttst.w\td7\n"
+    "\tbeq.s\t.pkept\n"
+    "\tmove.l\td0,-4(a1)\n"
+    ".pkept:\ttst.w\td2\n"
+    "\tbeq.s\t.pmore\n"
+    "\tmove.l\ta3,d0\n"  /* zeros first: ends the literals before them */
+    "\tbeq.s\t.pzero\n"
+    "\tmove.w\ta2,d0\n"
+    "\tsub.w\ta3,d0\n"
+    "\tsubq.w\t#2,d0\n"
+    "\tmove.b\td0,(a3)\n"
+    ".pzero:\tcmp.w\t#128,d2\n"
+    "\tbls.s\t.plast\n"
+    "\tmove.b\t#129,(a2)+\n"
+    "\tclr.b\t(a2)+\n"
+    "\tsub.w\t#128,d2\n"
+    "\tbra.s\t.pzero\n"
+    ".plast:\tneg.b\td2\n"  /* 257 - zeros, as a byte */
+    "\taddq.b\t#1,d2\n"
+    "\tmove.b\td2,(a2)+\n"
+    "\tclr.b\t(a2)+\n"
+    "\tmoveq\t#0,d2\n"
+    ".phead:\tcmpa.l\t12(a6),a2\n"
+    "\tbcc.s\t.pover\n"
+    "\tmove.l\ta2,a3\n"
+    "\taddq.l\t#1,a2\n"
+    ".plong:\tmove.w\ta2,d0\n"
+    "\tlsr.w\t#1,d0\n"
+    "\tbcs.s\t.podd\n"
+    "\tmove.l\td1,(a2)+\n"
+    "\trts\n"
+    ".podd:\trol.l\t#8,d1\n"
+    "\tmove.b\td1,(a2)+\n"
+    "\tswap\td1\n"
+    "\tmove.w\td1,(a2)+\n"
+    "\tswap\td1\n"
+    "\tmove.w\td1,-(sp)\n"
+    "\tmove.b\t(sp)+,(a2)+\n"
+    "\trts\n"
+    ".pmore:\tmove.l\ta3,d0\n"
+    "\tbeq.s\t.phead\n"
+    "\tmove.w\ta2,d0\n"
+    "\tsub.w\ta3,d0\n"
+    "\tcmp.w\t#124,d0\n"
+    "\tbls.s\t.plong\n"
+    "\tsubq.w\t#2,d0\n"  /* 128 literals at most in one go */
+    "\tmove.b\td0,(a3)\n"
+    "\tbra.s\t.phead\n"
+    ".pover:\taddq.l\t#4,sp\n"
+    "\tclr.l\t(a6)\n"
+    ".pend:\tmovem.l\t(sp)+,d2-d4/d7/a2-a3/a6";
+#else
+static void pack_zeros(struct packer *p)
+{
+    if (p->head)
+        *p->head = (UBYTE)(p->d - p->head - 2);
+    p->head = NULL;
+    for (; p->zeros > 128; p->zeros -= 128)
+        *p->d++ = 129, *p->d++ = 0;
+    *p->d++ = (UBYTE)(257 - p->zeros), *p->d++ = 0;
+    p->zeros = 0;
+}
+
+static void pack_rows(const UBYTE *cur, UBYTE *other, struct packer *p, LONG rows, LONG step, LONG keep)
+{
+    LONG i;
+
+    for (; rows > 0; rows--, cur += step, other += step)
+        for (i = 0; i < 2; i++, cur += 4, other += 4) {
+            ULONG x = *(const ULONG *)cur ^ *(const ULONG *)other;
+
+            if (!x) {
+                p->zeros += 4;
+                continue;
+            }
+            if (keep)
+                *(ULONG *)other = *(const ULONG *)cur;
+            if (p->zeros)
+                pack_zeros(p);
+            if (!p->head || p->d - p->head > 124) {  /* 128 literals at most in one go */
+                if (p->d >= p->end) {
+                    p->d = NULL;
+                    return;
+                }
+                if (p->head)
+                    *p->head = (UBYTE)(p->d - p->head - 2);
+                p->head = p->d++;
+            }
+            memcpy(p->d, &x, 4);
+            p->d += 4;
+        }
+}
+#endif
+
+/* PackBits of a full tile XORed with something, straight from the planes and a
+ * long at a time: zeros become runs, every other long goes as it is. Not the
+ * smallest a tile can get, but a 68000 is through with it many times sooner.
+ * other: the picture to compare with, a plane's size apart like cur, or NULL for
+ * each row against the one above. Only rows lo..hi are looked at, the others are
+ * known to be equal. keep: other becomes cur on the way. Returns the size, or limit when it would not be below that (then keep has done only a part). */
+static LONG xor_pack(const UBYTE *cur, UBYTE *other, LONG th, LONG lo, LONG hi, BOOL keep, UBYTE *out, LONG limit)
+{
+    static ULONG nothing[TILE / 32];
+    LONG i, n, step = pbpr - TILE / 8, plane = pplane;
+    LONG top = (WORD)lo * (WORD)pbpr;
+    struct packer p;
+    UBYTE *d;
+
+    p.d = out, p.head = NULL, p.zeros = 0, p.end = out + limit;
+    /* A plane in one go, or its first row and then the others. One call only:
+     * the assembler version goes in where it is called, labels and all. */
+    for (n = other ? pdepth : 2 * pdepth, i = 0; i < n && p.d; i++) {
+        const UBYTE *with = other;
+        LONG from = top, rows = hi - lo + 1;
+
+        if (!other) {
+            from = i & 1 ? pbpr : 0, rows = i & 1 ? th - 1 : 1;
+            with = i & 1 ? cur : (const UBYTE *)nothing;
+        }
+        if (other)
+            with += from, p.zeros += lo * (TILE / 8);
+        if (rows > 0)
+            pack_rows(cur + from, (UBYTE *)with, &p, rows, step, keep);
+        if (other)
+            cur += plane, other += plane, p.zeros += (th - 1 - hi) * (TILE / 8);
+        else if (i & 1)
+            cur += plane;
+    }
+    if (!(d = p.d))
+        return limit;
+    if (p.head)
+        *p.head = (UBYTE)(d - p.head - 2);
+    for (; p.zeros > 128; p.zeros -= 128)
+        *d++ = 129, *d++ = 0;
+    if (p.zeros)
+        *d++ = (UBYTE)(257 - p.zeros), *d++ = 0;
+    return d - out < limit ? d - out : limit;
+}
+
+/* A full tile the quick way: the difference to what the client has, or to that
+ * moved by dy rows; rows against rows when there is nothing to compare with or
+ * too much changed. keep: no other tile of this frame needs the old picture.
+ * *done: pref has the new tile already. */
+#define TIGHT 8  /* a tile at an eighth of its size is small enough to stop looking */
+
+static LONG quick_tile(LONG ttx, LONG tty, LONG th, LONG lo, LONG hi, BOOL had, BOOL keep, LONG dy, LONG *pmethod, LONG *pb,
+                       BOOL *done)
+{
+    LONG raw = (WORD)pdepth * (WORD)th * (TILE / 8), best = raw, size, b = 0;
+    LONG at = (WORD)(tty * TILE) * (WORD)pbpr + ttx * (TILE / 8);
+    LONG top = tty * TILE + dy;
+    const UBYTE *cur = pcur + at;
+
+    *pmethod = 0;
+    *done = FALSE;
+    if (dy && hi - lo >= SHIFT_ROWS && top >= 0 && top + th <= ph) {
+        be16(penc(0), (UWORD)dy);
+        if ((size = xor_pack(cur, pref + at + dy * pbpr, th, 0, th - 1, FALSE, penc(0) + 2, best - 2) + 2) < best)
+            best = size, *pmethod = 2 | 8, b = 1;
+    }
+    if (had && best > raw / TIGHT) {
+        if ((size = xor_pack(cur, pref + at, th, lo, hi, keep, penc(b), best)) < best)
+            best = size, *pmethod = 2, b = 1 - b, *done = keep;
+    }
+    if (best > raw / TIGHT && (size = xor_pack(cur, NULL, th, 0, th - 1, FALSE, penc(b), best)) < best)
+        best = size, *pmethod = 1 | 4, b = 1 - b;
+    b = 1 - b;  /* the one that holds the best */
+    if (!*pmethod)
+        tile_bytes(pcur, ttx, tty, TILE / 8, th, penc(b = 0));
+    *pb = b;
+    return best;
 }
 
 /* Every way we know for planar tile ttx, tty, the shortest wins, as
@@ -3155,6 +3484,8 @@ static BOOL planar_palette(struct Screen *scr, LONG *count)
 static BOOL planar_poor;  /* no memory for the planes: the chunky way then */
 static UBYTE shown_as;    /* the last frame's kind, 1 planar, 2 chunky or classic */
 
+/* FRAME with arg 2: planar tiles for chipset screens, else the classic ones.
+ * See "planar" in docs/PROTOCOL.md. */
 static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
 {
     struct Screen *scr;
@@ -3195,6 +3526,7 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
         flags |= 1;
     if ((mode & EXTRAHALFBRITE_KEY) && pdepth == 6)
         flags |= 4;
+    pflags = flags;
     if (planar_palette(scr, &colours) || force) {
         flags |= 2;
         for (i = 0; i < 3 * colours; i++)
@@ -3207,13 +3539,22 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
     if (y1 > ph) y1 = ph;
     tx1 = (x1 - 1) / TILE, ty1 = (y1 - 1) / TILE;
     for (ty = y / TILE; ty <= ty1 && x < x1 && y < y1; ty++) {
+        LONG th = ty * TILE + TILE < ph ? TILE : ph - ty * TILE;
+
         if (!force && !waited)  /* wait_change() has marked them */
-            scan_changes(scr->RastPort.BitMap, ty, x / TILE, tx1);
+            scan_changes(scr->RastPort.BitMap, ty, x / TILE, tx1, 0, 1);
         for (tx = x / TILE; tx <= tx1; tx++) {
             v = pvalid + ty * pcols + tx;
             if (force || !(*v & 1) || (*v & DIFF)) {
-                grab_tile(scr->RastPort.BitMap, tx, ty);
-                *v = (*v & ~DIFF) | SEND;
+                i = ty * pcols + tx;
+                if (force || !(*v & 1))
+                    plo[i] = 0, phi[i] = (UBYTE)(th - 1);
+                else if (waited) {  /* seen in every LOOK_ROWSth row only: the ones next to it as well */
+                    plo[i] = plo[i] < LOOK_ROWS ? 0 : plo[i] - (LOOK_ROWS - 1);
+                    phi[i] = phi[i] + LOOK_ROWS > th ? (UBYTE)(th - 1) : phi[i] + LOOK_ROWS - 1;
+                }
+                grab_tile(scr->RastPort.BitMap, tx, ty, plo[i], phi[i]);
+                *v = (*v & ~(DIFF | KEPT)) | SEND;
                 count++;
             }
         }
@@ -3228,28 +3569,36 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
     be16(head + 4, pw);
     be16(head + 6, ph);
     if (!put(head, 8))
-        return FALSE;
+        goto fail;
     if (flags & 2) {
         be16(head, pcolours);
         if (!put(head, 2) || !put(ppal, 3 * pcolours))
-            return FALSE;
+            goto fail;
     }
     n = count ? order_tiles(pvalid, pcols, (UWORD *)porder, x / TILE, y / TILE, tx1, ty1, mx, my) : 0;
     frame_tiles = n;
     be32(head, n);
     if (!put(head, 4))
-        return FALSE;
+        goto fail;
     dy = ext && !force ? find_dy(n) : 0;
     for (i = 0; i < n; i++) {
-        LONG t = ((UWORD *)porder)[i], best, method, p, b;
+        LONG t = ((UWORD *)porder)[i], best, method, b;
         LONG ttx = t % pcols, tty = t / pcols, px = ttx * TILE, py = tty * TILE;
         LONG tw = px + TILE < pw ? TILE : pw - px, th = py + TILE < ph ? TILE : ph - py;
         LONG bw = (tw + 7) >> 3;
-        BOOL had = !force && (pvalid[t] & 1);
+        BOOL had = !force && (pvalid[t] & 1), done = FALSE;
         UBYTE *data;
 
-        best = planar_tile(ttx, tty, bw, th, ext, had, had && dy && shift_ok(ttx, tty, th, dy) ? dy : 0,
-                           &method, &b);
+        /* Deflate is asked for where the CPU is fast and the line is slow: only
+         * there the search for the smallest pays. */
+        if (ext && !frame_level && tw == TILE)
+            best = quick_tile(ttx, tty, th, plo[t], phi[t], had, !dy, had && dy && shift_ok(ttx, tty, th, dy) ? dy : 0,
+                              &method, &b, &done);
+        else
+            best = planar_tile(ttx, tty, bw, th, ext, had, had && dy && shift_ok(ttx, tty, th, dy) ? dy : 0,
+                               &method, &b);
+        if (done)
+            pvalid[t] |= KEPT;
         data = ext ? pack_tile(penc(b), &best, &method) : penc(b);
         be16(tile_buf, px);
         be16(tile_buf + 2, py);
@@ -3261,28 +3610,31 @@ static BOOL frame_planar(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
          * input between tiles: the pointer must not wait for the picture. */
         if (!put(tile_buf, 13) || !put(data, best) ||
             (out_len >= SEND_EARLY && !flush()) ||
-            !sneak_input()) {
-            /* Half a frame out: no telling what the client holds. Start over. */
-            for (p = 0; p < pcols * prows; p++)
-                pvalid[p] &= ~SEND;
-            pconn = powner = 0;
-            return FALSE;
-        }
+            !sneak_input())
+            goto fail;
     }
     /* All out: pref becomes the client's picture. Only now, so the shifted rows
      * above came from the old picture, as the client has it. */
     for (i = 0; i < n; i++) {
         LONG t = ((UWORD *)porder)[i], ttx = t % pcols, tty = t / pcols, p, at;
-        LONG th = tty * TILE + TILE < ph ? TILE : ph - tty * TILE;
         LONG bw = ((ttx * TILE + TILE < pw ? TILE : pw - ttx * TILE) + 7) >> 3;
 
-        for (p = 0, at = tty * TILE * pbpr + ttx * (TILE / 8); p < pdepth; p++, at += ph * pbpr)
-            copy_rows(pref + at, pbpr, pcur + at, pbpr, bw, th);
+        at = (tty * TILE + plo[t]) * pbpr + ttx * (TILE / 8);
+        for (p = 0; p < pdepth && !(pvalid[t] & KEPT); p++, at += pplane)
+            copy_rows(pref + at, pbpr, pcur + at, pbpr, bw, phi[t] - plo[t] + 1);
         pvalid[t] = 1;
     }
     pconn = conn_serial;
     powner = client_id;
     return flush();
+
+fail:
+    /* Half a frame out: no telling what the client holds, and pcur is no longer
+     * pref where nothing changed. Start over. */
+    for (i = 0; i < pcols * prows; i++)
+        pvalid[i] &= ~(SEND | KEPT);
+    pconn = powner = 0;
+    return FALSE;
 }
 
 /* ---- chunky frames ---------------------------------------------------- */
@@ -3306,12 +3658,6 @@ static LONG chunky_bytes(const UBYTE *pic, LONG px, LONG py, LONG tw, LONG th, U
     }
     return tw * th * pix;
 }
-
-/* Up to 16 colours: u8 k, k colours, then rows of indices, 1/2/4 bits, top
- * bits first, each row on a byte. Returns the index rows' size, 0 if the tile
- * has too many colours; *head gets 1 + k. A pixel like the one before costs a
- * compare; the rows go through idx_row1/2/4(), with the shifts fixed and the
- * lookup table in a register. */
 
 /* n pixels of a row as 1 bit indices through slot, top bits first. */
 static UBYTE *idx_row1(const UBYTE *p, LONG n, UBYTE *o, const UBYTE *slot)
@@ -3429,6 +3775,11 @@ static LONG idx_rows(const UBYTE *px, LONG tw, LONG th, LONG k, UBYTE *rows, con
     return rb * th;
 }
 
+/* Up to 16 colours: u8 k, k colours, then rows of indices, 1/2/4 bits, top
+ * bits first, each row on a byte. Returns the index rows' size, 0 if the tile
+ * has too many colours; *head gets 1 + k. A pixel like the one before costs a
+ * compare; the rows go through idx_row1/2/4(), with the shifts fixed and the
+ * lookup table in a register. */
 static LONG index_tile(const UBYTE *px, LONG tw, LONG th, UBYTE *dst, LONG *head)
 {
     UBYTE *col = dst + 1;
@@ -3855,8 +4206,11 @@ fail:
 #define BURST_MS 16       /* and this long before a rest */
 #define PASS_REST_MS 15   /* at least, once all of the region was seen */
 #define FREE_REST_MS 4    /* the shortest rest, when the CPU has nothing else to do */
+#define FREE_PLANAR_MS 20 /* and on a planar screen: asking costs a slow CPU something as well */
 #define GLANCE_MS 8       /* while the mouse or a key is in use, rests are cut by glances round the pointer */
-#define PACK_REST_MS 150  /* at most, after a frame */
+#define GLANCE_SHARE 8    /* and no more often than this many times what one takes */
+#define PACK_REST_MS (shown_as == 1 ? 500 : 150)  /* at most, after a frame; a slow CPU packs long */
+#define PACK_DUTY 40      /* percent of the time that packing may take */
 #define DRIVEN_MS 2000    /* input this recent: someone is at work */
 #define BUSY_TILES 24     /* or this many changed tiles in that time: more than clocks and cursors */
 #define DOZE_MS 15000     /* nothing for this long */
@@ -3868,6 +4222,8 @@ static ULONG count_ms;    /* since when tiles are counted for that */
 static LONG count_tiles;
 static ULONG look_ticks;  /* looking and packing not rested for yet */
 static ULONG rest_from, rest_ms;  /* no new step until rest_ms after rest_from */
+static ULONG acted_ms;    /* the last input but a move without a button */
+static ULONG glance_ms, glance_next;  /* when the last one was, and how long until the next */
 static BOOL anew;         /* another screen or client: the frame has to look for itself */
 
 static BOOL driven(void)
@@ -3903,8 +4259,15 @@ static BOOL slow_bus(void)
 static LONG wait_duty(void)
 {
     ULONG since = quiet_ms();
-    LONG duty = 40, need = round_ms();
+    LONG duty = PACK_DUTY, need = round_ms();
 
+    if (shown_as == 1) {  /* ten rounds a second while something happens, later fewer */
+        ULONG acted = acted_ms ? now_ms() - acted_ms : DOZE_MS, busy = busy_ms ? now_ms() - busy_ms : DOZE_MS;
+
+        since = acted < busy ? acted : busy;
+        duty = since < DRIVEN_MS ? need : since < DOZE_MS ? need * 4 / 10 : need / 4;
+        return duty < 4 ? 4 : duty > PACK_DUTY ? PACK_DUTY : duty;
+    }
     if (since >= DOZE_MS)
         duty = need < 100 ? 10 : need > 250 ? 25 : need / 10;
     else if (since >= DRIVEN_MS)
@@ -3915,9 +4278,8 @@ static LONG wait_duty(void)
 }
 
 /* A rest for the work done since the last one, at least least and at most most ms. */
-static void rest(ULONG least, ULONG most)
+static void rest(ULONG least, ULONG most, LONG duty)
 {
-    LONG duty = wait_duty();
     ULONG ms = look_ticks / (tick_khz ? tick_khz : 1) * (100 - duty) / duty;
 
     look_ticks = 0;
@@ -3940,7 +4302,13 @@ static BOOL look_row(struct Screen *scr, BOOL planar, LONG ty, LONG tx0, LONG tx
     LONG tx, run;
 
     if (planar) {
-        scan_changes(scr->RastPort.BitMap, ty, tx0, tx1);
+        /* A fourth of the pixel rows each time, in turn. What people look at is
+         * taller than that and shows at once, a lone line by the fourth look; and
+         * a 68000 has four times as many looks for its time. */
+        static UBYTE turn[32];
+        LONG at = turn[ty & 31]++;
+
+        scan_changes(scr->RastPort.BitMap, ty, tx0, tx1, (at & 1) << 1 | (at >> 1 & 1), LOOK_ROWS);
         for (tx = tx0; tx <= tx1; tx++)
             if (!(pvalid[ty * pcols + tx] & 1) || (pvalid[ty * pcols + tx] & DIFF))
                 return TRUE;
@@ -4026,7 +4394,7 @@ static BOOL look(BOOL nearby, LONG x, LONG y, LONG w, LONG h, BOOL *round)
         struct BitMap *bm = scr->RastPort.BitMap;
 
         if (shown_as == 1 && pref && scr->Width == pw && scr->Height == ph && bm == pbm &&
-            bm_depth(bm) == (ULONG)pdepth && !planar_palette(scr, &colours) &&
+            bm_depth(bm) == (ULONG)pdepth && (nearby || !planar_palette(scr, &colours)) &&
             (pconn == conn_serial || (client_id && powner == client_id))) {
             if (x1 > pw) x1 = pw;
             if (y1 > ph) y1 = ph;
@@ -4065,7 +4433,7 @@ static BOOL look(BOOL nearby, LONG x, LONG y, LONG w, LONG h, BOOL *round)
  * short, and not for a screen nobody works with. */
 static BOOL rest_free(void)
 {
-    return cpu_free >= 0 && reader && shown_as == 2 && !zz.live && !slow_bus() && quiet_ms() < DRIVEN_MS;
+    return cpu_free >= 0 && reader && !(shown_as == 2 && zz.live) && !slow_bus() && quiet_ms() < DRIVEN_MS;
 }
 
 /* Up to ms milliseconds asleep, or until the client or a newcomer sends
@@ -4106,43 +4474,69 @@ static BOOL doze(LONG ms, BOOL probe)
     return !FD_ISSET(client, &r) || sneak_input();
 }
 
+/* Nothing new on the planar screen the client has: the frame's head and no tiles,
+ * without going over the screen again. */
+static BOOL nothing_new(void)
+{
+    UBYTE head[12];
+
+    memset(head, 0, sizeof(head));
+    head[0] = 1;
+    head[1] = pdepth;
+    head[2] = pflags;
+    be16(head + 4, pw);
+    be16(head + 6, ph);
+    frame_tiles = 0;
+    return put(head, sizeof(head)) && flush();
+}
+
 /* Looks until the region has news, the client sends something, a pause begins
  * or WAIT_MS are over. FALSE when the connection is to end. */
-static BOOL wait_change(LONG x, LONG y, LONG w, LONG h)
+static BOOL wait_change(LONG x, LONG y, LONG w, LONG h, BOOL *found)
 {
     ULONG start = now_ms(), at;
     LONG left, nap;
     BOOL round, news, probe, glance;
 
-    anew = FALSE;
+    anew = *found = FALSE;
     while (!pause_left()) {
         nap = rest_left();
-        glance = driven() && !slow_bus();
+        /* On a planar screen the pointer is a sprite: moving it alone changes nothing. */
+        glance = driven() && !slow_bus() && (shown_as != 1 || now_ms() - acted_ms < DRIVEN_MS);
         at = tick();
         /* Even during a rest a glance round the pointer, if it is in use. */
-        news = (!nap || glance) && look(nap > 0, x, y, w, h, &round);
-        look_ticks += tick() - at;
-        if (news)
+        news = (!nap || (glance && now_ms() - glance_ms >= glance_next)) && look(nap > 0, x, y, w, h, &round);
+        at = tick() - at;
+        look_ticks += at;
+        if (nap && at > tick_khz / 8) {  /* it did look */
+            glance_ms = now_ms();
+            glance_next = GLANCE_SHARE * at / tick_khz;
+            if (glance_next < GLANCE_MS)
+                glance_next = GLANCE_MS;
+        }
+        if (news) {
+            *found = TRUE;
             return TRUE;
+        }
         if (!sneak_input())
             return FALSE;
         left = WAIT_MS - (LONG)(now_ms() - start);
         if (in_have || nacks || left <= 0)
             return TRUE;
         if (!nap && (round || look_ticks >= BURST_MS * tick_khz)) {
-            rest(round ? PASS_REST_MS : 1, WAIT_MS);
+            rest(round ? PASS_REST_MS : 1, WAIT_MS, wait_duty());
             nap = rest_left();
         }
         probe = FALSE;
         if (nap && rest_free()) {
-            LONG least = FREE_REST_MS - (LONG)(now_ms() - rest_from);
+            LONG least = (shown_as == 1 ? FREE_PLANAR_MS : FREE_REST_MS) - (LONG)(now_ms() - rest_from);
             if (least > 0)
                 nap = nap < least ? nap : least;
             else
                 probe = TRUE;
         }
-        if (nap > GLANCE_MS && glance)
-            nap = GLANCE_MS;
+        if (glance && nap > (LONG)glance_next)
+            nap = glance_next ? glance_next : GLANCE_MS;
         if (!doze(nap < left ? nap : left, probe))
             return FALSE;
         if (in_have || nacks)
@@ -4157,12 +4551,14 @@ static BOOL wait_change(LONG x, LONG y, LONG w, LONG h)
 static BOOL frame_waited(BOOL ext, LONG x, LONG y, LONG w, LONG h)
 {
     ULONG at;
-    BOOL ok;
+    BOOL ok, found;
 
-    if (!wait_change(x, y, w, h))
+    if (!wait_change(x, y, w, h, &found))
         return FALSE;
     if (pause_left())
         x = y = 0x7FFF, w = h = 1;  /* off screen: nothing is read */
+    else if (!found && !anew && shown_as == 1)
+        return nothing_new();
     at = tick();
     idle_ticks = 0;
     waited = !anew;
@@ -4175,7 +4571,21 @@ static BOOL frame_waited(BOOL ext, LONG x, LONG y, LONG w, LONG h)
     at = tick() - at - idle_ticks;
     look_ticks += at;
     if (look_ticks >= BURST_MS * tick_khz)
-        rest(1, PACK_REST_MS);
+        rest(1, PACK_REST_MS, slow_bus() ? PACK_DUTY / 2 : PACK_DUTY);
+    return ok;
+}
+
+/* A frame that does not wait. The next wait rests for it as well. */
+static BOOL frame_asked(BOOL force, BOOL ext, LONG x, LONG y, LONG w, LONG h)
+{
+    ULONG at = tick();
+    BOOL ok;
+
+    idle_ticks = 0;
+    ok = frame_planar(force, ext, x, y, w, h);
+    look_ticks += tick() - at - idle_ticks;
+    if (look_ticks >= BURST_MS * tick_khz)
+        rest(1, PACK_REST_MS, slow_bus() ? PACK_DUTY / 2 : PACK_DUTY);
     return ok;
 }
 
@@ -6786,19 +7196,31 @@ static BOOL c_write(struct link *l, BOOL append, BOOL packed, UWORD len, ULONG s
     return alive;
 }
 
-/* The zlib CRC-32. */
+/* The zlib CRC-32's table, for files, checksums and disks. */
+static ULONG crc_table[256];
+
+static void crc_init(void)
+{
+    ULONG c;
+    LONG i, k;
+
+    if (crc_table[255])
+        return;
+    for (i = 0; i < 256; i++) {  /* two channels may both get here: same values */
+        for (c = i, k = 0; k < 8; k++)
+            c = c & 1 ? 0xEDB88320UL ^ (c >> 1) : c >> 1;
+        crc_table[i] = c;
+    }
+}
+
 static BOOL c_checksum(struct link *l, const char *path)
 {
-    ULONG table[256], crc = 0xFFFFFFFF, c;
+    ULONG crc = 0xFFFFFFFF;
     UBYTE *buf = AllocVec(CHUNK, MEMF_ANY), head[5];
     BPTR fh = 0;
-    LONG n, i, k, err = 0;
+    LONG n, i, err = 0;
 
-    for (i = 0; i < 256; i++) {
-        for (c = i, k = 0; k < 8; k++)
-            c = c & 1 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
-        table[i] = c;
-    }
+    crc_init();
     if (!buf)
         err = ERROR_NO_FREE_STORE;
     else if (!(fh = d_open(path, MODE_OLDFILE, 0)))
@@ -6806,7 +7228,7 @@ static BOOL c_checksum(struct link *l, const char *path)
     else {
         while ((n = d_read(fh, buf, CHUNK)) > 0)
             for (i = 0; i < n; i++)
-                crc = table[(crc ^ buf[i]) & 0xFF] ^ (crc >> 8);
+                crc = crc_table[(crc ^ buf[i]) & 0xFF] ^ (crc >> 8);
         if (n < 0)
             err = IoErr();
         d_close(fh);
@@ -8301,7 +8723,9 @@ static void measure_pack(void)
     struct zin *zi = NULL;
     struct EClockVal start;
     ULONG seed = 12345, us, reps, done, packed = 0;
-    LONG i, n, level;
+    /* The thorough level takes 330 KB and a 68000 seconds, and no PC side asks one
+     * for it. A third of the fast one's rate stands in: 0 would mean it can't. */
+    LONG i, n, level, last = os4_here() || (SysBase->AttnFlags & AFF_68020) ? 2 : 1;
 
     if (!sample)
         return;
@@ -8312,7 +8736,7 @@ static void measure_pack(void)
         for (; *w && n < 8192; w++)
             sample[n++] = *w;
     }
-    for (level = 1; level <= 2; level++) {
+    for (level = 1; level <= last; level++) {
         if (!(z = z_new(level, 8192 + 2048)))
             break;
         reps = 1;
@@ -8325,7 +8749,7 @@ static void measure_pack(void)
             reps *= 4;
         } while (us < 50000 && reps < 4096);
         pack_rate[level - 1] = us ? (ULONG)((unsigned long long)done * 8 * 1000000ULL / us) : 999999;
-        if (level == 2 && (zi = zi_new())) {
+        if (level == last && (zi = zi_new())) {
             packed = z->olen;
             reps = 1;
             do {
@@ -8347,6 +8771,8 @@ static void measure_pack(void)
         }
         z_free(z);
     }
+    if (last == 1)
+        pack_rate[1] = pack_rate[0] / 3;
     FreeVec(sample);
 }
 
@@ -9618,22 +10044,6 @@ static BOOL c_wait(struct link *l, LONG how, UWORD len, UWORD known, UWORD secs)
  * CRC-32 of each file. w = most entries (0: 50000). Folders that can't be read
  * come as "ERR", path, the error text. */
 #define TREE_DEPTH D_FIBS  /* a FileInfoBlock of the proxy for each level */
-
-static ULONG crc_table[256];
-
-static void crc_init(void)
-{
-    ULONG c;
-    LONG i, k;
-
-    if (crc_table[1])
-        return;
-    for (i = 0; i < 256; i++) {
-        for (c = i, k = 0; k < 8; k++)
-            c = c & 1 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
-        crc_table[i] = c;
-    }
-}
 
 static LONG crc_file(BPTR dir, const char *path, ULONG *out, UBYTE *buf)
 {
@@ -13334,30 +13744,12 @@ static BOOL c_audio(struct link *l, UWORD ms)
 #define DISK_READ_NSD 2  /* NSCMD_TD_READ64 */
 #define DISK_READ_TD64 3  /* TD_READ64 */
 
-static ULONG disk_crc_table[256];
-static volatile LONG disk_crc_ready;
-
-static void disk_crc_init(void)
-{
-    ULONG c;
-    LONG i, k;
-
-    if (disk_crc_ready)
-        return;
-    for (i = 0; i < 256; i++) {  /* two channels may both get here: same values */
-        for (c = i, k = 0; k < 8; k++)
-            c = c & 1 ? 0xEDB88320UL ^ (c >> 1) : c >> 1;
-        disk_crc_table[i] = c;
-    }
-    disk_crc_ready = 1;
-}
-
 /* The zlib CRC-32, carried on from crc (0 to start). */
 static ULONG disk_crc32(ULONG crc, const UBYTE *p, ULONG n)
 {
     crc = ~crc;
     while (n--)
-        crc = disk_crc_table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+        crc = crc_table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
     return ~crc;
 }
 
@@ -13803,7 +14195,7 @@ static BOOL c_rawread(struct link *l, UWORD len, UWORD unit)
     err = disk_read(&d, at, buf, (ULONG)n, &where);
     disk_close(&d);
     if (!err) {
-        disk_crc_init();
+        crc_init();
         disk_sum(buf, (ULONG)n, sum);
     }
     SetTaskPri(FindTask(NULL), old);
@@ -13863,7 +14255,7 @@ static BOOL c_blocksum(struct link *l, UWORD len, UWORD unit, ULONG group)
         FreeVec(name);
         return c_fault(l, ERROR_NO_FREE_STORE);
     }
-    disk_crc_init();
+    crc_init();
     old = SetTaskPri(FindTask(NULL), -1);
     for (i = 0; i < count && !err; i++) {
         size = (ULONG)(n - (unsigned long long)i * group < group ? n - (unsigned long long)i * group : group);
@@ -14778,6 +15170,8 @@ static UBYTE do_input(const UBYTE *c)
         turn_gate(scr_who, scr_kind, why, sizeof(why)))
         return TURN_REFUSED;
     input_ms = now_ms();
+    if ((c[0] != CMD_MOVE && c[0] != CMD_MOVE_REL) || buttons)
+        acted_ms = input_ms;
     if (person)
         person_ms = input_ms;  /* a person at the remote desktop holds the agents back too */
     switch (c[0]) {
@@ -14899,7 +15293,7 @@ static BOOL command(const UBYTE *c)
         if ((c[1] & (FRAME_WAIT | 2 | 1)) == (FRAME_WAIT | 2) && !pause_left())
             return frame_waited((c[1] & 4) != 0, x, y, w, h);
         if (c[1] & 2)
-            return frame_planar(c[1] & 1, (c[1] & 4) != 0, x, y, w, h);
+            return frame_asked(c[1] & 1, (c[1] & 4) != 0, x, y, w, h);
         return frame(c[1] & 1, x, y, w, h);
     case CMD_PING:
         return reply(0);

@@ -32,7 +32,6 @@ from .errors import AmigaError
 from .amigentd import AmigentdError
 from .channel import Commands
 from .power import flush_volumes, reboot
-from .secret import FOLDER
 from .viewer import UPLOAD_CHUNK, WEB, Viewer, _amiga_name, open_window, status_free_bytes
 from .webserver import MAX_UPLOAD, QuietServer, TokenHandler
 

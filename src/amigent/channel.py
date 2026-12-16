@@ -126,14 +126,6 @@ def feature_opcode(protocol: int, feature: str, info: dict | None = None) -> int
     return None
 
 
-def audio_request(arg: int = 0, y: int = 0, protocol: int = LOADED_PROTOCOL) -> bytes:
-    """The 10-byte AUDIO (opcode 49) header. arg 1 starts a stream, arg 2 stops, y is one-shot ms."""
-    opcode = feature_opcode(protocol, "AUDIO", {"audio": str(AUDIO)})
-    if opcode is None:
-        raise AmigaError("AUDIO is not available on this protocol")
-    return struct.pack(">BBHHHH", opcode, arg & 0xFF, 0, y & 0xFFFF, 0, 0)
-
-
 PAUSE_MAX = 65535  # seconds; INFO tells what is left in a u16
 PLAIN_CLOSED, PLAIN_CLOSED_TEXT = tls.PLAIN_CLOSED, tls.PLAIN_CLOSED_TEXT
 SLICE = 16384  # send granularity: a stall is noticed per slice, not per file
@@ -156,15 +148,6 @@ def peer_is_loopback(host: str) -> bool:
 def audio_uses_tls(flags: int, host: str) -> bool:
     """Remote audio goes over TLS when the daemon has closed the plain port."""
     return bool(flags & PLAIN_CLOSED) and not peer_is_loopback(host)
-
-
-def apollo_commands(info: dict | None) -> frozenset[str]:
-    """Optional Apollo commands advertised by this daemon."""
-    info = info or {}
-    commands = set()
-    if str(info.get("audio") or "") == str(AUDIO):
-        commands.add("AUDIO")
-    return frozenset(commands)
 
 
 def pcm_wav(pcm: bytes, rate: int) -> bytes:

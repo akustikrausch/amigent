@@ -202,9 +202,11 @@ NEW IN THIS VERSION
 
 A faster remote desktop
 - The Amiga now tells the PC the moment its picture changes, instead of being
-  asked again and again. On an accelerated Amiga in a home network the picture
-  changes about ten times as often as with 1.8.0 while text scrolls, and a new
-  window is complete in half the time.
+  asked again and again. On an accelerated Amiga in a home network the
+  picture changes about eight times as often as with 1.8.0 while text
+  scrolls, and a new window is complete in half the time.
+- A plain 68000 at 7 MHz has much more time for its programs while you watch:
+  a text that took 45 s to run through a window with 1.8.0 takes 5 s.
 - Graphics card screens in 15 to 32 bit are compared in the card's own format,
   and only what changed is converted.
 - Update both halves: the new way needs 1.9.0 on the Amiga and on the PC.

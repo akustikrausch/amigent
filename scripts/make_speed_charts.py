@@ -2,7 +2,7 @@
 
 Usage: make_speed_charts.py
 
-The figures are medians of four runs of scripts/bench_live.py with 1.8.0 and with
+The figures are medians of scripts/bench_live.py, four runs with 1.8.0 and nine with
 1.9.0 on both sides, on the same accelerated A1200 over WiFi (docs/PERFORMANCE.md).
 Change them here after a new measurement.
 """
@@ -12,10 +12,10 @@ from __future__ import annotations
 from pathlib import Path
 
 ROWS = [  # what, which way is good, 1.8.0, 1.9.0, unit, digits for each
-    ("Picture changes a second", "while text scrolls; more is better", 1.2, 14, "", (1, 0)),
+    ("Picture changes a second", "while text scrolls; more is better", 1.2, 9.5, "", (1, 1)),
     ("A new window is complete after", "less is better", 1.1, 0.5, " s", (1, 1)),
     ("Longest time the picture stands still", "while text scrolls; less is better", 1.4, 0.4, " s", (1, 1)),
-    ("Slowest of 20 typed keys to show", "less is better", 0.37, 0.12, " s", (2, 2)),
+    ("Slowest of 20 typed keys to show", "less is better", 0.37, 0.14, " s", (2, 2)),
 ]
 OUT = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
 W, LEFT, BARS = 760, 290, 390
