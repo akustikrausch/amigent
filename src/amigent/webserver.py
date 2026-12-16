@@ -107,7 +107,9 @@ class WebSocket:
                 raise OSError("the page is gone")
             self._pack = pack
             for kind, x, y, w, h, data in regions:
-                if self._picture:
+                if old := self._picture.pop((x, y, w, h), None):
+                    self.picture_bytes -= len(old[1])
+                if self._picture and w * h > 4096:  # a tile covers nothing but itself
                     for place in [p for p in self._picture if x <= p[0] and y <= p[1]
                                   and p[0] + p[2] <= x + w and p[1] + p[3] <= y + h]:
                         self.picture_bytes -= len(self._picture.pop(place)[1])

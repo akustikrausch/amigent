@@ -346,6 +346,7 @@ def test_picture_changes_a_second():
     const c = new l.ChangeRate();
     for (let i = 0; i < 40; i++) c.frame(1000 + i * 50);
     a.strictEqual(c.rate(2950), 20);
+    a(c.going(3000)); a(!c.going(3300));
     a.strictEqual(c.rate(3960), 0);
     a.strictEqual(c.frames.length, 0);
     for (let s = 0; s < 5; s++) { c.frame(10000 + s * 1000); a.strictEqual(c.rate(10100 + s * 1000), 0); }  // a clock

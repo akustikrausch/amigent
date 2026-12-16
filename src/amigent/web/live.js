@@ -105,6 +105,11 @@
       const n = this.frames.length;
       return n > 1 ? Math.round(n * 1000 / this.span) : 0;
     }
+
+    // still going? When it stops, the last full number stays readable instead of counting down
+    going(now) {
+      return this.frames.length > 0 && now - this.frames[this.frames.length - 1] < this.span * 0.3;
+    }
   }
 
   const live = { MovePacer, ResponseMeter, ChangeRate };

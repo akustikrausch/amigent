@@ -579,8 +579,9 @@
   }
 
   function paintRate() {
-    const n = changes.rate(performance.now());
-    if (n) $("st-fps").textContent = `${n}/s`;
+    const now = performance.now();
+    const n = changes.rate(now);
+    if (n && changes.going(now)) $("st-fps").textContent = `${n}/s`;
     $("st-fps-box").hidden = !n;
     if (!n && !changes.frames.length) {
       clearInterval(rateTimer);
