@@ -19,6 +19,9 @@ Versions follow [semver](https://semver.org). The number lives in
   stops another track and saves no playlist.
 - `amiga_opus` drives a running Directory Opus 5 through its ARexx port instead of the
   mouse: list and open windows, read a drawer, select entries, run commands such as Copy.
+- Fixed: every tool that returns a picture (`amiga_screenshot`, `amiga_screenshot_color`,
+  `amiga_do` with a look, `amiga_watchdog` and others) failed over MCP with "Unable to
+  serialize unknown type" with the current `mcp` package.
 - An agent whose turn was taken over is told to look who has control before it goes on.
 - The remote desktop and the overview of several Amigas say that a file is too large
   before they send it, and a refused upload now reaches the page with its reason

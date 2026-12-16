@@ -312,6 +312,10 @@ def _tool_noted(*args, **kwargs):
         if targeted:
             signature = signature.replace(parameters=[*signature.parameters.values(),
                 inspect.Parameter("machine", inspect.Parameter.KEYWORD_ONLY, default="", annotation=str)])
+        if "list" in str(signature.return_annotation):
+            # A list holds pictures. With the annotation FastMCP from 1.10 on also wants the
+            # result as JSON, which a picture is not: the whole call failed.
+            signature = signature.replace(return_annotation=inspect.Signature.empty)
         noted = _noted(fn) if targeted else fn
 
         @functools.wraps(fn)

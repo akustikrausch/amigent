@@ -365,3 +365,23 @@ def test_an_amiga_found_again_keeps_its_viewer_and_followers(two):
     server.amiga_exec('Version', machine=a['id'])
     viewer.retire.assert_called_once()
     follower.stop.assert_called_once()
+
+
+def test_a_picture_goes_through_mcp(two, monkeypatch):
+    """Called the way a client does: a list with a picture must not fail on the way out."""
+    from amigent.server import McpImage
+
+    async def call():
+        return await server.mcp.call_tool("amiga_machines", {}), [
+            t for t in await server.mcp.list_tools() if t.name == "amiga_screenshot"][0]
+
+    _, tool = asyncio.run(call())
+    assert not getattr(tool, "outputSchema", None)
+    tools = server.mcp._tool_manager._tools
+    listed = [n for n, t in tools.items() if "list" in str(getattr(server, n).__annotations__.get("return", ""))]
+    assert {"amiga_screenshot", "amiga_screenshot_color", "amiga_do", "amiga_watchdog"} <= set(listed)
+    for name in listed:
+        meta = tools[name].fn_metadata
+        if hasattr(meta, "convert_result"):  # FastMCP from 1.10 on
+            out = meta.convert_result(["note", McpImage(data=b"x", format="png")])
+            assert [c.type for c in out] == ["text", "image"], name
