@@ -2,6 +2,10 @@
  * (w + 63) / 64 * 8 bytes, plane after plane). Flags: 1 force, 2 the frame after a
  * wait (a fourth of the rows looked at), 4 the line breaks in the middle.
  * For each: 1 if it broke, be32 length, the reply, then pref, what amigentd takes the client to hold. */
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 static UBYTE sent_out[1 << 20];
 static LONG sent_len, out_limit;
 
@@ -21,7 +25,12 @@ static void out32(ULONG v) { putchar(v >> 24), putchar(v >> 16), putchar(v >> 8)
 int main(void)
 {
     static struct BitMap bm;
-    LONG w = in16(), h = in16(), depth = in16(), bpr = (w + 63) / 64 * 8, p, ty, flags;
+    LONG w, h, depth, bpr, p, ty, flags;
+
+#ifdef _WIN32
+    _setmode(0, _O_BINARY), _setmode(1, _O_BINARY);
+#endif
+    w = in16(), h = in16(), depth = in16(), bpr = (w + 63) / 64 * 8;
 
     the_screen.Width = w, the_screen.Height = h, the_screen.RastPort.BitMap = &bm;
     the_screen.MouseX = w / 3, the_screen.MouseY = h / 2;

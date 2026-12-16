@@ -241,10 +241,10 @@ def test_another_client_takes_the_screen_and_the_feed_comes_back(desks):
     desk = desks(amiga.port).ready()
     until(lambda: amiga.waits > 1)
     other = Amigentd("127.0.0.1", amiga.port, timeout=5, key="")
-    other.connect()
-    amiga.paint(400, 100, 8, 8, 9)
     for left in range(4, -1, -1):  # the feed may take it back before the first answer
         try:
+            other.connect()
+            amiga.paint(400, 100, 8, 8, 9)
             other.poll()
             break
         except ad.AmigentdError:
