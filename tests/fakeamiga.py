@@ -164,7 +164,10 @@ class FakeAmiga:
                     conn.sendall(self.text(body) if channel else self.text(body)[1:])
                 elif self.protocol >= 7 and not (not channel and h == 1) and (why := self._refuse(me, channel, cmd, arg)):
                     if channel:
-                        n = x + (y if cmd in (21, 27) else 0) + ((w << 16 | h) if cmd in (23, 42) else 0)
+                        n = x + (y if cmd in (21, 27, 50, 51) else 0) + ((w << 16 | h) if cmd in (23, 42) else 0)
+                        if cmd == 51 and arg & 2:
+                            rd.read(x)
+                            n, = struct.unpack(">H", rd.read(2))
                         rd.read(n)
                         conn.sendall(self.fail(why, 3))
                     else:
@@ -182,7 +185,7 @@ class FakeAmiga:
 
     def _acts(self, channel: bool, cmd: int, arg: int) -> bool:
         if channel:
-            return cmd in (21, 23, 26, 27, 28, 41, 42, 46) or (cmd == 43 and arg in (1, 3)) or (cmd == 48 and arg == 1)
+            return cmd in (21, 23, 26, 27, 28, 41, 42, 46, 50, 51) or (cmd == 43 and arg in (1, 3)) or (cmd == 48 and arg == 1)
         return cmd in (3, 7, 14) or (cmd == 4 and arg & 7) or (cmd == 5 and arg & 1) or (cmd == 12 and not arg & 1)
 
     def _turn_check(self, who: str, kind: str) -> str:
@@ -320,6 +323,9 @@ class FakeAmiga:
             data = self.files[path]
             if arg & 1:
                 data = data[w << 16 | h:]
+            if arg == 2 and self.info.get("readrange") == "1":
+                start = w << 16 | h
+                data = data[start:start + y]
             return self.ok(struct.pack(">I", len(data)) + data)
         if cmd == 23:
             data = rd.read(w << 16 | h)
@@ -334,8 +340,31 @@ class FakeAmiga:
         if cmd in (24, 25):
             return self._dir(path, cmd == 25)
         if cmd == 26:
+            if path in self.dirs and not any(self.parent(f) == path for f in self.files):
+                self.dirs.remove(path)
+                return self.ok()
             if self.files.pop(path, None) is None:
                 return self.fail("Objekt nicht gefunden")
+            return self.ok()
+        if cmd == 51 and self.info.get("appendat") == "1":
+            if arg & 2:
+                wire, = struct.unpack(">H", rd.read(2))
+                data = zlib.decompress(rd.read(wire), -15)
+                assert len(data) == y
+            else:
+                data = rd.read(y)
+            offset = w << 16 | h
+            current = self.files.get(path, b"")
+            skip = len(current) - offset
+            if skip < 0 or skip > len(data) or current[offset:] != data[:skip]:
+                return self.fail("offset or content differs")
+            self.files[path] = current + data[skip:]
+            return self.ok()
+        if cmd == 50 and self.info.get("publish") == "1":
+            target = rd.read(y).decode("iso-8859-1")
+            if path not in self.files:
+                return self.fail("object not found")
+            self.files[target] = self.files.pop(path)
             return self.ok()
         if cmd == 27:
             new = rd.read(y).decode("iso-8859-1")
@@ -453,7 +482,7 @@ class FakeAmiga:
                 return self.text(self._line("DIR", clean.rsplit("/", 1)[-1], 0))
             return self.fail("Objekt nicht gefunden")
         if not self._exists_dir(clean):
-            return self.fail("Objekt nicht gefunden")
+            return self.fail("Objekt nicht gefunden [205]")
         lines = []
         for d in sorted(self.dirs):
             if self.parent(d) == clean:

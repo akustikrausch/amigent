@@ -1400,3 +1400,42 @@ the greeting. The updater checks both challenge and key-required flag
 before sending credentials. It connects to the existing peer address
 with the machine's existing TLS policy. SYSINFO returns `trial=<challenge>`.
 A regular client should close a trial connection before authentication.
+
+### Ranged reads and verified file replacement
+
+Daemons using protocol 6 or later advertise these extensions individually through SYSINFO.
+Clients must check the flags on each new connection. All offsets are unsigned
+and all multi-byte integers use network byte order.
+
+| Flag | Request | Successful reply |
+| --- | --- | --- |
+| `readrange=1` | READ (22), arg 2, x path length, y maximum bytes, w:h starting byte | A normal READ blob, shortened at EOF |
+| `appendat=1` | APPEND_AT (51), x path length, y data length, w:h expected offset, followed by path and raw data | Status only |
+| `publish=1` | PUBLISH (50), x staging path length, y destination path length, followed by both paths | Status only |
+
+With `appendpack=1`, APPEND_AT also accepts arg 2. The path is followed by a
+16-bit compressed length and a raw DEFLATE stream. The offset and uncompressed
+length keep their usual meaning. Other daemons receive raw blocks.
+
+APPEND_AT accepts at most 65535 bytes. If a previous attempt wrote some or all
+of the block, it compares that prefix before appending the remaining bytes.
+A gap, conflicting prefix, or existing tail beyond the block fails. These
+requests and PUBLISH are serialized with each other. READ and APPEND_AT
+support files up to 4294967295 bytes on handlers exposing that size.
+
+Create a private scratch directory on the destination volume and upload into
+a file inside it. Read back a block after a resend and verify the final size
+and CRC-32 before PUBLISH. Keep enough free space for the staged file while
+the original still exists. PUBLISH preserves protection bits and file comments.
+It renames the old file to the staging path with `.old` appended, then renames
+the staged file into place. If a rename fails because the target is in use
+or has reappeared (202 or 203), PUBLISH tries to copy into it in place.
+Readers can see partial content during this fallback. If replacement fails
+after the original was moved, PUBLISH tries to restore it.
+
+A leftover `.old` file prevents another publish from overwriting the recovery
+copy. On retry the uploader removes it only if the staged file is gone and
+the destination exists as a file. Otherwise inspect both paths before
+removing either. Filesystem durability across a power loss depends on the
+handler. If the new file is in place but the backup cannot be deleted,
+PUBLISH succeeds. The uploader reports the remaining directory as a warning.

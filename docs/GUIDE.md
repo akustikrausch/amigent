@@ -345,7 +345,13 @@ Packing: when the Amiga packs much faster than its network carries (a PiStorm
 or a 68080 behind a plipbox, say), replies, files and screen tiles travel
 packed. Amigent measures both and decides; `amiga_link("off")` or
 `AMIGENT_COMPRESS=off` switches it off, `fast` or `best` on. For large files, `python -m amigent.transfer` can resume an
-interrupted copy.
+interrupted copy. Run the same command to continue after a restart. With
+staging support, Amigent keeps the original until the uploaded size and CRC-32
+match. The destination volume needs space for both files during replacement.
+The Mac or PC remembers the staging directory for the next attempt. If the
+Amiga keeps an old file open after publication, the upload reports the
+directory containing the recovery copy. Older daemons resume in place.
+Folder uploads send files up to 65535 bytes in batches without staging.
 
 Preview of a copy: `amiga_put(local, target, preview=True)` changes nothing
 and shows what the copy would do: new, changed, unchanged and

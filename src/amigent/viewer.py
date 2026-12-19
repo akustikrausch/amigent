@@ -29,7 +29,7 @@ import webbrowser
 import zlib
 from pathlib import Path
 
-from . import __version__, capture, copyplan, display, files, machines, memory, noos, notices, pace, pack, roster, tls, update
+from . import __version__, capture, copyplan, display, files, machines, memory, noos, notices, pace, pack, roster, tls, transfer, update
 from .amigactl import AmigaError, join_path
 from .amigentd import COLOURS, Amigentd, reset_chord
 from .channel import AUDIO, LOADED_PROTOCOL, NEWEST_PROTOCOL, Commands, audio_uses_tls, pc_outdated
@@ -1206,47 +1206,62 @@ class Viewer:
         keep = False  # the old file went: the part is the only whole copy now
         paced = paced or self._ctl
         try:
-            done = 0
-            while True:
-                chunk = data[done:done + UPLOAD_CHUNK]
-                paced(lambda: self.ctl.write_file(part, chunk, append=done > 0))
-                done += len(chunk)
-                if advance:
-                    advance(len(chunk))
-                self.event("upload", state="sending", done=done, **job)
-                if done >= len(data):
-                    break
-            if self._ctl(lambda: self.ctl.checksum(part, len(data))) != crc:
-                raise AmigaError("checksum differs after the transfer")
-            try:
-                self._ctl(lambda: self.ctl.rename(part, path))  # no old file: done
-            except AmigaError as e:
-                if e.code is None:
-                    raise
+            ch = self._ctl(lambda: files.channel_of(self.ctl))
+            warning = ""
+            if ch and self._ctl(lambda: transfer.can_stage(ch)):
+                previous = 0
+
+                def progress(done):
+                    nonlocal previous
+                    if advance:
+                        advance(done - previous)
+                    previous = done
+                    self.event("upload", state="sending", done=done, **job)
+
+                part = None  # transfer.send owns its staging directory
+                warning = transfer.send(ch, io.BytesIO(data), path, len(data), crc, progress, paced)
+            else:
+                done = 0
+                while True:
+                    chunk = data[done:done + UPLOAD_CHUNK]
+                    paced(lambda: self.ctl.write_file(part, chunk, append=done > 0))
+                    done += len(chunk)
+                    if advance:
+                        advance(len(chunk))
+                    self.event("upload", state="sending", done=done, **job)
+                    if done >= len(data):
+                        break
+                if self._ctl(lambda: self.ctl.checksum(part, len(data))) != crc:
+                    raise AmigaError("checksum differs after the transfer")
                 try:
-                    self._ctl(lambda: self.ctl.delete(path))  # Rename doesn't replace
-                    keep = True
-                    self._ctl(lambda: self.ctl.rename(part, path))
+                    self._ctl(lambda: self.ctl.rename(part, path))  # no old file: done
                 except AmigaError as e:
                     if e.code is None:
                         raise
-                    # in use, protected, or the name won't come free: one WRITE, which
-                    # amigentd puts into the old file in place if it has to; until that
-                    # is compared, the part is the one whole copy
-                    keep = True
-                    self._ctl(lambda: self.ctl.write_file(path, data))
-                    if self._ctl(lambda: self.ctl.checksum(path, len(data))) != crc:
-                        raise AmigaError("checksum differs after the transfer") from None
-                    keep = False
-                    self._drop(part)
-            self.event("upload", state="done", done=done, **job)
+                    try:
+                        self._ctl(lambda: self.ctl.delete(path))  # Rename doesn't replace
+                        keep = True
+                        self._ctl(lambda: self.ctl.rename(part, path))
+                    except AmigaError as e:
+                        if e.code is None:
+                            raise
+                        # in use, protected, or the name won't come free: one WRITE, which
+                        # amigentd puts into the old file in place if it has to; until that
+                        # is compared, the part is the one whole copy
+                        keep = True
+                        self._ctl(lambda: self.ctl.write_file(path, data))
+                        if self._ctl(lambda: self.ctl.checksum(path, len(data))) != crc:
+                            raise AmigaError("checksum differs after the transfer") from None
+                        keep = False
+                        self._drop(part)
+            self.event("upload", state="done", done=len(data), warning=warning, **job)
             if started is not None and time.monotonic() - started >= LONG_COPY:
                 self._notice("copy", f"{path} copied")
         except (AmigaError, OSError) as e:
             if keep:
                 said = f"{e}; the whole new file is {part}"
             else:
-                said = str(e) + self._drop(part)
+                said = str(e) + (self._drop(part) if part else "")
             self.event("upload", state="failed", error=said, **job)
             if started is not None and time.monotonic() - started >= LONG_COPY:
                 self._notice("copy", f"copying {path} failed: {said}")

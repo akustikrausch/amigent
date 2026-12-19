@@ -33,9 +33,10 @@ LOADED, PEEK, TASKS, TASKCTL, POKE, TRACE = 38, 39, 40, 41, 42, 43  # protocol 6
 LOCKS, CPU, DRAG, QUIET = 44, 45, 46, 47  # protocol 6, "probe" in SYSINFO
 EMU68 = 48  # protocol 6, "emu68" in SYSINFO (amigentd 1.5.0)
 AUDIO = 49  # protocol 6, "audio=49" in SYSINFO (Apollo ARNE mix, amigentd 1.6.0)
+PUBLISH = 50  # protocol 6, "publish" in SYSINFO
+APPEND_AT = 51  # protocol 6, "appendat" in SYSINFO
 FLIGHT, STUCK = 55, 56  # protocol 6, "flight=1" and "stuck=1" in SYSINFO (amigentd 1.7.0)
 
-# 50 and 51 belong to another change.
 DEVICES, RAWREAD, BLOCKSUM = 52, 53, 54  # protocol 6, "disks" in SYSINFO (amigentd 1.7.0, ALLOWDISKS)
 RAW_MAX = 1 << 20  # RAWREAD: most bytes at once
 SUM_GROUPS_MAX = 16384  # BLOCKSUM: most groups at once
@@ -305,6 +306,11 @@ class Request:
         return cls(READ, path, read=_read_blob, wait=budget(size, DISK_RATE))
 
     @classmethod
+    def read_range(cls, path: str, offset: int, length: int) -> "Request":
+        return cls(READ, path, 2, length, offset >> 16, offset & 0xffff,
+                   read=_read_blob, wait=budget(length, DISK_RATE))
+
+    @classmethod
     def checksum(cls, path: str, size: int = 0) -> "Request":
         return cls(CHECKSUM, path, read=_read_crc, wait=budget(size, CRC_RATE))
 
@@ -453,7 +459,7 @@ class AmigaChannel(VolumeFlush):
                 raise AmigaError("amigentd refused a command channel")
             self.banner = f"amigentd protocol {self.protocol}"
             self.zlevel = 0
-            self._notes = self._read_from = self._v17 = None  # a new amigentd may answer now
+            self._notes = self._read_from = self._v17 = self._file_features = None  # a new amigentd may answer now
             self._audio_opcode = 0
             self._disks = None
             if self.protocol >= turns.HANDS_PROTOCOL and self.trial_nonce is None:
@@ -520,16 +526,21 @@ class AmigaChannel(VolumeFlush):
     def _put(self, req: Request) -> None:
         """Fire one request at the Amiga without waiting for its answer."""
         self._allow(req.cmd, req.arg)
-        if self.pacer and req.cmd in (READ, WRITE):
+        if self.pacer and req.cmd in (READ, WRITE, APPEND_AT):
             self.pacer.gate()  # a pause falls between requests, never inside one
         raw = req.path.encode(ENCODING)
         arg, w, h, payload = req.arg, req.w, req.h, req.payload
-        if (req.cmd == WRITE and len(payload) >= PACK_WRITE_MIN and self.policy
+        packed_append = req.cmd == APPEND_AT and (self._file_features or {}).get("appendpack") == "1"
+        if ((req.cmd == WRITE or packed_append) and len(payload) >= PACK_WRITE_MIN and self.policy
                 and self.protocol >= PACK_PROTOCOL and self.policy.upload()):
             packer = zlib.compressobj(6, zlib.DEFLATED, -15)
             packed = packer.compress(payload) + packer.flush()
             if len(packed) < len(payload) * 0.9:
-                arg, w, h, payload = arg | 2, len(packed) >> 16, len(packed) & 0xFFFF, packed
+                arg |= 2
+                if packed_append:
+                    payload = struct.pack(">H", len(packed)) + packed
+                else:
+                    w, h, payload = len(packed) >> 16, len(packed) & 0xFFFF, packed
         head = struct.pack(">BBHHHH", req.cmd, arg, len(raw), req.y, w, h)
         self._asked = time.monotonic()  # before any byte of its answer can come
         self._send(head + raw + payload)  # one segment, not three: plip pays per packet
@@ -690,6 +701,23 @@ class AmigaChannel(VolumeFlush):
         return self._one(Request(READ, path, 1, 0, (start >> 16) & 0xFFFF, start & 0xFFFF,
                                  read=_read_blob, wait=budget(0, DISK_RATE)))
 
+    def file_feature(self, name: str) -> bool:
+        if not self._sock:
+            self.connect()
+        if self.protocol < LOADED_PROTOCOL:
+            return False
+        if self._file_features is None:
+            self._file_features = self.sysinfo()
+        return self._file_features.get(name) == "1"
+
+    def read_range(self, path: str, offset: int, length: int) -> bytes:
+        """Read at most length bytes from offset. A short result means EOF."""
+        if not 0 <= offset <= 0xffffffff or not 0 <= length <= 0xffff:
+            raise ValueError("offset must fit 32 bits and length must fit 16 bits")
+        if not self.file_feature("readrange"):
+            raise AmigaError("this daemon needs an update for ranged reads", 1)
+        return self._one(Request.read_range(path, offset, length))
+
     def write_file(self, path: str, data: bytes, append: bool = False) -> None:
         self._one(Request.write(path, data, append))
 
@@ -744,6 +772,20 @@ class AmigaChannel(VolumeFlush):
     def rename(self, old: str, new: str) -> None:
         raw = new.encode(ENCODING)
         self._request(RENAME, old, y=len(raw), payload=raw)
+
+    def append_at(self, path: str, offset: int, data: bytes) -> None:
+        if not 0 <= offset <= 0xffffffff - len(data) or len(data) > 0xffff:
+            raise ValueError("append exceeds the supported file or block size")
+        if not self.file_feature("appendat"):
+            raise AmigaError("this daemon needs an update for checked append", 1)
+        self._one(Request(APPEND_AT, path, y=len(data), w=offset >> 16, h=offset & 0xffff,
+                          payload=data, wait=budget(len(data), DISK_RATE)))
+
+    def publish(self, stage: str, target: str) -> None:
+        if not self.file_feature("publish"):
+            raise AmigaError("this daemon needs an update for staged replacement", 1)
+        raw = target.encode(ENCODING)
+        self._one(Request(PUBLISH, stage, y=len(raw), payload=raw))
 
     def makedir(self, path: str) -> None:
         self._request(MAKEDIR, path)

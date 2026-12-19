@@ -86,3 +86,12 @@ def test_amigentd_unpacks_what_zlib_packs(harness, zlevel):
 def test_bad_data_is_refused(harness):
     done = subprocess.run([str(harness), "unpack"], input=b"\xff\xff\xff\xff\x00", capture_output=True)
     assert done.returncode == 3
+
+
+def test_checked_append_inflates_exactly_one_bounded_block(harness):
+    data = b"x" * 65535
+    packer = zlib.compressobj(wbits=-15)
+    packed = packer.compress(data) + packer.flush()
+    assert run(harness, "block", "65535", data=packed) == data
+    bad = subprocess.run([str(harness), "block", "200"], input=packed, capture_output=True)
+    assert bad.returncode == 3 and not bad.stdout

@@ -37,6 +37,13 @@ typedef long BPTR;
 #define OFFSET_END 1
 #define SHARED_LOCK -2
 #define ST_SOFTLINK 3
+#define ST_FILE -3
+#define FIBF_DELETE 1
+#define FIBF_WRITE 4
+#define ERROR_WRITE_PROTECTED 223
+#define ERROR_BAD_NUMBER 115
+#define SetComment(name, comment) TRUE
+#define SetProtection(name, protection) TRUE
 #define DOS_FIB 2
 
 #define ERROR_NO_FREE_STORE 103
@@ -106,6 +113,7 @@ struct FileInfoBlock {
     LONG fib_DirEntryType;
     char fib_FileName[108];
     LONG fib_Protection;
+    char fib_Comment[80];
     LONG fib_Size;
     struct DateStamp fib_Date;
 };
