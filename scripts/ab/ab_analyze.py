@@ -173,6 +173,10 @@ def analyze(rows: list[dict], log: dict | None = None, baseline_meter: float | N
                 hit = next((t for t, o in positions if t >= ups[0] and o == final), None)
                 res["drop_ms"] = hit - ups[0] if hit is not None else math.nan
 
+    firsts = [(r, t) for r, t in zip(rows, times) if r["kind"] == "first"]
+    if firsts:  # abcap first: one row, the time from the client's start to abscene on screen
+        res["first_ms"] = firsts[0][1]
+        res["first_step_ms"] = _num(firsts[0][0].get("step_ms") or firsts[0][0].get("counter"))
     patches = [r["info"] for r in rows if r["kind"] == "patch"]
     if patches:
         res["colour_exact"], res["colour_max_err"] = min((colour_error(p) for p in patches),
@@ -192,6 +196,8 @@ def analyze(rows: list[dict], log: dict | None = None, baseline_meter: float | N
 
 
 COLUMNS = [
+    ("first picture ms", "first_ms", "{:.0f}"),
+    ("first: one look ms", "first_step_ms", "{:.0f}"),
     ("updates/s", "updates_per_s", "{:.1f}"),
     ("gap median ms", "gap_median_ms", "{:.0f}"),
     ("gap p95 ms", "gap_p95_ms", "{:.0f}"),

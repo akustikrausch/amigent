@@ -300,7 +300,7 @@ static class Program
         Native.timeBeginPeriod(1);
         if (argv.Length == 0)
         {
-            Console.Error.WriteLine("abcap locate | run --window T --seconds N --out F [--keys A-B] [--circle X,Y] [--drag X,Y,DX] | selftest --out F");
+            Console.Error.WriteLine("abcap locate | first [--launch \"prog args\"] [--timeout S] --out F | run --window T --seconds N --out F [--keys A-B] [--circle X,Y] [--drag X,Y,DX] | selftest --out F");
             return 2;
         }
         var opt = Args(argv);
@@ -325,9 +325,66 @@ static class Program
                 return Run(opt, null);
             case "selftest":
                 return SelfTest(opt);
+            case "first":
+                return First(opt);
         }
         Console.Error.WriteLine("unknown mode " + argv[0]);
         return 2;
+    }
+
+    // ---------------------------------------------------------------- first picture
+
+    // Time from starting a client (--launch "program args", started here) until
+    // abscene's strip shows on the PC screen. Each look is a whole-screen grab,
+    // so the time is known to one grab (printed as step_ms).
+    static int First(Dictionary<string, string> opt)
+    {
+        double timeout = opt.ContainsKey("timeout") ? double.Parse(opt["timeout"], CultureInfo.InvariantCulture) : 60;
+        string outPath = opt.ContainsKey("out") ? opt["out"] : "first.csv";
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int x, y, s;
+        if (Locate(out x, out y, out s))
+        {
+            Console.WriteLine("abscene is already on screen: hide the old client first");
+            return 1;
+        }
+        double step = 0;
+        if (opt.ContainsKey("launch"))
+        {
+            string cmd = opt["launch"].Trim();
+            string exe = cmd, rest = "";
+            if (cmd.StartsWith("\""))
+            {
+                int end = cmd.IndexOf('"', 1);
+                exe = cmd.Substring(1, end - 1);
+                rest = cmd.Substring(end + 1).Trim();
+            }
+            else if (cmd.IndexOf(' ') > 0)
+            {
+                exe = cmd.Substring(0, cmd.IndexOf(' '));
+                rest = cmd.Substring(cmd.IndexOf(' ') + 1);
+            }
+            clock.Restart();
+            System.Diagnostics.Process.Start(exe, rest);
+        }
+        else
+            clock.Restart();
+        while (clock.Elapsed.TotalSeconds < timeout)
+        {
+            double before = clock.Elapsed.TotalMilliseconds;
+            bool found = Locate(out x, out y, out s);
+            step = Math.Max(step, clock.Elapsed.TotalMilliseconds - before);
+            if (found)
+            {
+                double t = clock.Elapsed.TotalMilliseconds;
+                File.WriteAllText(outPath, string.Format(CultureInfo.InvariantCulture,
+                    "kind,t_ms,step_ms\nfirst,{0:F1},{1:F1}\n", t, step));
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "first picture after {0:F0} ms (one look takes up to {1:F0} ms)", t, step));
+                return 0;
+            }
+        }
+        Console.WriteLine("no picture within the timeout");
+        return 1;
     }
 
     // ---------------------------------------------------------------- run

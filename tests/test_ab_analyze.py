@@ -99,3 +99,11 @@ def test_table_marks_source_and_limits():
     assert "updates/s | 1.0 | 1.0" in out
     assert "16.7 ms" in out
     assert math.isnan(res["key_median_ms"])
+
+
+
+def test_first_picture_comes_from_abcap_first(tmp_path):
+    path = tmp_path / "amigent181-first-1.csv"
+    path.write_text("kind,t_ms,step_ms\nfirst,1834.5,41.0\n")
+    res = ab.analyze(ab.read_rows(path))
+    assert res["first_ms"] == 1834.5 and res["first_step_ms"] == 41.0
