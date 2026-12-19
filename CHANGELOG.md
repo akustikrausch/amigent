@@ -3,6 +3,13 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
+## Unreleased
+
+- MorphOS: mouse buttons arrive again. Its input.device says version 50 but has no
+  `IND_ADDEVENT`, so since 1.8.0 every click sent to a MorphOS machine was lost while
+  keys and pointer moves still came through; there amigentd sends the buttons with
+  `IND_WRITEEVENT`, as before 1.8.0.
+
 ## 1.8.0 (2026-12-13)
 
 - Turns: several AI agents, a person at the remote desktop and the person at the
