@@ -187,3 +187,30 @@ def test_feed_stays_online_while_another_client_holds_the_screen(answers, monkey
     while not seen and time.monotonic() < deadline:
         time.sleep(0.05)
     assert seen == [False]  # a screen that stays taken is reported in the end
+
+
+def test_waiting_frame_gets_one_cursor_region_only_for_fast_typing():
+    screen = Amigentd("127.0.0.1", key="")
+    screen.width, screen.height, screen.protocol, screen.planar = 640, 256, 8, True
+    feed = Feed(screen, threading.Lock, InputQueue())
+    p = feed.planner
+    p.rate = 1_500_000
+    key = {"t": "char", "c": "a"}
+    try:
+        p.note_input(key, 1.0)
+        feed._look_quick([key], 1.0)
+        assert not feed.urgent  # no focus yet
+        p.note_tiles([(320, 192, 64, 64, b"")], 1.1)
+        feed._look_quick([{"t": "move"}], 1.2)
+        assert not feed.urgent
+        p.note_input(key, 2.0)
+        feed._look_quick([key], 2.0)
+        assert list(feed.urgent) == [(256, 192, 192, 64)]
+        feed.urgent.clear()
+        p.slow_bus = True
+        p.note_input(key, 3.0)
+        feed._look_quick([key], 3.0)
+        assert not feed.urgent
+    finally:
+        feed._bell_r.close()
+        feed._bell_w.close()

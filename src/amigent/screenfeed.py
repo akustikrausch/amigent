@@ -680,6 +680,11 @@ class Feed:
             # click or a key it goes out at once; behind a move, 25 a second, that would
             # take the Amiga's time from the program, so there it follows the answer.
             self.wait_at_once = self.wait_at_once or not moves
+            # A waiting frame looks near the pointer first. On a fast link give
+            # a known text cursor elsewhere one small head start after typing.
+            if self.planner.quick and self.planner.last_key == now and not self.urgent:
+                boxes = self.planner.priority(self.screen.width, self.screen.height, now)
+                self.urgent.extend(boxes[1:2])
             return
         if not (moves and now - self.looked_near < QUICK_FOLLOW_UP):
             self._urge(now, keys=not moves)
