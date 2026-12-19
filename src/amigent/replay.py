@@ -107,16 +107,20 @@ def _misses(info: dict) -> list[tuple[float, bool]]:
 def _gaps(frames: list[dict], last: float | None, info: dict) -> list[dict]:
     """Where pictures are missing: much longer than usual between two of them."""
     steps = sorted(b["at"] - a["at"] for a, b in zip(frames, frames[1:]))
-    usual = max(_number(info.get("every")) or 0.0, steps[len(steps) // 2] if steps else 0.0, 1.0)
-    limit = max(2.5 * usual, usual + 3)
+    every = _number(info.get("every")) or 0.0
+    observed = max(every, steps[len(steps) // 2] if steps else 0.0, 1.0)
+    misses = _misses(info)
     ends = [f["at"] for f in frames]
     if last and ends and last > ends[-1]:
         ends.append(last)
     out = []
     for a, b in zip(ends, ends[1:]):
-        if b - a <= limit:
+        inside = [answered for at, answered in misses if a < at < b]
+        # With few pictures the gap itself can set the median. Recorded misses
+        # give us independent evidence, so use the watchdog cadence for those.
+        usual = max(every, 1.0) if inside and every else observed
+        if b - a <= max(2.5 * usual, usual + 3):
             continue
-        inside = [answered for at, answered in _misses(info) if a < at < b]
         why = "unknown" if not inside else "no_picture" if all(inside) else "no_answer"
         out.append({"from": a, "to": b, "why": why})
     return out

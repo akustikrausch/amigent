@@ -346,3 +346,22 @@ def test_markers_next_to_each_other_do_not_cover_each_other():
     a.deepStrictEqual(r.spread([10, 12, 50], 100, 15), [10, 25, 50]);
     a.deepStrictEqual(r.spread([98, 99, 100], 100, 15), [70, 85, 100]);
     """)
+
+
+@pytest.mark.parametrize("state, why", [("down", "no_answer"), ("blind", "no_picture")])
+def test_two_pictures_do_not_hide_recorded_misses(state, why):
+    amiga = Amiga()
+    amiga.run(2)
+    amiga.run(12, state)
+    amiga.run(2)
+    where = amiga.record()
+    viewer = Viewer("A1200")
+    viewer.feed.run = lambda: None
+    root, token = viewer.start(0).split("/?t=")
+    try:
+        with urlopen(f"{root}/api/replay?t={token}&id={where.name}", timeout=5) as reply:
+            assert json.load(reply)["gaps"] == [{"from": at(0), "to": at(14), "why": why}]
+    finally:
+        viewer.httpd.shutdown()
+        viewer.httpd.server_close()
+        viewer.enabled = False
