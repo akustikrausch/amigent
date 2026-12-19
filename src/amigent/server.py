@@ -4020,7 +4020,8 @@ def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
     """Capture the Amiga screen, or a region of it to read small text.
 
     Transfers only what changed since the last call, so repeated shots are
-    quick. Colours are exact; amigentd before 1.8.0 reduces graphics card
+    quick. Native-size PNGs preserve captured colours. Large pictures are
+    resized and reduced to 256 colours. amigentd before 1.8.0 reduces graphics card
     screens to 256 (AMIGENT_COLOUR=fast asks for that). All coordinates for the pointer tools
     are screen pixels; use the scale in the reply for reduced images. If the
     same region has not changed since your last shot of it, only a note comes
@@ -4057,7 +4058,7 @@ def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
         _session().last_shot = ((left, top, w, h), _session().last_look, False)
         small, scale = pictures.fit(image)
         if jpeg_quality is None:
-            result = McpImage(data=pictures.png(small), format="png")
+            result = McpImage(data=pictures.png(small, exact=scale == 1.0), format="png")
         else:
             from io import BytesIO
             output = BytesIO()
@@ -4107,7 +4108,7 @@ def amiga_screenshot(x: int = 0, y: int = 0, width: int = 0, height: int = 0,
         note += "\n" + shown
     if slow := _slow_bus_note(region):
         note += "\n" + slow
-    out = [note, McpImage(data=pictures.png(image), format="png")]
+    out = [note, McpImage(data=pictures.png(image, exact=scale == 1.0), format="png")]
     if text:
         try:
             out.append(amiga_screen_text(x=x, y=y, width=width, height=height))
@@ -4158,7 +4159,7 @@ def _shot_behind(target: dict, found: list | None, region: tuple, text: bool) ->
             "Clicks and keys go to the front screen; amiga_screen_front brings this one forward")
     if shown := display_note(found or []):
         note += "\n" + shown
-    out = [note, McpImage(data=pictures.png(image), format="png")]
+    out = [note, McpImage(data=pictures.png(image, exact=scale == 1.0), format="png")]
     if text:
         out.append("no text: amiga_screen_text reads the front screen only")
     return out
@@ -5432,7 +5433,7 @@ def changed_shot() -> list:
         image, scale = pictures.fit(image)
         out.append(f"changed: {w}x{h} at ({x},{y}) of {_session().screen.width}x{_session().screen.height}; "
                    f"screen_x = {x} + image_x * {scale:.3f}, screen_y = {y} + image_y * {scale:.3f}")
-        out.append(McpImage(data=pictures.png(image), format="png"))
+        out.append(McpImage(data=pictures.png(image, exact=scale == 1.0), format="png"))
     if total > len(boxes):
         out.append(f"note: {total - len(boxes)} smaller changed places left out")
     return out
