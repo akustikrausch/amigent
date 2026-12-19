@@ -5,6 +5,26 @@ Versions follow [semver](https://semver.org). The number lives in
 
 ## 1.9.0 (unreleased)
 
+- Remote desktop over a thin line: while someone types or clicks and part of a chipset
+  screen moves by itself, the PC no longer waits on the whole screen, whose answers
+  carried that animation ahead of what the input changed; the sweeps leave it for
+  later, as 1.8.0 did. A pointer that only moves keeps the whole-screen wait, so the
+  animation goes on. Simulated, medians of three runs, before → after (1.8.0): a 68000
+  at 15 KB/s, key on a busy screen 800 → 533 ms (410), eight keys 1118 → 379 ms (451),
+  end of a drag 764 → 254 ms (252); 50 KB/s, key 362 → 75 ms, drag 157 → 45 ms. The
+  price: a window that opens behind the animation is complete later, 1.06 → 1.53 s at
+  15 KB/s (1.8.0: 1.49 s) and 0.44 → 0.53 s at 50 KB/s. Not yet measured on a real Amiga.
+- Remote desktop on a fast line: after a key the text cursor's tiles are looked at
+  first, before the waiting frame. In a simulated LAN a key showed after 26–29 ms
+  instead of 98–127 ms (1.8.0: 46–62).
+- `amiga_screenshot` and its changed places give the AI agent every colour of a
+  picture shown at its own size, instead of reducing a picture of more than 256
+  colours to 256 (the remote desktop was not affected); pictures that have to be
+  made smaller are still reduced.
+- An upload in the remote desktop no longer fails when the line drops while it asks
+  what amigentd can; it goes on, and the file on the Amiga stays as it was meanwhile.
+- Replay of a hang shows the recorded gaps also with only two pictures.
+
 - amigent-monitor: a PISTORM section with the Emu68 version, the Pi model, the
   temperature and whether the Pi is throttled, short of voltage or at its temperature
   limit (now, earlier, no). It only reads, through Emu68's devicetree.resource and

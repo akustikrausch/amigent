@@ -214,6 +214,9 @@ A faster remote desktop
 - Graphics card screens in 15 to 32 bit are compared in the card's own format,
   and only what changed is converted.
 - Update both halves: the new way needs 1.9.0 on the Amiga and on the PC.
+- Over a thin line, what you type or click shows first even while something
+  on the screen moves by itself, as with 1.8.0.
+- Screenshots for the AI agent keep all colours of a graphics card screen.
 
 On a PiStorm
 - amigent-monitor shows the Emu68 version, the Pi model, the temperature
