@@ -262,6 +262,7 @@ class Planner:
         self.pointer = (0, 0)
         self.last_input = 0.0
         self.last_key = 0.0
+        self.last_act = -1e9  # the last input other than a pointer move
         self.focus: dict = {}  # (x, y) of a tile -> (score, when it last answered a key)
         self.animated: dict = {}  # tiles that change on their own: clocks, logs, demos
         self.seen: dict = {}  # tile -> when it last came in changed
@@ -281,6 +282,8 @@ class Planner:
     def note_input(self, op: dict, now: float) -> None:
         self.last_input = now
         kind = op.get("t")
+        if kind not in ("move", "rel"):
+            self.last_act = now  # a key, a click, a wheel: something the person waits to see
         if kind == "move":
             self.pointer = (int(op.get("x", 0)), int(op.get("y", 0)))
         elif kind in ("key", "char", "text", "combo"):
@@ -799,6 +802,14 @@ class Feed:
             return False
         if self.planner.quick:
             return True
+        now = time.monotonic()
+        if (now - self.planner.last_act < ACTIVE
+                and any(now - at < ANIMATED_KEEP for at in self.planner.animated.values())):
+            # Someone types or clicks while something moves by itself: over a thin line its
+            # tiles would go out in every answer ahead of what the input changed. The sweeps
+            # leave those rows for later (sweep_rows), as 1.8.0 did. A pointer that only
+            # moves keeps the whole-screen wait, so the animation goes on meanwhile.
+            return False
         whole = -(-self.screen.width // TILE) * -(-self.screen.height // TILE)
         return (self.screen._planes is not None and bool(whole)
                 and whole * self.planner.avg_tile <= self.planner.rate * WAIT_ALONE)
