@@ -38,9 +38,11 @@ FIRST = ("static BOOL c_ok(", "static BOOL c_fail(", "static BOOL c_fault(", "st
 # FILEWAIT (#70): every DOS call goes through the channel's helper; taken whole,
 # only the processes, signals and the clock are played by the prelude
 FILEWAIT = ("/* ---- file work with a time limit", "static BOOL c_dir(")
-COMMANDS = ("static BOOL c_read(", "static BOOL is_dir(", "static LONG copy_over(",
+COMMANDS = ("static BOOL seek_start(", "static BOOL c_read(", "static BOOL is_dir(", "static LONG copy_over(",
             "static BOOL c_fault_kept(", "static BOOL c_hung_kept(", "static BOOL c_write(",
-            "static BOOL c_checksum(", "static BOOL c_path_cmd(", "static BOOL c_rename(")
+            "static BOOL c_checksum(", "static BOOL c_path_cmd(", "static BOOL c_rename(",
+            "static LONG append_at(", "static BOOL c_append_at(", "static LONG publish_over(",
+            "static LONG publish_file(", "static BOOL c_publish(")
 
 TARGET = "Work:d/target"
 CHUNK = 1024  # as the prelude sets it: pieces of a write
@@ -681,3 +683,39 @@ def test_fuzz_random_faults(fileops):
                                  f"held={case['disk'].held} reborn={bool(case['disk'].reborn)} "
                                  f"cap={case['disk'].cap} writer={case['writer'] and case['writer'][0]}: {e}")
         record("amigentd", "packed write" if op == "packed" else op, "random faults", f"seed {seed}", "ok")
+
+
+@pytest.mark.parametrize("prefix", [0, 123, len(NEW)])
+def test_checked_append_replays_only_the_missing_suffix(fileops, prefix):
+    disk = Disk({TARGET: OLD + NEW[:prefix]})
+    result = run(fileops, disk, "checked", TARGET, NEW.hex(), len(OLD))
+    assert result.ok and result.files[TARGET] == OLD + NEW
+
+
+def test_checked_append_refuses_a_conflicting_prefix(fileops):
+    disk = Disk({TARGET: OLD + b"wrong"})
+    result = run(fileops, disk, "checked", TARGET, NEW.hex(), len(OLD))
+    assert not result.ok and result.files == disk.files
+
+
+@pytest.mark.parametrize("error,source", [(IN_USE, TARGET), (EXISTS, "Work:d/data")])
+def test_publish_copies_over_a_busy_or_recreated_file(fileops, error, source):
+    stage = "Work:d/data"
+    disk = Disk({TARGET: OLD, stage: NEW}, reborn=(TARGET, OTHER))
+    result = run(fileops, disk, "publish", stage, TARGET, faults=[("rename", 1, error, source)])
+    assert result.ok and result.files == {TARGET: NEW}
+
+
+def test_publish_keeps_stage_after_partial_copy(fileops):
+    stage = "Work:d/data"
+    disk = Disk({TARGET: OLD, stage: NEW})
+    result = run(fileops, disk, "publish", stage, TARGET,
+                 faults=[("rename", 1, IN_USE, TARGET), ("write", 2, DISK_FULL, TARGET)])
+    assert not result.ok and result.files[stage] == NEW
+
+
+def test_publish_retains_locked_backup(fileops):
+    stage = "Work:d/data"
+    disk = Disk({TARGET: OLD, stage: NEW})
+    result = run(fileops, disk, "publish", stage, TARGET, faults=[("delete", 1, IN_USE, ".old")])
+    assert result.ok and result.files == {TARGET: NEW, stage + ".old": OLD}

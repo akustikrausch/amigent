@@ -267,23 +267,28 @@ int main(void)
             BOOL w = !strcmp(a, "write") || !strcmp(a, "append") || !strcmp(a, "packed");
 
             ran = TRUE;
-            if (w)
+            BOOL checked = !strcmp(a, "checked");
+            if (w || checked)
                 body = unhex(c ? c : "", &blen);
             strncpy(second.name, b, sizeof(second.name) - 1);
             in = malloc(alen + clen + blen + 1);
             memcpy(in, b, alen);
-            if (!strcmp(a, "rename"))
+            if (!strcmp(a, "rename") || !strcmp(a, "publish"))
                 memcpy(in + alen, c, clen);
             else
                 clen = 0;
-            if (w)
+            if (w || checked)
                 memcpy(in + alen, body, blen);
             l.in = in;
             l.len = alen + clen + blen < cut ? alen + clen + blen : cut;
             if (w)
                 alive = c_write(&l, !strcmp(a, "append"), !strcmp(a, "packed"), alen, blen);
             else if (!strcmp(a, "read"))
-                alive = c_read(&l, alen, c ? strtoul(c, NULL, 10) : 0);
+                alive = c_read(&l, alen, c ? strtoul(c, NULL, 10) : 0, 0xffffffffUL);
+            else if (checked)
+                alive = c_append_at(&l, alen, strtoul(d, NULL, 10), blen, FALSE);
+            else if (!strcmp(a, "publish"))
+                alive = c_publish(&l, alen, clen);
             else if (!strcmp(a, "checksum"))
                 alive = c_path_cmd(&l, CMD_CHECKSUM, alen);
             else if (!strcmp(a, "delete"))
