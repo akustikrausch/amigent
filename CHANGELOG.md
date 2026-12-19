@@ -5,6 +5,21 @@ Versions follow [semver](https://semver.org). The number lives in
 
 ## 1.9.0 (unreleased)
 
+- amigent-monitor: a PISTORM section with the Emu68 version, the Pi model, the
+  temperature and whether the Pi is throttled, short of voltage or at its temperature
+  limit (now, earlier, no). It only reads, through Emu68's devicetree.resource and
+  mailbox.resource, every ten seconds at most, only while the section is on the front
+  screen and never while amigentd measures; "unknown" for what it cannot read, "not
+  found" without Emu68. P stops and resumes the readings, NOPISTORM starts with them off.
+- The diagnosis of a failed TLS handshake (#89) is tested by running it with the error
+  states OpenSSL reports, also with more and longer reasons than its line holds.
+- `scripts/regress.py` checks the verified transfers of #54 on the Amiga (`staged`):
+  a file large enough for the staging folder, replaced once, with its comment and
+  protection kept and nothing left behind.
+- `scripts/ab/`: measures any remote desktop client by the pixels it shows on the PC,
+  against a test picture on the Amiga (update rate, gaps, key to picture, dragging,
+  exact colours, the Amiga's spare CPU).
+
 - The remote desktop is much quicker on a fast line (#84). One request stays open and
   amigentd answers it the moment the picture changes, instead of the PC asking for the
   whole screen every half second (protocol 8, see PROTOCOL.md). On an accelerated A1200 with a
@@ -15,7 +30,8 @@ Versions follow [semver](https://semver.org). The number lives in
   own format, and only tiles that changed are converted. On a fast line changes are
   packed lightly. While another program wants the CPU, looking and packing keep to
   two fifths of it.
-- Watching a slow Amiga costs it far less (#84). On a 7 MHz 68000 a text file that takes
+- Watching a slow Amiga costs it far less (#84). On a 7 MHz 68000 (an emulator at that
+  speed; not yet on a real A500) a text file that takes
   2.7 s alone took 45 s while somebody watched and moved the pointer; now it takes 5 s.
   Starting a command meanwhile took 27 s, now 1.5 s. Packing a tile of a
   chipset screen is in assembler and about seven times as fast, scrolling is recognised,

@@ -121,8 +121,11 @@ wait after you used the Amiga's mouse or keyboard, default 3), CX_PRIORITY=<n>.
 amigent-monitor opens a window that shows, line by line, what the agent
 does on this Amiga: the tools it calls, commands, files, clicks and keys,
 next to the data rates and totals. Tool types: NAME=<your name> for the
-greeting, WIDTH, HEIGHT, LEFT, TOP, FONT, SIZE. The window can be sized
-and zoomed. Esc or the close gadget ends it, C clears the log.
+greeting, WIDTH, HEIGHT, LEFT, TOP, FONT, SIZE, NOPISTORM. The window can
+be sized and zoomed. Esc or the close gadget ends it, C clears the log.
+On a PiStorm with Emu68 it also shows the Emu68 version, the Pi model, the
+temperature and whether the Pi is throttled, every ten seconds, and
+"unknown" for what it cannot read; P stops and resumes these readings.
 
 amigent-status shows a small window with amigentd's state, its
 connections and whose turn it is, refreshed every 2 seconds; its button
@@ -206,10 +209,16 @@ A faster remote desktop
   picture changes about eight times as often as with 1.8.0 while text
   scrolls, and a new window is complete in half the time.
 - A plain 68000 at 7 MHz has much more time for its programs while you watch:
-  a text that took 45 s to run through a window with 1.8.0 takes 5 s.
+  a text that took 45 s to run through a window with 1.8.0 takes 5 s
+  (measured in an emulator at that speed).
 - Graphics card screens in 15 to 32 bit are compared in the card's own format,
   and only what changed is converted.
 - Update both halves: the new way needs 1.9.0 on the Amiga and on the PC.
+
+On a PiStorm
+- amigent-monitor shows the Emu68 version, the Pi model, the temperature
+  and whether the Pi is throttled, read only and every ten seconds; what it
+  cannot read it shows as "unknown". P or NOPISTORM stops it.
 
 When the Amiga hangs
 - The remote desktop plays the last pictures before a hang on a timeline, with
@@ -456,11 +465,21 @@ the tools it calls, commands, files, clicks and keys, next to the data
 rates, totals and free memory.
 
 Tool types: NAME=<your name> for the greeting, WIDTH, HEIGHT, LEFT, TOP,
-FONT, SIZE. The window can be sized and zoomed. Esc or the close gadget
-ends it, C clears the log.
+FONT, SIZE, NOPISTORM. The window can be sized and zoomed. Esc or the
+close gadget ends it, C clears the log, P stops or resumes the PiStorm
+readings.
+
+@{b}PiStorm@{ub}
+On a PiStorm with Emu68 the side panel shows the Emu68 version, the Pi
+model, the temperature, and whether the Pi is throttled, short of voltage
+or at its temperature limit: now, earlier (since power on) or no. It only
+reads, through Emu68's devicetree.resource and mailbox.resource. Without
+mailbox.resource temperature and throttling say "unknown"; without Emu68
+the section says "not found". It reads every ten seconds at most, only
+while the section is on the front screen, and not with NOPISTORM.
 
 While the agent measures how windows move, the monitor stays still, so
-it doesn't spoil the measurement.
+it doesn't spoil the measurement; the PiStorm readings wait as well.
 """),
     ("STATUS", "amigent-status", """
 A small window with amigentd's state, its connections and whose turn
@@ -516,6 +535,8 @@ programs on the Amiga.
 - Every encrypted connection is set up in its own process.
 - When an encrypted connection fails, the reason is in the monitor
   window and in T:amigent-tls.err.
+- amigent-monitor shows the PiStorm: Emu68 version, Pi model,
+  temperature and throttling (see @{"amigent-monitor" link MONITOR}).
 
 All tools are listed in the guide on the project page.
 """),

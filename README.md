@@ -181,8 +181,8 @@ feel quick, for the AI agent and for you at the mouse:
   it the moment the picture changes.
 - **The Amiga keeps its time.** While nothing happens, watching the screen takes
   little of the CPU, and while a program is at work Amigent leaves it the larger share.
-  On a 7 MHz 68000 a text that takes 2.7 s to run through a window takes 5 s while you
-  watch and move the mouse; with 1.8.0 it took 45 s.
+  On a 7 MHz 68000 (an emulator running at that speed) a text that takes 2.7 s to run
+  through a window takes 5 s while you watch and move the mouse; with 1.8.0 it took 45 s.
 - **Files go in one go.** Whole folders travel in a single stream, and files
   that are already there stay where they are.
 - **Text where text is enough.** The AI agent reads what programs write on
@@ -233,7 +233,10 @@ Both halves have to be 1.9.0 for this. All numbers, how they were taken and how 
   selector, connection status and controls to rename or manage each machine.
   One MCP server can control them all: name the targets in your request.
 - **Watching from the Amiga?** `amigent-monitor` in the Amigent folder opens a
-  window there that lists, line by line, what the agent is doing.
+  window there that lists, line by line, what the agent is doing. On a PiStorm
+  with Emu68 its side panel also shows the Emu68 version, the Pi model, the
+  temperature and whether the Pi is throttled, read every ten seconds; what it
+  cannot read it shows as "unknown". P stops and resumes these readings.
 - **Several agents, one Amiga?** They take turns. Looking is always free; for an
   install or a test run an agent takes a turn, the others wait in line and are
   told who has the Amiga and why. You go first: the agents hold back while you

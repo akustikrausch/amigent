@@ -1284,6 +1284,17 @@ types: `NAME` (for the greeting), `WIDTH`, `HEIGHT`, `LEFT`, `TOP`, `FONT`, `SIZ
 to a compact size; below 56 columns the side panel gives way to the log. Esc
 or the close gadget ends it, C clears the log.
 
+On a PiStorm with Emu68 the side panel has a PISTORM section: the Emu68
+version, the Pi model, the temperature, and whether the Pi is throttled, has
+too little voltage or is at its temperature limit, each as *now*, *earlier*
+(since power on) or *no*. It reads only, through Emu68's `devicetree.resource`
+and, for temperature and throttling, `mailbox.resource`; without that resource
+those rows say *unknown*. On an Amiga without Emu68 the section says *not
+found*. The readings come every ten seconds at most, only while the section is
+on a screen in front, never while `amigentd` measures (`amiga_quiet_monitor`
+and its benchmarks keep the monitor still), and not at all after the key P
+(again P to resume) or with the switch `NOPISTORM` (tool type or Shell).
+
 ## Security
 
 - `amigentd` asks every connection for a key. `amigent-setup` makes one per
