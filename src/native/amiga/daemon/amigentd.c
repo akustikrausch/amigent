@@ -525,11 +525,18 @@ static void write_event(struct InputEvent *ev)
 /* Buttons go through IND_ADDEVENT where input.device has it (V47, OS 3.2):
  * only then it keeps the button state as if the mouse had pressed it, and
  * PeekQualifier() tells programs that ask (Directory Opus and MagicMenu tell a
- * held right button from a short click that way). Keys stay on WRITEEVENT, as
+ * held right button from a short click that way). Not on MorphOS, whose
+ * input.device has a higher version but no ADDEVENT. Keys stay on WRITEEVENT, as
  * ADDEVENT would repeat a held key by itself. */
 static void write_button_event(struct InputEvent *ev)
 {
-    if (input_io->io_Device->dd_Library.lib_Version < 47) {
+    /* MorphOS' input.device says 50 but has no ADDEVENT: there the buttons
+     * were lost while keys and moves arrived. */
+    static BYTE morphos = -1;
+
+    if (morphos < 0)
+        morphos = FindResident("MorphOS") != NULL;
+    if (input_io->io_Device->dd_Library.lib_Version < 47 || morphos) {
         write_event(ev);
         return;
     }
