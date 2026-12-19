@@ -343,6 +343,41 @@ class Run:
         assert "moved.bin" not in self.s.amiga_list(DIR)
         return f"150 KB there in {put:.1f} s ({150 / max(put, 0.01):.0f} KB/s) and back the same"
 
+    def staged(self):
+        """#54: a file of STAGE_FROM or more goes through a staging folder, is checked and
+        only then replaces the target; comment and protection stay, nothing is left over."""
+        from amigent import files, transfer
+        ch = self.s._with_ctl(lambda: files.channel_of(self.session.ctl))
+        if not transfer.can_stage(ch):
+            return "skip: amigentd without publish, appendat and readrange (before 1.9.0)"
+        target = f"{DIR}/staged.bin"
+        rnd = random.Random(54)
+        first = rnd.randbytes(files.STAGE_FROM + 344_000)
+        second = first[:300_000] + rnd.randbytes(len(first) - 300_000)
+        self.s.amiga_mkdir(DIR)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, back = Path(tmp) / "staged.bin", Path(tmp) / "back.bin"
+            took = []
+            for n, data in enumerate((first, second)):
+                src.write_bytes(data)
+                start = time.monotonic()
+                said = self.s.amiga_put(str(src), target)
+                took.append(time.monotonic() - start)
+                assert "copied 1 file(s)" in said, said
+                self.s.amiga_get(target, str(back))
+                assert back.read_bytes() == data, f"upload {n + 1} came back different"
+                if n == 0:  # what the replacement must keep
+                    out = self.s.amiga_exec(f'FileNote "{target}" "regress 54"\nProtect "{target}" +s ADD')
+                    assert out.startswith("rc=0"), out
+        listing = self.s.amiga_exec(f'List "{target}"')
+        assert "regress 54" in listing and "s" in listing.split("staged.bin", 1)[1].split()[1], listing
+        left = self.s.amiga_list(DIR)
+        assert "ag-" not in left and "staged.bin.old" not in left, left
+        self.s.amiga_delete(target)
+        kb = len(first) // 1024
+        return (f"{kb} KB staged and checked in {took[0]:.1f} s, replaced in {took[1]:.1f} s; "
+                "same bytes back, comment and protection kept, no staging folder left")
+
     def screen(self):
         shot = self.s.amiga_screenshot()
         assert len(shot) == 2 and shot[1].data[:4] == b"\x89PNG", shot[0]
@@ -777,7 +812,7 @@ class Run:
 
 
 ORDER = ["status", "version", "exec", "missing_volume", "job", "live_output", "loaded", "memory",
-         "journal", "tasks", "trace", "probes", "state", "gurus", "screen_diff", "emulator", "files", "screen", "open_shell",
+         "journal", "tasks", "trace", "probes", "state", "gurus", "screen_diff", "emulator", "files", "staged", "screen", "open_shell",
          "drag_measure", "typing", "ui", "hold", "arexx", "screen_text", "monitor_text", "wait", "steps", "packing", "tree",
          "install_undo", "debug", "clipboard", "notes", "aminet", "pause", "takeover", "tls", "pointer",
          "close_shell"]
