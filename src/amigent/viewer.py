@@ -1311,9 +1311,6 @@ class Viewer:
     def _staged(self, path, data, crc, job, paced, advance, started) -> bool:
         """A big file through amigentd's staging folder, checked before it replaces
         the old one (amigentd with "publish"). False: this amigentd can't, go as before."""
-        ch = self._ctl(lambda: files.channel_of(self.ctl))
-        if ch is None or not self._ctl(lambda: transfer.can_stage(ch)):
-            return False
         sent = [0]
 
         def progress(done):
@@ -1323,11 +1320,14 @@ class Viewer:
             self.event("upload", state="sending", done=done, **job)
 
         try:
+            ch = self._ctl(lambda: files.channel_of(self.ctl))
+            if ch is None or not self._ctl(lambda: transfer.can_stage(ch)):
+                return False
             warning = transfer.send(ch, io.BytesIO(data), path, len(data), crc, progress, paced)
             self.event("upload", state="done", done=len(data), warning=warning, **job)
             if started is not None and time.monotonic() - started >= LONG_COPY:
                 self._notice("copy", f"{path} copied")
-        except (AmigaError, OSError) as e:
+        except (AmigaError, OSError, EOFError) as e:
             self.event("upload", state="failed", error=str(e), **job)
             if started is not None and time.monotonic() - started >= LONG_COPY:
                 self._notice("copy", f"copying {path} failed: {e}")
