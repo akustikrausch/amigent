@@ -5,12 +5,14 @@
  * as a graph, totals, how much the agent did, free memory.
  *
  *   amigent-monitor [LEFT <n>] [TOP <n>] [WIDTH <n>] [HEIGHT <n>]
- *                   [NAME <your name>] [FONT <name>] [SIZE <n>]
+ *                   [NAME <your name>] [FONT <name>] [SIZE <n>] [NOPISTORM]
  *
  * amigentd sends its lines to the public port "Amigent.monitor" while it is
  * open, and once a second its byte counters; nothing goes out while no monitor
  * runs. The window never takes the input focus, so what the agent types still
- * goes where it should. Esc or the close gadget ends it, C clears the log.
+ * goes where it should. Esc or the close gadget ends it, C clears the log,
+ * P stops or resumes the PiStorm readings (see "PiStorm" below; NOPISTORM
+ * starts with them stopped).
  * From Workbench the same come as tool types.
  *
  * OS 2.04 and up, any screen: with 16 colours or more on OS 3 it takes its own
@@ -50,7 +52,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-const char version[] = "$VER: amigent-monitor 1.5.0 (21.11.2026)";
+const char version[] = "$VER: amigent-monitor 1.9.0 (20.12.2026)";
 
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
@@ -81,6 +83,7 @@ struct line {
 static LONG opt_left = -1, opt_top = -1, opt_w = 760, opt_h = 480, opt_size = 8;
 static char opt_name[48] = "";  /* who watches: the greeting */
 static char opt_font[48] = "topaz.font";
+static BOOL opt_nopi;  /* NOPISTORM: no readings from the Pi */
 
 /* ---- pens -------------------------------------------------------------- */
 
@@ -594,6 +597,21 @@ static LONG row(LONG y, const char *label, const char *value, LONG fg)
     return y + fh;
 }
 
+/* row(), the value cut to what fits instead of left out. */
+static LONG row_cut(LONG y, const char *label, const char *value, LONG fg)
+{
+    char buf[64];
+    LONG cols = (side_w - 12) / fw, room = cols - (LONG)strlen(label) - 1;
+
+    if (room < 1)
+        return row(y, label, "", fg);
+    strncpy(buf, value, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = 0;
+    if ((LONG)strlen(buf) > room && room < (LONG)sizeof(buf))
+        buf[room] = 0;
+    return row(y, label, buf, fg);
+}
+
 /* A section's title; when the section (need pixels below the title) has no
  * room, neither it nor anything after it is drawn. */
 static LONG title(LONG y, const char *text, LONG need)
@@ -645,12 +663,187 @@ static LONG graph(LONG y, const UWORD *v, LONG fg, const char *label)
     return y + gh + 3;
 }
 
+/* ---- PiStorm (1.9.0) ----------------------------------------------------- */
+
+/* What the Raspberry Pi under Emu68 reports, read only, through documented
+ * interfaces and nothing else: Emu68's devicetree.resource (the /emu68 node
+ * with its version, the board's /model) and, where Emu68 offers it,
+ * mailbox.resource for two firmware property tags that only read: the SoC
+ * temperature (0x00030006) and under-voltage and throttling (0x00030046).
+ * No control register, no mailbox register, nothing written anywhere.
+ * Without mailbox.resource temperature and throttling stay "unknown".
+ *
+ * Slowly: every PI_EVERY seconds at most, only while the section is drawn and
+ * the window's screen is in front, never while amigentd measures (it sends Q
+ * then, as for its benchmarks), not with NOPISTORM, and not after P until P
+ * again. Built with vbcc only; other builds say so in the section. */
+#define PI_EVERY 10
+
+#ifdef __VBCC__
+#define PI_BUILT 1
+APTR __DT_OpenKey(__reg("a6") APTR, __reg("a0") const char *name) = "\tjsr\t-6(a6)";
+void __DT_CloseKey(__reg("a6") APTR, __reg("a0") APTR key) = "\tjsr\t-12(a6)";
+APTR __DT_FindProperty(__reg("a6") APTR, __reg("a0") APTR key, __reg("a1") const char *name) = "\tjsr\t-24(a6)";
+ULONG __DT_GetPropLen(__reg("a6") APTR, __reg("a0") APTR prop) = "\tjsr\t-36(a6)";
+APTR __DT_GetPropValue(__reg("a6") APTR, __reg("a0") APTR prop) = "\tjsr\t-48(a6)";
+void __MB_RawCommand(__reg("a6") APTR, __reg("a0") ULONG *command) = "\tjsr\t-6(a6)";
+#else
+#define PI_BUILT 0
+#endif
+
+#define PI_UNKNOWN (-1L)
+
+static struct {
+    BOOL looked;      /* read at least once */
+    BOOL emu68;       /* devicetree.resource with an /emu68 node */
+    BOOL mailbox;     /* mailbox.resource is there */
+    BOOL paused;      /* P or NOPISTORM */
+    BOOL shown;       /* the section was drawn last time */
+    char version[24]; /* "1.0.4", empty: unknown */
+    char model[48];   /* "4 Model B Rev 1.5", empty: unknown */
+    LONG temp;        /* millidegrees Celsius, or PI_UNKNOWN */
+    LONG flags;       /* the throttling bits, or PI_UNKNOWN */
+    ULONG at;         /* seconds_now() of the last reading */
+} pi = {FALSE, FALSE, FALSE, FALSE, FALSE, "", "", PI_UNKNOWN, PI_UNKNOWN, 0};
+
+#if PI_BUILT
+static const void *pi_prop(APTR dt, const char *key, const char *name, ULONG *len)
+{
+    APTR k, p;
+    const void *v = NULL;
+
+    *len = 0;
+    if (!(k = __DT_OpenKey(dt, key)))
+        return NULL;
+    if ((p = __DT_FindProperty(dt, k, name))) {
+        v = __DT_GetPropValue(dt, p);
+        *len = __DT_GetPropLen(dt, p);
+    }
+    __DT_CloseKey(dt, k);
+    return v;
+}
+
+/* One firmware tag that reads a value: word which of the answer, or FALSE. */
+static BOOL pi_tag(APTR mb, ULONG tag, ULONG id, LONG which, ULONG *out)
+{
+    /* in the Pi's own memory, sixteen-byte aligned, as the firmware wants it */
+    ULONG *raw = AllocMem(64, MEMF_FAST | MEMF_PUBLIC | MEMF_CLEAR), *m;
+    BOOL ok;
+
+    if (!raw)
+        return FALSE;
+    m = (ULONG *)(((ULONG)raw + 15) & ~15UL);
+    m[0] = 32;
+    m[2] = tag;
+    m[3] = 8;
+    m[5] = id;
+    __MB_RawCommand(mb, m);
+    ok = m[1] == 0x80000000UL && (m[4] & 0x80000000UL);
+    if (ok)
+        *out = m[5 + which];
+    FreeMem(raw, 64);
+    return ok;
+}
+#endif
+
+static void pi_text(char *out, LONG size, const UBYTE *v, ULONG len)
+{
+    LONG n = 0;
+
+    while (len && !v[len - 1])
+        len--;
+    if (len >= 13 && !strncmp((const char *)v, "Raspberry Pi ", 13)) {  /* the section says Pi */
+        v += 13;
+        len -= 13;
+    }
+    for (; len && n < size - 1; v++, len--)
+        out[n++] = *v < ' ' ? ' ' : *v;
+    out[n] = 0;
+}
+
+static void pi_read(void)
+{
+#if PI_BUILT
+    APTR dt, mb;
+    const ULONG *ver;
+    const UBYTE *v;
+    ULONG len, value;
+    char *p;
+
+    pi.looked = TRUE;
+    pi.at = seconds_now();
+    pi.emu68 = pi.mailbox = FALSE;
+    pi.version[0] = pi.model[0] = 0;
+    pi.temp = pi.flags = PI_UNKNOWN;
+    if (!(dt = OpenResource("devicetree.resource")))
+        return;
+    if (!(v = pi_prop(dt, "/emu68", "idstring", &len)) || !len)
+        return;  /* a device tree, but not Emu68's */
+    pi.emu68 = TRUE;
+    if ((ver = pi_prop(dt, "/emu68", "version", &len)) && len >= 12) {
+        p = put_dec(pi.version, ver[0]);
+        *p++ = '.';
+        p = put_dec(p, ver[1]);
+        *p++ = '.';
+        put_dec(p, ver[2]);
+    }
+    if ((v = pi_prop(dt, "/", "model", &len)) && len)
+        pi_text(pi.model, sizeof(pi.model), v, len);
+    if (!(mb = OpenResource("mailbox.resource")))
+        return;
+    pi.mailbox = TRUE;
+    if (pi_tag(mb, 0x00030006, 0, 1, &value))
+        pi.temp = (LONG)value;
+    if (pi_tag(mb, 0x00030046, 0, 0, &value))
+        pi.flags = (LONG)(value & 0x000F000FUL);
+#endif
+}
+
+/* Bit now (0..3) and the same since power on (16..19): now, earlier or no. */
+static const char *pi_flag(LONG flags, LONG bit, LONG *fg)
+{
+    if (flags == PI_UNKNOWN) {
+        *fg = yellow;
+        return "unknown";
+    }
+    if (flags & (1L << bit)) {
+        *fg = red;
+        return "now";
+    }
+    if (flags & (1L << (bit + 16))) {
+        *fg = yellow;
+        return "earlier";
+    }
+    *fg = green;
+    return "no";
+}
+
+/* The ARM clock capped (bit 1) or throttled (bit 2), now or since power on. */
+static const char *pi_throttled(LONG flags, LONG *fg)
+{
+    if (flags == PI_UNKNOWN) {
+        *fg = yellow;
+        return "unknown";
+    }
+    if (flags & 6) {
+        *fg = red;
+        return "now";
+    }
+    if (flags & 0x60000L) {
+        *fg = yellow;
+        return "earlier";
+    }
+    *fg = green;
+    return "no";
+}
+
 static void draw_side(void)
 {
     char buf[40];
     LONG y = log_y - 3, i;
     ULONG now = seconds_now(), sum = 0;
 
+    pi.shown = FALSE;  /* until the section is drawn below */
     if (!side_w)  /* too narrow for the panel */
         return;
     damaged(side_x, log_y - 4, side_x + side_w - 1, side_end + 1);
@@ -684,6 +877,45 @@ static void draw_side(void)
     put_bytes(buf, st.peak_out);
     strcat(buf, "/s");
     y = row(y, "fastest out", buf, mid);
+
+    y = title(y, "PISTORM", 2 * fh);
+    pi.shown = y < side_end;
+    if (pi.shown) {
+        LONG fg;
+
+        if (!PI_BUILT)
+            y = row(y, "readings", "not in this build", gray);
+        else if (pi.paused)
+            y = row(y, "readings", opt_nopi ? "off" : "paused (P)", gray);
+        else if (!pi.looked)
+            y = row(y, "readings", "soon", gray);
+        else if (!pi.emu68)
+            y = row(y, "Emu68", "not found", gray);
+        else {
+            y = row_cut(y, "Emu68", pi.version[0] ? pi.version : "unknown", pi.version[0] ? bright : yellow);
+            y = row_cut(y, "Pi", pi.model[0] ? pi.model : "unknown", pi.model[0] ? bright : yellow);
+            if (pi.temp == PI_UNKNOWN)
+                y = row(y, "temperature", "unknown", yellow);
+            else {
+                char *p = put_dec(buf, (ULONG)pi.temp / 1000);
+                *p++ = '.';
+                p = put_dec(p, (ULONG)pi.temp % 1000 / 100);
+                strcpy(p, " C");
+                y = row(y, "temperature", buf, pi.temp >= 80000 ? red : pi.temp >= 70000 ? yellow : green);
+            }
+            {
+                const char *t = pi_throttled(pi.flags, &fg);  /* fg is set here, before row() */
+
+                y = row(y, "throttled", t, fg);
+                t = pi_flag(pi.flags, 0, &fg);
+                y = row(y, "under-voltage", t, fg);
+                t = pi_flag(pi.flags, 3, &fg);
+                y = row(y, "temp limit", t, fg);
+            }
+            if (!pi.mailbox)
+                y = row(y, "why unknown", "no mailbox.res", gray);
+        }
+    }
 
     y = title(y, "AGENT", 7 * fh);
     for (i = 0; i < HISTORY; i++)
@@ -850,6 +1082,8 @@ static void tool_types(struct WBStartup *wb)
             strncpy(opt_name, v, sizeof(opt_name) - 1);
         if ((v = FindToolType(types, "FONT")))
             strncpy(opt_font, v, sizeof(opt_font) - 1);
+        if (FindToolType(types, "NOPISTORM"))
+            opt_nopi = TRUE;
         FreeDiskObject(dob);
     }
     CurrentDir(old);
@@ -858,8 +1092,8 @@ static void tool_types(struct WBStartup *wb)
 
 static BOOL shell_args(void)
 {
-    LONG a[7] = {0};
-    struct RDArgs *rd = ReadArgs("LEFT/K/N,TOP/K/N,WIDTH/K/N,HEIGHT/K/N,NAME/K,FONT/K,SIZE/K/N", a, NULL);
+    LONG a[8] = {0};
+    struct RDArgs *rd = ReadArgs("LEFT/K/N,TOP/K/N,WIDTH/K/N,HEIGHT/K/N,NAME/K,FONT/K,SIZE/K/N,NOPISTORM/S", a, NULL);
 
     if (!rd) {
         PrintFault(IoErr(), "amigent-monitor");
@@ -872,6 +1106,7 @@ static BOOL shell_args(void)
     if (a[4]) strncpy(opt_name, (char *)a[4], sizeof(opt_name) - 1);
     if (a[5]) strncpy(opt_font, (char *)a[5], sizeof(opt_font) - 1);
     if (a[6]) opt_size = *(LONG *)a[6];
+    opt_nopi = a[7] != 0;
     FreeArgs(rd);
     return TRUE;
 }
@@ -994,6 +1229,7 @@ int main(int argc, char **argv)
     scr = NULL;
     SetFont(win->RPort, font);
     st.started = seconds_now();
+    pi.paused = opt_nopi;
     add_line('S', "monitor up, listening on " MON_PORT);
     {
         char hello[80];
@@ -1032,6 +1268,9 @@ int main(int argc, char **argv)
             else if (cls == IDCMP_VANILLAKEY && (code == 'c' || code == 'C')) {
                 nlines = 0;
                 changed = TRUE;
+            } else if (cls == IDCMP_VANILLAKEY && (code == 'p' || code == 'P')) {
+                pi.paused = !pi.paused;
+                changed = TRUE;
             } else if (cls == IDCMP_NEWSIZE) {
                 keep_on_screen();  /* the size itself is picked up below */
                 full = TRUE;
@@ -1054,6 +1293,13 @@ int main(int argc, char **argv)
                 full = TRUE;
             else
                 continue;
+        }
+        /* The Pi is asked slowly, before the layer is locked, and only where
+         * someone can see the answer: see "PiStorm". */
+        if (!pi.paused && pi.shown && win->WScreen == IntuitionBase->FirstScreen &&
+            (!pi.looked || seconds_now() - pi.at >= PI_EVERY)) {
+            pi_read();
+            changed = TRUE;
         }
         /* Only with something to draw is the layer locked, and seldom: the
          * side panel once a second, the cursor blinks slowly. Everything is
