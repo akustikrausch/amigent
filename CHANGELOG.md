@@ -5,6 +5,16 @@ Versions follow [semver](https://semver.org). The number lives in
 
 ## 1.9.0 (unreleased)
 
+- amigentd: its screen text no longer slows down a program that paints its window
+  into one off-screen bitmap with many labels and then copies it (#93). Every Text,
+  RectFill and blit looked through all text kept for that bitmap; on a 14 MHz 68020
+  one repaint took 35–40 s instead of about 1.5 s (as reported, with 1.8.0). The text
+  is now kept by bands of 16 rows, and only the bands a call touches are looked at;
+  a bitmap or layer without text is passed over at once. In a simulation of such a
+  paint with 640 labels the work per drawing call went from about 800 list steps to
+  about 55 and no longer grows with the number of labels; every label still reads
+  with its newest value (#41). Not yet measured on a real Amiga.
+  `tests/native/amiga/paint-test` and the regression check `paint` repeat it there.
 - Remote desktop over a thin line: while someone types or clicks and part of a chipset
   screen moves by itself, the PC no longer waits on the whole screen, whose answers
   carried that animation ahead of what the input changed; the sweeps leave it for

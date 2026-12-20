@@ -8967,9 +8967,16 @@ static void unhook_all(void)
  * its own (alone in its Layer_Info), is kept per bitmap in bitmap coordinates
  * (TXF_OFF, at most a quarter of the store). A ClipBlit or BltBitMapRastPort
  * from there into a window copies it along, so programs that draw into a
- * bitmap and copy it to their window against flicker can be read too. */
+ * bitmap and copy it to their window against flicker can be read too.
+ *
+ * The runs are hashed by layer and by band of 16 rows, so a call looks only at
+ * the runs near the rows it draws: a program painting a thousand labels into
+ * one bitmap no longer walks all of them on every Text and RectFill (#93).
+ * tx_cnt counts runs per layer hash, so a layer without text (a picture, a
+ * font engine's glyphs) is passed over without a walk. */
 #define TX_LEN 40
-#define TX_BUCKETS 64
+#define TX_BUCKETS 128
+#define TX_BAND 4
 #define TXF_OFF 1  /* layer is a struct BitMap: drawn off-screen */
 #define TXF_NEW 2  /* just copied by a blit; tx_clear leaves it */
 #define TX_OLD 64
@@ -8984,11 +8991,30 @@ struct tx {
 };
 
 static struct tx *tx_pool, *tx_free, *tx_head[TX_BUCKETS];
-static LONG tx_size, tx_off;
+static LONG tx_size, tx_off, tx_tall = 1;  /* tx_tall: the highest run so far */
+static UWORD *tx_cnt;  /* runs per layer hash, tx_size slots */
 static ULONG tx_used, tx_evicted, tx_since, tx_gen;
 static struct Window *tx_old[TX_OLD];  /* open before recording started */
 
-#define TX_BUCKET(l) ((((ULONG)(l)) >> 6) & (TX_BUCKETS - 1))
+#define TX_ROW(y) (((LONG)(y) + 32768) >> TX_BAND)
+#define TX_KEY(l, y) (((((ULONG)(l)) >> 6) + (ULONG)TX_ROW(y)) & (TX_BUCKETS - 1))
+#define TX_OWN(l) (tx_cnt[((((ULONG)(l)) >> 3) ^ (((ULONG)(l)) >> 13)) & (tx_size - 1)])
+#define TX_ALL(k) for (k = 0; k < TX_BUCKETS; k++)
+
+/* The buckets that can hold runs of ly meeting rows y0..y1: those whose top
+ * lies in y0 - tx_tall + 1..y1. Bucket i of n is (*first + i) & mask. */
+static LONG tx_span(APTR ly, LONG y0, LONG y1, LONG *first)
+{
+    LONG a = TX_ROW(y0 - tx_tall + 1), b = TX_ROW(y1);
+
+    *first = (LONG)TX_KEY(ly, y0 - tx_tall + 1);
+    if (b < a)
+        return 0;
+    return b - a + 1 < TX_BUCKETS ? b - a + 1 : TX_BUCKETS;
+}
+
+#define TX_EACH(i, n, first) for (i = 0; i < n; i++)
+#define TX_AT(i, first) (&tx_head[((first) + (i)) & (TX_BUCKETS - 1)])
 
 static void tx_drop(struct tx **at)
 {
@@ -8998,13 +9024,14 @@ static void tx_drop(struct tx **at)
     e->next = tx_free;
     tx_free = e;
     tx_used--;
+    TX_OWN(e->layer)--;
     if (e->flags & TXF_OFF)
         tx_off--;
 }
 
 static void tx_remove(struct tx *e)
 {
-    struct tx **at = &tx_head[TX_BUCKET(e->layer)];
+    struct tx **at = &tx_head[TX_KEY(e->layer, e->y)];
 
     while (*at && *at != e)
         at = &(*at)->next;
@@ -9012,13 +9039,17 @@ static void tx_remove(struct tx *e)
         tx_drop(at);
 }
 
-/* A free entry at the end of the layer's bucket; full, the oldest goes if
- * evict is set (not while a caller walks a bucket). Off-screen text has a
- * quarter of the store: beyond, older off-screen text makes room. */
-static struct tx *tx_new(APTR ly, UBYTE flags, BOOL evict)
+/* A free entry at the end of the bucket of ly's row y (the caller sets e->y
+ * to it); full, the oldest goes if evict is set (not while a caller walks a
+ * bucket). Off-screen text has a quarter of the store: beyond, older
+ * off-screen text makes room. */
+static struct tx *tx_new(APTR ly, LONG y, UBYTE flags, BOOL evict)
 {
     struct tx **at, *e;
-    LONG b = TX_BUCKET(ly), k;
+    LONG b, k;
+
+    y = (WORD)y;  /* as e->y keeps it */
+    b = TX_KEY(ly, y);
 
     if ((flags & TXF_OFF) && tx_off >= tx_size / 4) {
         if (!evict)
@@ -9048,7 +9079,9 @@ static struct tx *tx_new(APTR ly, UBYTE flags, BOOL evict)
     tx_used++;
     e->next = NULL;
     e->layer = ly;
+    e->y = y;
     e->flags = flags;
+    TX_OWN(ly)++;
     if (flags & TXF_OFF)
         tx_off++;
     for (at = &tx_head[b]; *at; at = &(*at)->next)
@@ -9077,7 +9110,7 @@ static void tx_cut(struct tx *e, LONG from, LONG to)
 
     for (i = to; i < e->len && e->s[i] == ' '; i++)
         ;
-    if (i < e->len && (r = tx_new(e->layer, e->flags & TXF_OFF, FALSE))) {
+    if (i < e->len && (r = tx_new(e->layer, e->y, e->flags & TXF_OFF, FALSE))) {
         r->cw = e->cw;
         r->y = e->y;
         r->h = e->h;
@@ -9094,9 +9127,13 @@ static void tx_cut(struct tx *e, LONG from, LONG to)
  * that covers less than half of a run's height leaves it: an underline. */
 static void tx_clear(APTR ly, LONG x0, LONG y0, LONG x1, LONG y1)
 {
-    struct tx **at = &tx_head[TX_BUCKET(ly)], *e;
+    struct tx **at, *e;
+    LONG i, first, n = tx_span(ly, y0, y1, &first);
 
-    while ((e = *at)) {
+    if (!TX_OWN(ly))
+        return;
+    TX_EACH(i, n, first)
+    for (at = TX_AT(i, first); (e = *at);) {
         LONG top, bottom;
 
         if (e->layer != ly || (e->flags & TXF_NEW)) {
@@ -9130,13 +9167,14 @@ static void tx_clear(APTR ly, LONG x0, LONG y0, LONG x1, LONG y1)
     }
 }
 
-/* Fixed width runs that straddle column x are split there. */
-static void tx_split(APTR ly, LONG x)
+/* Fixed width runs within rows y0..y1 that straddle column x are split there. */
+static void tx_split(APTR ly, LONG x, LONG y0, LONG y1)
 {
     struct tx *e;
-    LONG k;
+    LONG k, i, first, n = tx_span(ly, y0, y1, &first);
 
-    for (e = tx_head[TX_BUCKET(ly)]; e; e = e->next)
+    TX_EACH(i, n, first)
+    for (e = *TX_AT(i, first); e; e = e->next)
         if (e->layer == ly && e->cw && e->x < x && x < e->x + e->w) {
             k = (x - e->x + e->cw / 2) / e->cw;
             if (k > 0 && k < e->len)
@@ -9146,9 +9184,13 @@ static void tx_split(APTR ly, LONG x)
 
 static void tx_layer_gone(APTR ly)
 {
-    struct tx **at = &tx_head[TX_BUCKET(ly)];
+    struct tx **at;
+    LONG k;
 
-    while (*at)
+    if (!TX_OWN(ly))
+        return;  /* nothing of it kept, or only of another layer with its hash */
+    TX_ALL(k)
+    for (at = &tx_head[k]; *at;)
         if ((*at)->layer == ly)
             tx_drop(at);
         else
@@ -9210,20 +9252,21 @@ static void tx_record(struct RastPort *rp, const UBYTE *s, LONG n, LONG x, LONG 
     Forbid();
     tx_gen++;
     tx_clear(ly, x, y, x + total - 1, y + h - 1);
+    if (h > tx_tall)
+        tx_tall = h;
     for (i = 0, k = 0; i < n; k++) {
         piece = n - i > TX_LEN ? TX_LEN : n - i;
         e = NULL;
         if (cw) {  /* goes on where a run of the same font ends: typing */
-            for (e = tx_head[TX_BUCKET(ly)]; e; e = e->next)
+            for (e = tx_head[TX_KEY(ly, y)]; e; e = e->next)
                 if (e->layer == ly && e->cw == cw && e->y == y && e->h == h &&
                     e->x + e->w == x && e->len < TX_LEN)
                     break;
             if (e && e->len + piece > TX_LEN)
                 piece = TX_LEN - e->len;
         }
-        if (!e && (e = tx_new(ly, off, TRUE))) {
+        if (!e && (e = tx_new(ly, y, off, TRUE))) {
             e->x = x;
-            e->y = y;
             e->h = h;
             e->cw = cw;
             e->len = 0;
@@ -9299,8 +9342,8 @@ static void h_scroll(ULONG *r)
 {
     struct RastPort *rp = (struct RastPort *)r[9];
     LONG dx = (WORD)r[0], dy = (WORD)r[1], x0 = (WORD)r[2], y0 = (WORD)r[3];
-    LONG x1 = (WORD)r[4], y1 = (WORD)r[5], ox, oy;
-    struct tx **at, *e;
+    LONG x1 = (WORD)r[4], y1 = (WORD)r[5], ox, oy, i, n, first;
+    struct tx **at, *e, *moved = NULL;
     UBYTE off;
     APTR ly;
 
@@ -9311,14 +9354,15 @@ static void h_scroll(ULONG *r)
     tx_gen++;
     /* Cut runs where the area starts and ends, and where the part that
      * leaves it ends: what is shifted out goes, the rest moves. */
-    tx_split(ly, x0);
-    tx_split(ly, x1 + 1);
+    tx_split(ly, x0, y0, y1);
+    tx_split(ly, x1 + 1, y0, y1);
     if (dx > 0)
-        tx_split(ly, x0 + dx);
+        tx_split(ly, x0 + dx, y0, y1);
     else if (dx < 0)
-        tx_split(ly, x1 + 1 + dx);
-    at = &tx_head[TX_BUCKET(ly)];
-    while ((e = *at)) {
+        tx_split(ly, x1 + 1 + dx, y0, y1);
+    n = TX_OWN(ly) ? tx_span(ly, y0, y1, &first) : 0;
+    TX_EACH(i, n, first)
+    for (at = TX_AT(i, first); (e = *at);) {
         if (e->layer != ly || e->x > x1 || e->x + e->w - 1 < x0 || e->y > y1 ||
             e->y + e->h - 1 < y0) {
             at = &e->next;
@@ -9328,11 +9372,24 @@ static void h_scroll(ULONG *r)
             e->x -= dx;
             e->y -= dy;
             if (e->x >= x0 && e->x + e->w - 1 <= x1 && e->y >= y0 && e->y + e->h - 1 <= y1) {
+                if (TX_AT(0, TX_KEY(ly, e->y)) != TX_AT(i, first)) {
+                    *at = e->next;  /* into another band: put back after the walk */
+                    e->next = moved;
+                    moved = e;
+                    continue;
+                }
                 at = &e->next;
                 continue;
             }
         }
         tx_drop(at);  /* cut by the edge or scrolled out */
+    }
+    while ((e = moved)) {
+        moved = e->next;
+        e->next = NULL;
+        for (at = &tx_head[TX_KEY(ly, e->y)]; *at; at = &(*at)->next)
+            ;
+        *at = e;
     }
     Permit();
 }
@@ -9363,29 +9420,41 @@ static void tx_blit(APTR src, LONG sx, LONG sy, APTR dst, UBYTE dflags, LONG dx,
                     LONG w, LONG h)
 {
     struct tx *e, *c, **at;
-    LONG n = 0, k, x1 = sx + w - 1, y1 = sy + h - 1, bs = TX_BUCKET(src), bd = TX_BUCKET(dst);
+    LONG n = 0, k, i, x1 = sx + w - 1, y1 = sy + h - 1, fs, ns, fd, nd;
     BOOL known = FALSE;
 
-    for (e = tx_head[bs]; e; e = e->next)
+    if (!TX_OWN(src))
+        return;
+    ns = tx_span(src, sy, y1, &fs);
+    TX_EACH(i, ns, fs)
+    for (e = *TX_AT(i, fs); e; e = e->next)
         if (e->layer == src) {
             known = TRUE;
             if (e->x <= x1 && e->x + e->w > sx && e->y <= y1 && e->y + e->h > sy)
                 n++;
         }
+    TX_ALL(k)  /* none near the box: text elsewhere in src still makes the box blank */
+    for (e = tx_head[k]; e && !known; e = e->next)
+        known = e->layer == src;
     if (!known)
         return;
     tx_gen++;
-    /* Room first: making it while copying could drop runs being copied. */
-    while (tx_size - (LONG)tx_used < n) {
-        for (k = 0; k < TX_BUCKETS; k++)
-            if (k != bs && k != bd && tx_head[k])
+    /* Room first, from other layers: making it while copying could drop runs
+     * being copied. */
+    for (k = 0, at = &tx_head[0]; tx_size - (LONG)tx_used < n;) {
+        if (!*at) {
+            if (++k == TX_BUCKETS)
                 break;
-        if (k == TX_BUCKETS)
-            break;
-        tx_drop(&tx_head[k]);
-        tx_evicted++;
+            at = &tx_head[k];
+        } else if ((*at)->layer == src || (*at)->layer == dst)
+            at = &(*at)->next;
+        else {
+            tx_drop(at);
+            tx_evicted++;
+        }
     }
-    for (e = tx_head[bs]; e; e = e->next) {
+    TX_EACH(i, ns, fs)
+    for (e = *TX_AT(i, fs); e; e = e->next) {
         LONG a = 0, b = e->len - 1, top, bottom;
 
         if (e->layer != src || (e->flags & TXF_NEW) || !e->len)
@@ -9406,19 +9475,20 @@ static void tx_blit(APTR src, LONG sx, LONG sy, APTR dst, UBYTE dflags, LONG dx,
                 continue;
         } else if (e->x + e->w / 2 < sx || e->x + e->w / 2 > x1)
             continue;
-        if (!(c = tx_new(dst, dflags | TXF_NEW, FALSE)))
-            break;
+        if (!(c = tx_new(dst, e->y - sy + dy, dflags | TXF_NEW, FALSE)))
+            goto copied;
         c->cw = e->cw;
         c->h = e->h;
         c->x = e->x + a * e->cw - sx + dx;
-        c->y = e->y - sy + dy;
         c->len = b - a + 1;
         c->w = e->cw ? c->len * e->cw : e->w;
         CopyMem(e->s + a, c->s, c->len);
     }
+copied:
     tx_clear(dst, dx, dy, dx + w - 1, dy + h - 1);  /* leaves the new ones */
-    at = &tx_head[bd];
-    while ((e = *at)) {
+    nd = tx_span(dst, dy, dy + h - 1, &fd);  /* the copies' tops lie within */
+    TX_EACH(i, nd, fd)
+    for (at = TX_AT(i, fd); (e = *at);) {
         if (e->layer == dst && (e->flags & TXF_NEW)) {
             e->flags &= ~TXF_NEW;
             if (tx_blank(e)) {
@@ -9494,6 +9564,33 @@ static void h_rawput(ULONG *r)
     Enable();
 }
 
+/* The store: size runs (a power of two) and as many counters. */
+static BOOL tx_start(LONG size)
+{
+    LONG i;
+
+    tx_pool = AllocVec(size * sizeof(struct tx), MEMF_PUBLIC | MEMF_CLEAR);
+    tx_cnt = AllocVec(size * sizeof(UWORD), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!tx_pool || !tx_cnt) {
+        FreeVec(tx_pool);
+        FreeVec(tx_cnt);
+        tx_pool = NULL;
+        tx_cnt = NULL;
+        return FALSE;
+    }
+    tx_size = size;
+    tx_free = NULL;
+    tx_used = tx_off = 0;
+    tx_tall = 1;
+    for (i = 0; i < TX_BUCKETS; i++)
+        tx_head[i] = NULL;
+    for (i = 0; i < size; i++) {
+        tx_pool[i].next = tx_free;
+        tx_free = &tx_pool[i];
+    }
+    return TRUE;
+}
+
 static void hooks_start(void)
 {
     struct Screen *s;
@@ -9522,12 +9619,7 @@ static void hooks_start(void)
     hooks_owned = TRUE;
     if (!no_text) {
         size = AvailMem(MEMF_ANY) > 4000000 ? 4096 : AvailMem(MEMF_ANY) > 1000000 ? 1024 : 256;
-        if ((tx_pool = AllocVec(size * sizeof(struct tx), MEMF_PUBLIC | MEMF_CLEAR))) {
-            tx_size = size;
-            for (i = 0; i < size; i++) {
-                tx_pool[i].next = tx_free;
-                tx_free = &tx_pool[i];
-            }
+        if (tx_start(size)) {
             lock = LockIBase(0);
             for (s = IntuitionBase->FirstScreen; s; s = s->NextScreen)
                 for (w = s->FirstWindow; w && n < TX_OLD; w = w->NextWindow)
@@ -9559,7 +9651,9 @@ static void hooks_stop(void)
 {
     unhook_all();  /* waits until no task runs our hooks any more */
     FreeVec(tx_pool);
+    FreeVec(tx_cnt);
     tx_pool = NULL;
+    tx_cnt = NULL;
     if (dbg_ring != keep_dbg)
         FreeVec(dbg_ring);
     dbg_ring = NULL;
@@ -9590,7 +9684,7 @@ static int row_order(const void *a, const void *b)
 static LONG tx_collect(struct Window *w, struct row *out, LONG room)
 {
     struct Layer *layers[2];
-    LONG n = 0, k, i;
+    LONG n = 0, k, i, b;
 
     layers[0] = w->WLayer;
     layers[1] = w->BorderRPort && w->BorderRPort->Layer != w->WLayer ? w->BorderRPort->Layer : NULL;
@@ -9599,7 +9693,8 @@ static LONG tx_collect(struct Window *w, struct row *out, LONG room)
         struct tx *e;
         if (!ly)
             continue;
-        for (e = tx_head[TX_BUCKET(ly)]; e && n < room; e = e->next) {
+        TX_ALL(b)
+        for (e = tx_head[b]; e && n < room; e = e->next) {
             LONG sx, sy, mx, my;
             if (e->layer != ly || !e->len)
                 continue;

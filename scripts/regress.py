@@ -598,6 +598,25 @@ class Run:
             else:  # a 256 line screen leaves no room for the AMIGA part of the panel
                 assert "TRAFFIC" in text, text[-600:]
                 figures = "panel read; no room for its Chip free row on this screen"
+            fast = re.search(r"fast free\s+([\d.]+) (B|KB|MB|GB)", text)
+            if fast:
+                unit = {"B": 1, "KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30}[fast.group(2)]
+                real = int(self.s._with_ctl(lambda: self.session.ctl.sysinfo())["fast_free"])
+                assert abs(float(fast.group(1)) * unit - real) <= max(256 << 10, real // 20), (
+                    fast.group(0), real)
+                figures += f"; {fast.group(1)} {fast.group(2)} Fast free there, {real >> 10} KB by SYSINFO"
+            pi = re.search(r"Emu68\s+(\S.*)", text) if "PISTORM" in text else None
+            if pi and pi.group(1).strip() not in ("not found", "unknown"):
+                # what the monitor reads from devicetree.resource against amigentd's own reading
+                said = self.s.amiga_emu68()
+                version = pi.group(1).split()[0]
+                assert version in said, (pi.group(0), said[:300])
+                model = re.search(r"\bPi\s+(\S.*)", text.split("PISTORM", 1)[1])
+                if model and model.group(1).strip() != "unknown":
+                    assert model.group(1).split()[0] in said, (model.group(0), said[:300])
+                figures += f"; PiStorm part: Emu68 {version} as amiga_emu68 says"
+            elif "PISTORM" in text:
+                figures += f"; PiStorm part shows {pi.group(1).strip() if pi else 'no Emu68 row'}"
             # the log repeats the agent's own calls: waiting for a text skips it
             waited = self.s.amiga_wait_text(f"{word}-mon", timeout=2)
             assert waited.startswith("timeout"), waited
@@ -607,6 +626,74 @@ class Run:
                 gone = self.s.amiga_wait_window(title, timeout=10, gone=True)
                 assert gone.endswith("is gone"), gone
         return f"{len(text.splitlines())} lines from the monitor; {figures}"
+
+    def paint(self):
+        """#93 and #41: a program that paints its window off-screen, Amigram
+        style (tests/native/amiga/paint-test). After each paint every cell must
+        read as text with the newest number, never an older one. Times are
+        reported, not judged: how long a paint takes, an Echo and a key while
+        it paints without a pause."""
+        import re
+        if not self.args.paint:
+            return ("skip: give --paint with tests/native/amiga/paint-test built for the Amiga, "
+                    "e.g. \"RAM:paint-test 40 8\"")
+        if not self._new():
+            return "skip: amigentd before protocol 5"
+        cmd = self.args.paint
+        cells = int(cmd.split()[1]) * int(cmd.split()[2])
+        text_on = str(self.s._with_ctl(lambda: self.session.ctl.sysinfo()).get("text", "?"))
+
+        def last_paint():
+            try:
+                log = self.s.amiga_read_text("RAM:paint-test.log")
+            except Exception:  # not written yet
+                log = ""
+            found = re.findall(r"paint (\d+) ms (\d+)", log)
+            return (int(found[-1][0]), int(found[-1][1])) if found else (0, 0)
+
+        def wait_paint(n, timeout):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                got = last_paint()
+                if got[0] >= n:
+                    return got
+                time.sleep(0.5)
+            raise AssertionError(f"paint {n} not done within {timeout} s: {last_paint()}")
+
+        self.s.amiga_start(cmd)
+        got = self.s.amiga_wait_window("paint-test", timeout=30)
+        assert got.startswith("window"), got
+        times = []
+        try:
+            first = wait_paint(1, 120)
+            times.append(first[1])
+            for n in range(2, 5):
+                self.s.amiga_task("paint-test", signal="F")
+                times.append(wait_paint(n, 120)[1])
+                text = self.s.amiga_screen_text(window="paint-test", hidden=True)
+                seen = re.findall(r"[A-Z](\d+)\.(\d+)=(\d+)", text)
+                old = [c for c in seen if int(c[2]) != n]
+                cur = {(c[0], c[1]) for c in seen if int(c[2]) == n}
+                assert not old, f"paint {n}: older values shown: {old[:5]}"
+                assert len(cur) == cells, f"paint {n}: {len(cur)} of {cells} cells read"
+            # painting without a pause: an Echo, and a key the program writes into its window
+            self.s.amiga_task("paint-test", signal="E")
+            time.sleep(1)
+            start = time.monotonic()
+            assert self.s.amiga_exec("Echo painting").endswith("painting\n")
+            echo = time.monotonic() - start
+            start = time.monotonic()
+            self.s.amiga_type("k", settle=0)
+            shown = self.s.amiga_wait_text("key k after paint", timeout=120)
+            key = time.monotonic() - start
+            assert shown.startswith("text"), shown
+            self.s.amiga_task("paint-test", signal="E")
+        finally:
+            self.s.amiga_task("paint-test", signal="C")
+            self.s.amiga_wait_window("paint-test", timeout=60, gone=True)
+        return (f"text recording {text_on}; {cells} cells; paints {times} ms (20 ms steps), every cell "
+                f"at the newest value; while painting: Echo {echo * 1000:.0f} ms, key shown "
+                f"after {key * 1000:.0f} ms")
 
     def wait(self):
         if not self._new():
@@ -813,7 +900,7 @@ class Run:
 
 ORDER = ["status", "version", "exec", "missing_volume", "job", "live_output", "loaded", "memory",
          "journal", "tasks", "trace", "probes", "state", "gurus", "screen_diff", "emulator", "files", "staged", "screen", "open_shell",
-         "drag_measure", "typing", "ui", "hold", "arexx", "screen_text", "monitor_text", "wait", "steps", "packing", "tree",
+         "drag_measure", "typing", "ui", "hold", "arexx", "screen_text", "monitor_text", "paint", "wait", "steps", "packing", "tree",
          "install_undo", "debug", "clipboard", "notes", "aminet", "pause", "takeover", "tls", "pointer",
          "close_shell"]
 
@@ -829,6 +916,7 @@ def main() -> int:
     p.add_argument("--kprintf", default="")
     p.add_argument("--aminet", default="")
     p.add_argument("--trace", default="")
+    p.add_argument("--paint", default="")
     args = p.parse_args()
     run = Run(setup(args), args)
     print(f"Amigent regression against {args.host}:{args.port}, {time.strftime('%Y-%m-%d %H:%M')}")

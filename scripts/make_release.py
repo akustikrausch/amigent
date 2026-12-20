@@ -217,6 +217,10 @@ A faster remote desktop
 - Over a thin line, what you type or click shows first even while something
   on the screen moves by itself, as with 1.8.0.
 - Screenshots for the AI agent keep all colours of a graphics card screen.
+- Programs that paint many labels into an off-screen picture and then copy
+  it to their window are no longer slowed down by amigentd's screen text.
+  On a 14 MHz 68020 one such repaint took 35 s instead of 1.5 s with 1.8.0.
+  Checked in a simulation; not yet measured on a real Amiga.
 
 On a PiStorm
 - amigent-monitor shows the Emu68 version, the Pi model, the temperature
