@@ -544,6 +544,8 @@ programs on the Amiga.
   window and in T:amigent-tls.err.
 - amigent-monitor shows the PiStorm: Emu68 version, Pi model,
   temperature and throttling (see @{"amigent-monitor" link MONITOR}).
+- Programs that paint many labels into an off-screen picture and copy
+  it to their window are no longer slowed down by the screen text.
 
 All tools are listed in the guide on the project page.
 """),
