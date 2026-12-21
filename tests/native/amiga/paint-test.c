@@ -164,6 +164,18 @@ int main(int argc, char **argv)
         Printf("no window for %ld x %ld cells\n", rows, cols);
         return 10;
     }
+    if (win->Width - win->BorderLeft - win->BorderRight < inner_w ||
+        win->Height - win->BorderTop - win->BorderBottom < inner_h + pitch + 4) {
+        /* Intuition made it smaller: cells or the key line would be cut off */
+        BPTR f;
+        CloseWindow(win);
+        if ((f = Open("RAM:paint-test.log", MODE_NEWFILE))) {
+            FPuts(f, (STRPTR)"too big: the window does not fit on the screen\n");
+            Close(f);
+        }
+        Printf("%ld x %ld cells do not fit on the screen\n", rows, cols);
+        return 10;
+    }
     bm = AllocBitMap(inner_w, inner_h, GetBitMapAttr(win->RPort->BitMap, BMA_DEPTH), BMF_CLEAR,
                      win->RPort->BitMap);  /* a friend: the same format on RTG and chipset */
     if (!bm) {

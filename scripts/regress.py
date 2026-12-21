@@ -648,6 +648,7 @@ class Run:
                 log = self.s.amiga_read_text("RAM:paint-test.log")
             except Exception:  # not written yet
                 log = ""
+            assert "too big" not in log, f"{cmd}: the window does not fit on this screen, give fewer rows or columns"
             found = re.findall(r"paint (\d+) ms (\d+)", log)
             return (int(found[-1][0]), int(found[-1][1])) if found else (0, 0)
 
@@ -662,6 +663,8 @@ class Run:
 
         self.s.amiga_start(cmd)
         got = self.s.amiga_wait_window("paint-test", timeout=30)
+        if not got.startswith("window"):
+            last_paint()  # says so when the window did not fit
         assert got.startswith("window"), got
         times = []
         try:
@@ -689,7 +692,11 @@ class Run:
             assert shown.startswith("text"), shown
             self.s.amiga_task("paint-test", signal="E")
         finally:
-            self.s.amiga_task("paint-test", signal="C")
+            from amigent.errors import AmigaError
+            try:
+                self.s.amiga_task("paint-test", signal="C")
+            except AmigaError:  # gone already: it ends by itself when its window does not fit
+                pass
             self.s.amiga_wait_window("paint-test", timeout=60, gone=True)
         return (f"text recording {text_on}; {cells} cells; paints {times} ms (20 ms steps), every cell "
                 f"at the newest value; while painting: Echo {echo * 1000:.0f} ms, key shown "
