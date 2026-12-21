@@ -13,8 +13,13 @@ Versions follow [semver](https://semver.org). The number lives in
   a bitmap or layer without text is passed over at once. In a simulation of such a
   paint with 640 labels the work per drawing call went from about 800 list steps to
   about 55 and no longer grows with the number of labels; every label still reads
-  with its newest value (#41). Not yet measured on a real Amiga.
-  `tests/native/amiga/paint-test` and the regression check `paint` repeat it there.
+  with its newest value (#41). With `tests/native/amiga/paint-test` (the regression
+  check `paint`), screen text on, medians of steady repaints: on an A1200 with a
+  PiStorm (Emu68), 768 labels 300 ms (1.8.0: 450 ms, without screen text 250 ms);
+  in an emulated stock A1200 (68020 at 14 MHz, cycle exact), 80 labels 320–400 ms
+  (1.8.0: 480–520 ms, without screen text 160–200 ms); every label at its newest
+  value in every run. The 35 s of the report did not show with this program; not
+  yet checked with Amigram itself or on a real 14 MHz A1200.
 - Remote desktop over a thin line: while someone types or clicks and part of a chipset
   screen moves by itself, the PC no longer waits on the whole screen, whose answers
   carried that animation ahead of what the input changed; the sweeps leave it for
@@ -56,7 +61,12 @@ Versions follow [semver](https://semver.org). The number lives in
   whole screen every half second (protocol 8, see PROTOCOL.md). On an accelerated A1200 with a
   1920×1080 Workbench over WiFi the picture changed 9.5 times a second while text
   scrolled, with 1.8.0 1.2 times, and a new window was complete after 0.5 s instead
-  of 1.1 s. Needs 1.9.0 on both sides.
+  of 1.1 s. Measured again on 21 December, each version with its own PC side, three
+  runs each in turns: 10.9 against 1.3 changes a second, the longest still picture
+  0.40 s against 1.38 s, a new window complete after 0.53 s against 0.73 s, all 20
+  keys shown (1.8.0: 15), the slowest after 0.11 s against 0.42 s, the 16 colour
+  patches exact with both. The price: the text took 5.5 s while watched, with 1.8.0
+  4.7 s. Needs 1.9.0 on both sides.
 - amigentd: graphics card screens in 15 to 32 bit are compared with a copy in the card's
   own format, and only tiles that changed are converted. On a fast line changes are
   packed lightly. While another program wants the CPU, looking and packing keep to

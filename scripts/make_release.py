@@ -219,8 +219,10 @@ A faster remote desktop
 - Screenshots for the AI agent keep all colours of a graphics card screen.
 - Programs that paint many labels into an off-screen picture and then copy
   it to their window are no longer slowed down by amigentd's screen text.
-  On a 14 MHz 68020 one such repaint took 35 s instead of 1.5 s with 1.8.0.
-  Checked in a simulation; not yet measured on a real Amiga.
+  With 1.8.0 one such repaint took 35 s on a 14 MHz 68020 (as reported).
+  A test program like it needs about a third less time per repaint than
+  with 1.8.0, on a PiStorm A1200 and in an emulated 14 MHz A1200; not yet
+  checked with the reported program or on a real 14 MHz A1200.
 
 On a PiStorm
 - amigent-monitor shows the Emu68 version, the Pi model, the temperature
