@@ -45,6 +45,17 @@ int main(void)
            pi_throttled(0x40000L, &fg), pi_throttled(0x10001L, &fg));
     put_dec(out, 1004);
     printf("dec=%s\n", out);
+    static const UBYTE id[] = "Emu68 1.0.4 (18.10.2024) git:cf4b8f9\0";  /* Emu68 1.0.4 has no version property */
+    static const UBYTE other[] = "Emu68 git build";
+    pi_idversion(out, sizeof(out), id, sizeof(id));
+    printf("id=%s ", out);
+    pi_idversion(out, sizeof(out), other, sizeof(other) - 1);
+    printf("other=[%s] ", out);
+    pi_idversion(out, 4, id, sizeof(id));
+    printf("cut=%s ", out);
+    static const UBYTE ver[] = "$" "VER: Emu68 1.0.4 (18.10.2024) git:cf4b8f9";  /* as the Pi has it */
+    pi_idversion(out, sizeof(out), ver, sizeof(ver) - 1);
+    printf("ver=%s\n", out);
     return 0;
 }
 """
@@ -55,7 +66,7 @@ def test_helpers_mark_what_is_unknown_and_tell_now_from_earlier(tmp_path):
         pytest.skip("no gcc")
     code = SOURCE.read_text(encoding="latin-1")
     src = tmp_path / "pi.c"
-    src.write_text(PRELUDE + "\n\n".join(cut(code, n) for n in ("put_dec", "pi_text", "pi_flag", "pi_throttled"))
+    src.write_text(PRELUDE + "\n\n".join(cut(code, n) for n in ("put_dec", "pi_text", "pi_idversion", "pi_flag", "pi_throttled"))
                    + MAIN, encoding="latin-1")
     exe = tmp_path / "pi"
     done = subprocess.run(["gcc", "-O1", "-Wall", "-o", str(exe), str(src)], capture_output=True, text=True)
@@ -66,6 +77,7 @@ def test_helpers_mark_what_is_unknown_and_tell_now_from_earlier(tmp_path):
     assert "u=unknown/1 n=no/3 v=now/2 e=earlier/1 s=earlier/1\n" in out
     assert "t=unknown now now earlier no\n" in out  # under-voltage alone is not throttling
     assert "dec=1004\n" in out
+    assert "id=1.0.4 other=[] cut=1.0 ver=1.0.4\n" in out  # the version from the idstring, nothing made up
 
 
 def test_only_documented_reading_interfaces():
@@ -92,3 +104,10 @@ def test_readings_are_slow_and_stop_for_benchmarks():
     for needed in ("!pi.paused", "pi.shown", "FirstScreen", "PI_EVERY"):
         assert needed in condition, needed
     assert "NOPISTORM/S" in code and 'FindToolType(types, "NOPISTORM")' in code
+
+
+def test_header_shows_the_monitor_version():
+    code = SOURCE.read_text(encoding="latin-1")
+    assert '"coded by " AUTHOR "  " MON_VERSION' in code
+    header = re.search(r'#define MON_VERSION "(\d+\.\d+\.\d+)"', code).group(1)
+    assert re.search(r'"\$VER: amigent-monitor (\d+\.\d+\.\d+) ', code).group(1) == header

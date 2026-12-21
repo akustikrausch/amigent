@@ -53,6 +53,7 @@
 #include <stdlib.h>
 
 const char version[] = "$VER: amigent-monitor 1.9.0 (20.12.2026)";
+#define MON_VERSION "1.9.0"  /* the header; the same as in $VER, tests/test_monitor_pistorm.py checks */
 
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
@@ -507,7 +508,7 @@ static void draw_head(void)
     SetFont(rp, font);
     text_at(x, y, mid, black, "agent link monitor", 18);
     x += 19 * fw;
-    strcpy(buf, "coded by " AUTHOR "  1.5.0");
+    strcpy(buf, "coded by " AUTHOR "  " MON_VERSION);
     n = strlen(buf);
     if (W - 8 - n * fw < x)
         n = strlen(strcpy(buf, AUTHOR));
@@ -761,6 +762,24 @@ static void pi_text(char *out, LONG size, const UBYTE *v, ULONG len)
     out[n] = 0;
 }
 
+/* "[$VER: ]Emu68 1.0.4 (18.10.2024) git:cf4b8f9": the number after "Emu68 ", for an
+ * Emu68 without the /emu68 version property (1.0.4 has none). */
+static void pi_idversion(char *out, LONG size, const UBYTE *v, ULONG len)
+{
+    LONG n = 0;
+
+    out[0] = 0;
+    if (len >= 6 && v[0] == '$' && !strncmp((const char *)v + 1, "VER: ", 5)) {  /* not one literal: Version */
+        v += 6;
+        len -= 6;
+    }
+    if (len < 7 || strncmp((const char *)v, "Emu68 ", 6) || v[6] < '0' || v[6] > '9')
+        return;
+    for (v += 6, len -= 6; len && n < size - 1 && ((*v >= '0' && *v <= '9') || *v == '.'); v++, len--)
+        out[n++] = *v;
+    out[n] = 0;
+}
+
 static void pi_read(void)
 {
 #if PI_BUILT
@@ -786,7 +805,8 @@ static void pi_read(void)
         p = put_dec(p, ver[1]);
         *p++ = '.';
         put_dec(p, ver[2]);
-    }
+    } else if ((v = pi_prop(dt, "/emu68", "idstring", &len)) && len)
+        pi_idversion(pi.version, sizeof(pi.version), v, len);
     if ((v = pi_prop(dt, "/", "model", &len)) && len)
         pi_text(pi.model, sizeof(pi.model), v, len);
     if (!(mb = OpenResource("mailbox.resource")))
