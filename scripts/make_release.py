@@ -225,7 +225,8 @@ A faster remote desktop
 On a PiStorm
 - amigent-monitor shows the Emu68 version, the Pi model, the temperature
   and whether the Pi is throttled, read only and every ten seconds; what it
-  cannot read it shows as "unknown". P or NOPISTORM stops it.
+  cannot read it shows as "unknown". Temperature and throttling need
+  mailbox.resource, which Emu68 1.0.4 does not have. P or NOPISTORM stops it.
 
 When the Amiga hangs
 - The remote desktop plays the last pictures before a hang on a timeline, with

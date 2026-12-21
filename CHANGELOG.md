@@ -40,7 +40,8 @@ Versions follow [semver](https://semver.org). The number lives in
   limit (now, earlier, no). It only reads, through Emu68's devicetree.resource and
   mailbox.resource, every ten seconds at most, only while the section is on the front
   screen and never while amigentd measures; "unknown" for what it cannot read, "not
-  found" without Emu68. P stops and resumes the readings, NOPISTORM starts with them off.
+  found" without Emu68. Emu68 1.0.4 has no mailbox.resource: there temperature and
+  throttling stay "unknown". P stops and resumes the readings, NOPISTORM starts with them off.
 - The diagnosis of a failed TLS handshake (#89) is tested by running it with the error
   states OpenSSL reports, also with more and longer reasons than its line holds.
 - `scripts/regress.py` checks the verified transfers of #54 on the Amiga (`staged`):
