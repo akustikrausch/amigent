@@ -134,6 +134,14 @@ Versions follow [semver](https://semver.org). The number lives in
 - amigentd needs AmiSSL 5. AmiSSL 6 started a new interface; with AmiSSL 6 installed,
   install AmiSSL 5.27 as well, the two live side by side. The docs and the message for
   a closed encrypted port say so.
+- `scripts/regress.py`: the screen text and debug log checks say "skip" with the reason
+  when they run against a second amigentd, which cannot hold those hooks; `--hooks`
+  counts that as a failure. The `paint` check deletes a log left from an earlier run
+  before it starts.
+- Known issue (#85): on CaffeineOS (exec 45.20) a "Recoverable Alert 0100 0023" was
+  reported when ScreenMode opens, with either of amigentd's patches (screen text or
+  debug log). Not seen with OS 3.2; the cause is not yet known. There, start amigentd
+  with `NOTEXT NODEBUG`: only the screen text and the debug log are missing (FAQ, guide).
 
 ## 1.8.0 (2026-12-13)
 
