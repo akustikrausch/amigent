@@ -68,7 +68,9 @@ Versions follow [semver](https://semver.org). The number lives in
   patches exact with both. The price: the text took 5.5 s while watched, with 1.8.0
   4.7 s. Needs 1.9.0 on both sides.
 - amigentd: graphics card screens in 15 to 32 bit are compared with a copy in the card's
-  own format, and only tiles that changed are converted. On a fast line changes are
+  own format, and only tiles that changed are converted. Without memory to spare for
+  the copy, on AmigaOS 4 and for screens that are not plain memory it reads as before;
+  SYSINFO says `direct=1` when the last look went the new way. On a fast line changes are
   packed lightly. While another program wants the CPU, looking and packing keep to
   two fifths of it.
 - Watching a slow Amiga costs it far less (#84). On a 7 MHz 68000 (an emulator at that
