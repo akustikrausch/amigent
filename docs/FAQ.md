@@ -326,6 +326,13 @@ Esc. Menus are opened by holding the right button, moving and releasing. From
 1.3.0 `amiga_ui_tree` says when a menu or such a popup holds things up, and
 `amiga_start` closes the popup with Esc before it starts a program.
 
+**A "Recoverable Alert 0100 0023" when ScreenMode opens (CaffeineOS).**
+Reported on one system with exec.library 45.20 (#85); not seen here with OS 3.2
+(AmiKit on an A1200 and in an emulator). It comes with either of amigentd's patches,
+the screen text or the debug log, and not with both left out. Until the cause is known, start amigentd with
+`NOTEXT NODEBUG` there: everything else works, the agent takes pictures instead of
+reading the text, and there is no debug log.
+
 **Which programs give their buttons a name in amiga_ui_tree?**
 Classic Intuition gadgets and GadTools checkboxes, string gadgets and sliders.
 BOOPSI, ReAction and MUI gadgets, and requesters changed by tools such as

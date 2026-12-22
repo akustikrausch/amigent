@@ -583,6 +583,11 @@ go on. See @{"Turns" link TURNS}.
 @{b}The agent sees no screen text on AmigaOS 4@{ub}
 The native build doesn't record it yet; the agent takes pictures there.
 
+@{b}"Recoverable Alert 0100 0023" when ScreenMode opens@{ub}
+Seen on CaffeineOS (exec 45.20), not yet understood. Start amigentd
+there with NOTEXT NODEBUG; you lose only the screen text and the
+debug log.
+
 @{b}The Amiga froze or restarted@{ub}
 Ask the agent what happened: amigentd keeps a flight recorder of the
 last minutes, and the agent reads it after the restart.

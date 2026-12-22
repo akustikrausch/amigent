@@ -74,6 +74,13 @@ NOT_ON_OS4 = {
     "debug": "no debug log",
 }
 
+# Checks that need the text or debug hooks. Only the first amigentd on an Amiga holds
+# them; a second copy (another PORT, or started with NOTEXT/NODEBUG) says text 0 or
+# debug 0 in SYSINFO. Then these checks say so instead of failing on the copy;
+# --hooks makes them fail as before, for a run against the daemon that must have them.
+NEED_TEXT = ("screen_text", "monitor_text", "paint", "wait")
+NEED_DEBUG = ("debug",)
+
 
 class Run:
     def __init__(self, server, args):
@@ -85,6 +92,20 @@ class Run:
             return self.session.ctl.sysinfo().get("arch") == "ppc"
         except Exception:  # noqa: BLE001  the checks tell what is wrong
             return False
+
+    def without_hooks(self, name) -> str:
+        """Why this check cannot run on this amigentd, or "" when it can."""
+        if self.args.hooks or name not in NEED_TEXT + NEED_DEBUG:
+            return ""
+        try:
+            info = self.session.ctl.sysinfo()
+        except Exception:  # noqa: BLE001  the check itself tells what is wrong
+            return ""
+        flag = "text" if name in NEED_TEXT else "debug"
+        if info.get(flag) == "0":
+            return (f"skip: this amigentd has no {flag} hooks ({flag} 0: a second copy or "
+                    f"started with NO{flag.upper()}); run against the first amigentd, or --hooks")
+        return ""
 
     def check(self, name, fn):
         if self.args.only and name not in self.args.only:
@@ -661,6 +682,10 @@ class Run:
                 time.sleep(0.5)
             raise AssertionError(f"paint {n} not done within {timeout} s: {last_paint()}")
 
+        # paint-test appends to its log: a log left from an earlier run would say a
+        # paint is done before this one has drawn anything
+        self.s.amiga_exec("Delete >NIL: RAM:paint-test.log QUIET")
+        assert last_paint() == (0, 0), "RAM:paint-test.log could not be deleted"
         self.s.amiga_start(cmd)
         got = self.s.amiga_wait_window("paint-test", timeout=30)
         if not got.startswith("window"):
@@ -924,14 +949,17 @@ def main() -> int:
     p.add_argument("--aminet", default="")
     p.add_argument("--trace", default="")
     p.add_argument("--paint", default="")
+    p.add_argument("--hooks", action="store_true",
+                   help="fail the text and debug checks on an amigentd without those hooks")
     args = p.parse_args()
     run = Run(setup(args), args)
     print(f"Amigent regression against {args.host}:{args.port}, {time.strftime('%Y-%m-%d %H:%M')}")
     native = run.native_os4()
     for name in ORDER:
         missing = NOT_ON_OS4.get(name) if native else None
+        hooks = "" if missing else run.without_hooks(name)
         run.check(name, (lambda why=missing: f"skip: native AmigaOS 4 build, {why}") if missing
-                  else getattr(run, name))
+                  else (lambda why=hooks: why) if hooks else getattr(run, name))
     failed = [r for r in run.results if r[0] == "FAIL"]
     summary = (f"{sum(r[0] == 'PASS' for r in run.results)} passed, {len(failed)} failed, "
                f"{sum(r[0] == 'SKIP' for r in run.results)} skipped")
