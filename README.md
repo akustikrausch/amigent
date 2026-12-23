@@ -41,7 +41,6 @@ that speaks MCP can use it. For example:
 
     "Install the newest HippoPlayer from Aminet, so I can take it back if it doesn't work."
     "Check which programs on the Amiga are outdated."
-    "Copy the files I selected in Directory Opus to the other window."
     "Play the MOD Work:Music/intro.mod in HippoPlayer."
     "The Amiga froze. What was it?"
     "Build my program, run it on the Amiga and show me its debug output."
@@ -58,35 +57,50 @@ On the Amiga, `amigent-monitor` lists line by line what the agent does:
 ## Installation
 
 **1. On the Amiga:** unpack the archive from the
-[releases](https://github.com/akustikrausch/amigent/releases) or Aminet, or copy just
-[`amigentd`](https://github.com/akustikrausch/amigent/blob/main/src/amigent/amiga/bin/amigentd) over. Double-click it, or run
-`amigentd SETUP` in a Shell. Take `amigentd.000` on a 68000 and `amigentd.os4` on AmigaOS 4.
+[releases](https://github.com/akustikrausch/amigent/releases) or Aminet. Then double-click the
+program for your Amiga, or start it in a Shell from the unpacked drawer:
 
-**2. On the PC or Mac,** one of these:
+| Your Amiga | Shell command |
+|---|---|
+| 68020 or better, also a Vampire | `amigentd SETUP` |
+| 68000 or 68010 | `amigentd.000 SETUP` |
+| AmigaOS 4 | `amigentd.os4 SETUP` |
 
-*With an AI agent:* paste this into it.
+It now waits for the PC. Leave it running.
+
+**2. On the PC or Mac,** choose one way:
+
+*With an AI agent.* Paste this into it; it sets up the remote desktop and the AI remote control:
 
     Install Amigent for me: run "pipx install amigent" (if pipx or Python 3.10
     or newer is missing, install them first: Windows winget, macOS Homebrew,
     Linux the package manager). Then run amigent-setup; it finds my Amiga on
     the network by itself. Register the MCP server "amigent" with the command
-    amigent-server, and run amigent-viewer --install so the remote desktop
-    shows up as a program. Tell me if you need to be restarted.
+    amigent-server, and on Windows or macOS run amigent-viewer --install so the
+    remote desktop shows up as a program. Tell me if you need to be restarted.
 
-*By hand, in a terminal:*
+*By hand.* You need Python 3.10 or newer and pipx first; the
+[guide](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#manual-installation) shows how to get them on your system.
+Then in a terminal:
 
     pipx install amigent
     amigent-setup
     amigent-viewer --install
 
-**3. Start it:** Amigent is in the Start menu (Windows) or in `~/Applications` (macOS); on
-Linux run `amigent-viewer`. Or ask your agent to "open the remote desktop".
+The last line is for Windows and macOS only. The remote desktop is now ready, and it needs no MCP.
+
+*AI remote control, added by hand:* register the command `amigent-server` as an MCP server in
+your AI app, then restart the app. For Claude Code or Codex:
+
+    claude mcp add amigent -- amigent-server
+    codex mcp add amigent -- amigent-server
+
+**3. Start the remote desktop:** *Amigent* in the Start menu (Windows) or in `~/Applications`
+(macOS), `amigent-viewer` on Linux. Or ask your agent to "open the remote desktop".
 
 - **Windows:** an encrypted connection needs `openssl`, which comes with Git for Windows.
 - **macOS:** allow access to the local network on the first start, or Amigent can't reach
   the Amiga. Cmd is the right Amiga key.
-- Every step, and adding the MCP server by hand:
-  [manual installation](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#manual-installation).
 
 ### What you need
 
@@ -94,19 +108,29 @@ Linux run `amigent-viewer`. Or ask your agent to "open the remote desktop".
   ([what its build leaves out](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#amigaos-4)). A network
   connection, a plipbox is enough, and a TCP/IP stack such as Roadshow.
 - **For encryption:** OS 3.0 and AmiSSL 5. If you have AmiSSL 6, install AmiSSL 5.27 as well.
-- **PC or Mac:** Windows, macOS or Linux with Python 3.10 or newer.
+- **PC or Mac:** Windows, macOS or Linux with Python 3.10 or newer and pipx.
 
 ### Updating
 
-Amigent has two halves, one on the Amiga and one on the PC. Update both, in any order.
-Tell your agent "Update Amigent, both halves", or run:
+Amigent has two halves, one on the Amiga and one on the PC. Update both, in one of these ways:
 
-    pipx upgrade amigent
-    amigent-setup --update
+- **With an AI agent:** paste this into it.
 
-Then restart your AI app and the remote desktop. At the Amiga you can double-click
-*Amigent-Update* in the new archive instead (needs ARexx). Amigent looks for a new release at
-most once a day and updates only after you agree;
+      Update Amigent for me, both halves: run "pipx upgrade amigent" on this
+      computer, then "amigent-setup --update" for the amigentd on my Amiga.
+      Then tell me to restart you, so you get the new tools.
+
+- **By hand, from the PC or Mac:** the second line updates the Amiga over the network.
+
+      pipx upgrade amigent
+      amigent-setup --update
+
+- **At the Amiga:** unpack the new archive and double-click *Amigent-Update* in it (needs
+  ARexx). This updates only the Amiga, so run `pipx upgrade amigent` on the PC or Mac as well.
+
+Afterwards close and reopen the remote desktop. If you use an AI app, restart that too.
+
+Amigent looks for a new release at most once a day and updates only after you agree;
 [how it works, and how to turn it off](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#updating).
 
 ## What else helps
@@ -127,6 +151,7 @@ most once a day and updates only after you agree;
 - **PiStorm with Emu68.** Amigent shows the version and the Pi model, and can change
   settings with a way back, see [EMU68.md](https://github.com/akustikrausch/amigent/blob/main/docs/EMU68.md). Temperature and
   throttling show only if Emu68 has `mailbox.resource`; 1.0.4 doesn't.
+- **Directory Opus 5 and HippoPlayer.** The agent works with both directly, without clicking.
 - **Several agents** take turns on one Amiga, and one agent can look after several Amigas.
 
 The [guide](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md) covers all of it, with every tool and setting.

@@ -236,40 +236,68 @@ HOW FAST IT IS
 INSTALLATION
 
 1. Unpack the archive, e.g.  LhA x amigent.lha RAM:
-2. Double-click amigentd (amigentd.000 on a plain 68000, amigentd.os4 on
-   AmigaOS 4), or in a Shell:
-       RAM:Amigent/amigentd SETUP
-3. On the PC or Mac, with an AI agent, tell it: "Install Amigent from
-   https://github.com/akustikrausch/amigent for me." Or in a terminal:
-       pipx install amigent
-       amigent-setup
-       amigent-viewer --install
-   Setup finds the Amiga, copies amigentd to C:, adds it to S:User-Startup
-   and gives it a key. The last line puts the remote desktop into the Start
-   menu (Windows) or Applications (macOS); on Linux run amigent-viewer.
+2. Double-click the program for your Amiga, or start it in a Shell:
+       RAM:Amigent/amigentd SETUP       68020 or better, also a Vampire
+       RAM:Amigent/amigentd.000 SETUP   68000 or 68010
+       RAM:Amigent/amigentd.os4 SETUP   AmigaOS 4
+   It now waits for the PC. Leave it running.
+3. On the PC or Mac, choose one way:
+
+   With an AI agent, paste this into it. It sets up the remote desktop and the
+   AI remote control:
+
+     Install Amigent for me: run "pipx install amigent" (if pipx or Python
+     3.10 or newer is missing, install them first). Then run amigent-setup; it
+     finds my Amiga on the network by itself. Register the MCP server
+     "amigent" with the command amigent-server, and on Windows or macOS run
+     amigent-viewer --install so the remote desktop shows up as a program.
+     Tell me if you need to be restarted.
+
+   By hand, you need Python 3.10 or newer and pipx first (the guide on the
+   project page shows how). Then in a terminal:
+
+     pipx install amigent
+     amigent-setup
+     amigent-viewer --install         (Windows and macOS only)
+
+   The remote desktop is now ready, and it needs no MCP. For the AI remote
+   control, also register the command amigent-server as an MCP server in your
+   AI app and restart the app.
+4. Start the remote desktop: Amigent in the Start menu (Windows) or in
+   Applications in your home folder (macOS), amigent-viewer on Linux.
 
 Amigent.guide in the archive has the tool types, Shell arguments and ARexx
-commands. A Vampire's 68080 runs the plain amigentd.
+commands.
 
 
 UPDATING FROM AN EARLIER AMIGENT
 
 Amigent has two halves, amigentd on the Amiga and the program on the PC or
-Mac. Update both. Easiest: paste this into your AI agent:
+Mac. Update both, in one of these ways:
 
-  Update Amigent for me, both halves: run "pipx upgrade amigent" on this
-  computer, then "amigent-setup --update" for the amigentd on my Amiga.
-  Then tell me to restart you, so you get the new tools.
+- With an AI agent, paste this into it:
 
-By hand, from the PC or Mac, both at once: pipx upgrade amigent, then
-amigent-setup --update. Or on the Amiga: unpack the archive, double-click
-Amigent-Update in its drawer, then run pipx upgrade amigent on the PC.
+    Update Amigent for me, both halves: run "pipx upgrade amigent" on this
+    computer, then "amigent-setup --update" for the amigentd on my Amiga.
+    Then tell me to restart you, so you get the new tools.
 
-Afterwards restart the AI app and the remote desktop. Key, certificate and
-the start line in S:User-Startup stay. Should the new amigentd not start, the
-old one starts again. One side alone keeps working as before; the new
-features need both. From 1.5.0 on Amigent tells you when a new release is
-out and offers the update.
+- By hand, from the PC or Mac; the second line updates the Amiga over the
+  network:
+
+    pipx upgrade amigent
+    amigent-setup --update
+
+- At the Amiga: unpack the new archive and double-click Amigent-Update in its
+  drawer. This updates only the Amiga, so run "pipx upgrade amigent" on the PC
+  or Mac as well.
+
+Afterwards close and reopen the remote desktop. If you use an AI app, restart
+that too.
+
+Key, certificate and the start line in S:User-Startup stay. Should the new
+amigentd not start, the old one starts again. One side alone keeps working as
+before; the new features need both. From 1.5.0 on Amigent tells you when a new
+release is out and offers the update.
 
 
 REQUIREMENTS
@@ -278,7 +306,7 @@ AmigaOS 2.04 or newer, any CPU from the 68000 on, or AmigaOS 4 on PowerPC; a
 network connection (a plipbox on the parallel port is enough). Encrypted
 connections need OS 3.0 and AmiSSL 5 (5.1 or newer; with AmiSSL 6, install
 AmiSSL 5.27 as well). Updating on the Amiga needs ARexx (RexxMast). On the PC:
-Windows, macOS or Linux with Python 3.10 or newer.
+Windows, macOS or Linux with Python 3.10 or newer and pipx.
 
 
 SECURITY
