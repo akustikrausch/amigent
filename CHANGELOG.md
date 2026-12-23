@@ -3,7 +3,7 @@
 Versions follow [semver](https://semver.org). The number lives in
 `src/amigent/__init__.py`, everything else reads it from there.
 
-## 1.9.0 (unreleased)
+## 1.9.0 (2026-12-23)
 
 - amigentd: its screen text slows down much less a program that paints its window
   into one off-screen bitmap with many labels and then copies it (#93). Every Text,
