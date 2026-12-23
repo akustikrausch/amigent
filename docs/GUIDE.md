@@ -914,6 +914,8 @@ and a capture device for access to the camera.
 `scripts/build-mac-app.sh` builds, signs and notarizes it again; without the
 signed app, `--install` builds an unsigned one with the Xcode tools.
 
+![SysInfo on its own chipset screen in the remote desktop, dark appearance, with the screen menu open](screenshots/screens.png)
+
 ### Replay of a hang
 
 The recording has to run before the hang: ask your AI agent to start the watchdog

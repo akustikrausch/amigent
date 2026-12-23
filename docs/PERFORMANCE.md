@@ -131,6 +131,8 @@ Over a slow line the pace is mostly as it was. In one simulated case it got wors
 graphics card screen over 15 KB/s with 100 ms delay, where a key typed while something
 scrolls showed after 2.0 s instead of 1.3 s.
 
+![Before 1.9.0 the PC asked for the whole screen every half second, so a change waited for the next question; from 1.9.0 one question stays open and the Amiga answers when something changes](screenshots/how-it-waits.svg)
+
 ### Measured again, in turns
 
 On 21 December, the same A1200 and screen, each version with its own PC side, three

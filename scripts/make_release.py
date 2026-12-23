@@ -54,8 +54,14 @@ import binaries_current  # noqa: E402
 
 README = f"""Amigent {__version__}
 
-A remote desktop for your real Amiga, like TeamViewer or VNC, and an AI agent
-that can work on it, both from a PC or Mac over the home network.
+Use your real Amiga from your PC or Mac, over the home network. Two things:
+
+1. Remote desktop: you work on the Amiga yourself, in a window on your
+   computer, like TeamViewer or VNC. Mouse, keyboard, files, clipboard.
+2. AI remote control: you say what you want, and an AI agent (Claude, Codex
+   or any other MCP client) does it on the Amiga while you watch.
+
+Use one of them or both. The remote desktop needs no AI.
 https://github.com/akustikrausch/amigent
 
 This drawer is the Amiga half. The PC or Mac half comes from the internet.
@@ -68,22 +74,23 @@ On the Amiga
 
 On the PC or Mac
 
-3. Paste this into your AI agent (Claude, Codex or any other MCP client):
+3. With an AI agent, paste this into it:
 
      Install Amigent from https://github.com/akustikrausch/amigent for me.
 
-   The agent installs the Python package with "pipx install amigent", runs
-   amigent-setup, which finds the Amiga on the network, copies amigentd to
-   C:, adds it to S:User-Startup and gives it a key, and sets up the
-   remote desktop as a program.
-
-   Without an AI agent, in a terminal:
+   Or by hand, in a terminal:
 
      pipx install amigent
      amigent-setup
      amigent-viewer --install
 
-   The full guide is on the project page above.
+   Setup finds the Amiga on the network, copies amigentd to C:, adds it to
+   S:User-Startup and gives it a key. The last line installs the remote
+   desktop as a program (Windows, macOS; on Linux run amigent-viewer).
+   To add the MCP server by hand, see the guide on the project page.
+
+4. Start Amigent on the PC or Mac, or ask your agent to open the remote
+   desktop.
 
 Updating from an earlier Amigent: Amigent has two halves, amigentd on the
 Amiga and the program on the PC or Mac. Update both. Easiest: paste this
@@ -108,39 +115,23 @@ out and offers the update.
 
 Requirements: AmigaOS 2.04 or newer (encryption needs OS 3.0 and AmiSSL 5),
 any CPU from the 68000 on (a Vampire's 68080 runs the plain amigentd), or
-AmigaOS 4 on PowerPC (amigentd.os4); a TCP/IP stack with bsdsocket.library. On the PC or Mac: Python 3.10 or newer.
+AmigaOS 4 on PowerPC (amigentd.os4); a TCP/IP stack with bsdsocket.library.
+On the PC or Mac: Python 3.10 or newer.
 
-Tool types of the icon: SETUP (accept the first install from the PC),
-KEY=<file> (default S:amigent.key), PORT=<n> (default 6801), QUIET, TLSONLY,
-NOTEXT (don't note the text programs draw), NODEBUG (no debug log),
-ALLOWPOKE (let the agent write memory; off unless given), ALLOWDISKS (let
-the agent read disks block by block, for disk maps and images; off unless
-given), HANDSKEY=<keys> (the hotkey that keeps every AI agent's hands off,
-default ctrl alt h, NONE for none), PRESENCE=<s> (how long the agents
-wait after you used the Amiga's mouse or keyboard, default 3), CX_PRIORITY=<n>.
+Also in this drawer
 
-amigent-monitor opens a window that shows, line by line, what the agent
-does on this Amiga: the tools it calls, commands, files, clicks and keys,
-next to the data rates and totals. Tool types: NAME=<your name> for the
-greeting, WIDTH, HEIGHT, LEFT, TOP, FONT, SIZE, NOPISTORM. The window can
-be sized and zoomed. Esc or the close gadget ends it, C clears the log.
-On a PiStorm with Emu68 it also shows the Emu68 version, the Pi model, the
-temperature and whether the Pi is throttled, every ten seconds, and
-"unknown" for what it cannot read; P stops and resumes these readings.
+- amigent-monitor: a window that lists, line by line, what the agent does. On
+  a PiStorm with Emu68 it also shows the Emu68 version and the Pi model.
+- amigent-status: who is connected and whose turn it is, with a button that
+  keeps the agents' hands off.
+- Amigent.guide: the help. Tool types, Shell arguments, ARexx commands, and
+  what to do if something doesn't work.
 
-amigent-status shows a small window with amigentd's state, its
-connections and whose turn it is, refreshed every 2 seconds; its button
-(or the H key) keeps the agents' hands off and lets them go on. amigentd is
-a commodity: Exchange lists it, inactive means hands off, Remove quits it.
-amigentd also answers ARexx on the port AMIGENT: STATUS, CLIENTS, VERSION,
-PAUSE, RESUME, ACTIVATEWINDOW, TYPE, KEY, BUSY, HANDS, TAKE, GIVE, ENDTURN,
-HANDSOFF, HANDSON, MARK, HELP, QUIT. TAKE <seconds> <why> keeps the agents off
-while a script of yours runs, GIVE ends that. PAUSE <seconds> stops all screen reading for that
-long, so a test or a benchmark has the CPU to itself; RESUME ends it.
-ACTIVATEWINDOW <pattern> brings a window to the front, TYPE <text> types
-into it through your keymap (keys in angle brackets: <return>, <ctrl c>),
-KEY <name> presses one key, BUSY says whether a menu or a popup holds
-Intuition up.
+You come first: while you use the Amiga's mouse or keyboard, the agents wait.
+Ctrl Alt H keeps them off until you press it again.
+
+On CaffeineOS a "Recoverable Alert 0100 0023" was reported when ScreenMode
+opens. The cause is not yet known; start amigentd there with NOTEXT NODEBUG.
 
 Amigent is free. If you like it, you can support its author:
 https://paypal.me/akustikrausch
@@ -165,110 +156,74 @@ Requires:     a TCP/IP stack with bsdsocket.library, such as Roadshow
 """
 
 AMINET_BODY = """
-A REMOTE DESKTOP FOR YOUR REAL AMIGA, LIKE TEAMVIEWER OR VNC
-
-Sit at your PC or Mac and use your Amiga as if it were in front of you: its
-screen live in a window, your own mouse and keyboard on it, Amiga keys and
-shortcuts on a side panel, files in either direction (drop them on the
-window to send them) and one shared clipboard. No VNC server and no extra
-software on the Amiga beyond this archive, and it stays quick even on a
-7 MHz 68000 behind a plipbox.
+Use your real Amiga from your PC or Mac, over the home network. Amigent does
+two things. Use one of them or both; the remote desktop needs no AI.
 
 
-AN AI AGENT THAT WORKS ON YOUR AMIGA, THROUGH MCP
+1. REMOTE DESKTOP, LIKE TEAMVIEWER OR VNC
 
-An AI agent (Claude, Codex or any other MCP client) takes over the same
-way: it runs commands, copies files, installs software and clicks through
-programs, while you watch every click in that window and can take over at
-any moment. It reads the screen as text where a picture isn't needed, can
-take an installation back, explains a guru, sees which drivers really run,
-and helps you develop: it builds C programs on the Amiga, reads their debug
-output and sets tracepoints in them.
+You work on the Amiga yourself: its screen is live in a window on your
+computer, with your own mouse and keyboard on it. Amiga keys and shortcuts
+are on a side panel. Drop files on the window to send them, fetch files from
+the Amiga, and copy text on one side to paste it on the other.
 
-Several agents can share one Amiga and take turns, and you always come
-first: while you use the Amiga's mouse and keyboard they wait, and Ctrl Alt
-H keeps all of them off until you press it again.
 
-This archive is the Amiga half: amigentd, the small service that does the
-work on the Amiga, amigent-status, a window that shows who is connected,
-amigent-monitor, a window that shows what the agent is doing,
-Amigent-Update for updating an earlier installation, and Amigent.guide, the
-help for all of it. The PC or Mac half is a Python package:
+2. AI REMOTE CONTROL, OVER MCP
 
-    pipx install amigent
+You say what you want, and an AI agent (Claude, Codex or any other MCP client)
+does it on the Amiga: it runs commands, installs software, copies files and
+clicks through programs. For example:
 
-or just tell your AI agent: "Install Amigent from
-https://github.com/akustikrausch/amigent for me." It then finds the Amiga on
-the network and sets everything up from the PC.
+  "Install the newest HippoPlayer from Aminet."
+  "Check which programs on the Amiga are outdated."
+  "The Amiga froze. What was it?"
+
+You see every click in the remote desktop and can take over at any moment.
+While you use the Amiga's mouse or keyboard the agent waits, and Ctrl Alt H
+keeps its hands off until you press it again.
+
+
+WHAT ELSE HELPS
+
+- It is quick on slow machines: a 7 MHz 68000 sends its whole screen in
+  0.6 to 1 s, and a plipbox is enough as a network.
+- The agent records an installation and can take it back.
+- After a crash it reads what ran in the last minutes and explains the guru.
+- It backs up disks and partitions into images on the PC, once you allow it.
+- It builds C programs on the Amiga, runs them and reads their debug output.
+- amigent-monitor shows on the Amiga, line by line, what the agent does.
 
 
 NEW IN THIS VERSION
 
-A faster remote desktop
-- The Amiga now tells the PC the moment its picture changes, instead of being
-  asked again and again. On an accelerated Amiga in a home network the
-  picture changes about eight times as often as with 1.8.0 while text
-  scrolls, and a new window is complete sooner.
-- A plain 68000 at 7 MHz has much more time for its programs while you watch:
-  a text that took 45 s to run through a window with 1.8.0 takes 5 s
-  (measured in an emulator at that speed).
-- Graphics card screens in 15 to 32 bit are compared in the card's own format,
-  and only what changed is converted.
-- Update both halves: the new way needs 1.9.0 on the Amiga and on the PC.
-- Over a thin line, what you type or click shows first even while something
-  on the screen moves by itself, as with 1.8.0.
-- Screenshots for the AI agent keep all colours of a graphics card screen.
-- Programs that paint many labels into an off-screen picture and then copy
-  it to their window lose less time to amigentd's screen text.
-  With 1.8.0 one such repaint took 35 s on a 14 MHz 68020 (as reported).
-  A test program like it needs about a quarter to a third less time per
-  repaint than with 1.8.0, on a PiStorm A1200 and in an emulated 14 MHz
-  A1200; not yet checked with the reported program or on a real 14 MHz A1200.
+- The remote desktop is quicker. The Amiga reports a change at once instead of
+  waiting to be asked: about eight times as many picture changes a second as
+  1.8.0 while text scrolls, on an accelerated A1200 in a home network. Both
+  halves have to be 1.9.0.
+- A 68000 has more time for its programs while you watch: a text that took
+  45 s to run through a window takes 5 s (in an emulator at 7 MHz).
+- Programs that paint many labels off-screen lose less time to amigentd.
+- Files from 256 KB on are checked before they replace the old one, and a
+  copy that broke off goes on when you repeat it.
+- The remote desktop can play the last pictures before a hang. Ask your agent
+  to start the watchdog beforehand.
+- The agent can play a MOD in a running HippoPlayer and work in the windows
+  of a running Directory Opus 5.
+- amigent-monitor shows the Emu68 version and the Pi model on a PiStorm.
+  Temperature and throttling show only if Emu68 has mailbox.resource; 1.0.4
+  doesn't.
+- When an encrypted connection fails, T:amigent-tls.err has the reason.
 
-On a PiStorm
-- amigent-monitor shows the Emu68 version, the Pi model, the temperature
-  and whether the Pi is throttled, read only and every ten seconds; what it
-  cannot read it shows as "unknown". Temperature and throttling need
-  mailbox.resource, which Emu68 1.0.4 does not have. P or NOPISTORM stops it.
-
-When the Amiga hangs
-- The remote desktop plays the last pictures before a hang on a timeline, with
-  the last change of the picture, the last click, changes of control and the
-  moment of the last answer. Gaps are shown as gaps. It needs the recording
-  switched on beforehand: ask your AI agent to start the watchdog.
-- Keys and text are never recorded, and everything stays on the PC.
-
-Copying files
-- From 256 KB on, a file is checked on the Amiga by size and checksum before
-  it replaces the old one. If the line drops, repeat the copy and it goes on
-  from the part that is already there.
-
-HippoPlayer and Directory Opus
-- Your AI agent can play a MOD from the Amiga's disk in a running HippoPlayer,
-  and says it plays only when the player itself confirms it.
-- It works in the windows of a running Directory Opus 5 through ARexx: open,
-  read, select, copy.
-
-Encrypted connections
-- amigentd sets up every TLS connection in its own process, and a new
-  certificate no longer gets in the way of a connection being set up.
-- When an encrypted connection fails, the reason is in the monitor window and
-  in T:amigent-tls.err.
-
-Known issue
-- CaffeineOS (exec 45.20): a "Recoverable Alert 0100 0023" was reported when
-  ScreenMode opens. The cause is not yet known. Start amigentd there with
-  NOTEXT NODEBUG; only the screen text and the debug log are missing then.
+Known issue: on CaffeineOS a "Recoverable Alert 0100 0023" was reported
+when ScreenMode opens. The cause is not yet known; start amigentd there with
+NOTEXT NODEBUG.
 
 Thanks to AmanitaHouse for the work on encrypted connections and to reinauer
-for the verified file transfers.
+for the verified file transfers. All changes are in the changelog on the
+project page.
 
 
-TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
-
-Chipset screens go out as the bitplanes the Amiga keeps anyway, graphics card
-screens as tiles with their own small palette, and only what changed. Mouse
-and keys are carried out at once, even while a picture is still on its way.
+HOW FAST IT IS
 
   68000 at 7 MHz, 640x256:  whole screen 0.6-1.0 s, unchanged 80 ms,
                             under 10% of the CPU while the PC watches
@@ -284,16 +239,17 @@ INSTALLATION
 2. Double-click amigentd (amigentd.000 on a plain 68000, amigentd.os4 on
    AmigaOS 4), or in a Shell:
        RAM:Amigent/amigentd SETUP
-3. On the PC or Mac: pipx install amigent, then amigent-setup.
-   It copies amigentd to C:, adds it to S:User-Startup and gives it a key.
-4. For the remote desktop alone, no AI agent needed: amigent-viewer --install
-   puts Amigent into the Start menu (Windows) or Applications (macOS).
+3. On the PC or Mac, with an AI agent, tell it: "Install Amigent from
+   https://github.com/akustikrausch/amigent for me." Or in a terminal:
+       pipx install amigent
+       amigent-setup
+       amigent-viewer --install
+   Setup finds the Amiga, copies amigentd to C:, adds it to S:User-Startup
+   and gives it a key. The last line puts the remote desktop into the Start
+   menu (Windows) or Applications (macOS); on Linux run amigent-viewer.
 
-A Vampire's 68080 runs the plain amigentd. Tool types and Shell arguments:
-SETUP, KEY=<file>, PORT=<n>, QUIET, TLSONLY, ALLOWPOKE, ALLOWDISKS,
-HANDSKEY=<keys>, PRESENCE=<s>, CX_PRIORITY=<n>. amigentd answers ARexx on the
-port AMIGENT (STATUS, CLIENTS, VERSION, PAUSE, RESUME, ACTIVATEWINDOW, TYPE,
-KEY, BUSY, HANDS, TAKE, GIVE, ENDTURN, HANDSOFF, HANDSON, MARK, HELP, QUIT).
+Amigent.guide in the archive has the tool types, Shell arguments and ARexx
+commands. A Vampire's 68080 runs the plain amigentd.
 
 
 UPDATING FROM AN EARLIER AMIGENT
@@ -439,6 +395,8 @@ Tool types of the icon, and the same words as Shell arguments:
   @{b}PORT=<n>@{ub}     the TCP port, default 6801 (TLS on the next one)
   @{b}QUIET@{ub}        no output
   @{b}TLSONLY@{ub}      only encrypted connections from other computers
+  @{b}NOTEXT@{ub}       don't note the text programs draw
+  @{b}NODEBUG@{ub}      don't record debug output
   @{b}ALLOWPOKE@{ub}    let the agent write memory (off unless given)
   @{b}ALLOWDISKS@{ub}   let the agent read disks block by block (off unless given)
   @{b}HANDSKEY=<keys>@{ub}  the hands-off hotkey, default ctrl alt h,
