@@ -99,8 +99,8 @@ your AI app, then restart the app. For Claude Code or Codex:
 (macOS), `amigent-viewer` on Linux. Or ask your agent to "open the remote desktop".
 
 - **Windows:** an encrypted connection needs `openssl`, which comes with Git for Windows.
-- **macOS:** allow access to the local network on the first start, or Amigent can't reach
-  the Amiga. Cmd is the right Amiga key.
+- **macOS:** the app is signed and notarized. It still needs Python and pipx. Allow access to the
+  local network on the first start, or Amigent can't reach the Amiga. Cmd is the right Amiga key.
 
 ### What you need
 

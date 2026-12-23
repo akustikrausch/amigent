@@ -264,7 +264,8 @@ INSTALLATION
    control, also register the command amigent-server as an MCP server in your
    AI app and restart the app.
 4. Start the remote desktop: Amigent in the Start menu (Windows) or in
-   Applications in your home folder (macOS), amigent-viewer on Linux.
+   Applications in your home folder (macOS), amigent-viewer on Linux. The Mac
+   app is signed and notarized; it still needs Python and pipx.
 
 Amigent.guide in the archive has the tool types, Shell arguments and ARexx
 commands.
