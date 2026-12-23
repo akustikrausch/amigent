@@ -131,6 +131,35 @@ Over a slow line the pace is mostly as it was. In one simulated case it got wors
 graphics card screen over 15 KB/s with 100 ms delay, where a key typed while something
 scrolls showed after 2.0 s instead of 1.3 s.
 
+### Measured again, in turns
+
+On 21 December, the same A1200 and screen, each version with its own PC side, three
+runs each in turns (medians):
+
+| | 1.8.0 | 1.9.0 |
+|---|---|---|
+| picture changes a second while text scrolls | 1.3 | 10.9 |
+| longest time the picture stands still | 1.38 s | 0.40 s |
+| a new window is complete | 0.73 s | 0.53 s |
+| typed keys that showed, of 20 | 15 | 20 |
+| slowest key to show | 0.42 s | 0.11 s |
+| the scrolling text itself, while watched | 4.7 s | 5.5 s |
+
+## Programs that paint off-screen
+
+amigentd notes the text programs draw. For a program that paints many labels into an
+off-screen bitmap and copies it to its window, 1.8.0 looked through all of them at
+every call (#93); 1.9.0 keeps them by bands of 16 rows. One repaint of
+`tests/native/amiga/paint-test`, medians of steady repaints:
+
+| | 1.8.0 | 1.9.0 | without screen text |
+|---|---|---|---|
+| A1200 with a PiStorm (Emu68), 768 labels | 450 ms | 300 ms | 250 ms |
+| emulated A1200, 68020 at 14 MHz, 80 labels | 480–520 ms | 320–400 ms | 160–200 ms |
+
+The report named 35–40 s for one repaint of Amigram on a 14 MHz 68020. This test
+program did not show that, and Amigram itself and a real 14 MHz A1200 are not yet measured.
+
 ## A ZZ9000
 
 A ZZ9000 keeps its screen in the card's memory, so reading it crosses the

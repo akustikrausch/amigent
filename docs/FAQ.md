@@ -182,6 +182,14 @@ feels slow, look there first: a high ping means the network, and with an older
 amigentd `amigent-setup --update` brings the new one onto the Amiga. Numbers are in
 [PERFORMANCE.md](PERFORMANCE.md#in-a-home-network).
 
+**A program draws its window more slowly while amigentd runs.**
+Up to 1.8.0, noting the text on the screen could hold up programs that paint many
+labels into an off-screen picture and then copy it to their window (#93). Update
+amigentd to 1.9.0. If a program is still slow, start amigentd with `NOTEXT` once to
+compare, and report it with both times. In a test program, screen text still costs
+some time: on a PiStorm A1200 a repaint with 768 labels takes 300 ms instead of 250,
+in an emulated 14 MHz A1200 one with 80 labels 320–400 ms instead of 160–200.
+
 **Is the network faster with packing?**
 When the Amiga packs much faster than its network carries, yes: with a
 PiStorm accelerator behind a plipbox, command output came 11 times as fast and a
@@ -214,6 +222,11 @@ installation.
 Ask the agent to start the watchdog before you try what makes it hang. The remote
 desktop then offers the last pictures on a timeline, see
 [Replay of a hang](GUIDE.md#replay-of-a-hang).
+
+**A big copy broke off. Do I have to start again?**
+No. With amigentd 1.9.0, repeat the same copy: a file from 256 KB on goes on from the
+part that is already on the Amiga, and the old file stays until the new one is
+complete and checked. See [Big files](GUIDE.md#big-files).
 
 **Can an installation be taken back?**
 Ask the agent to make it undoable: `amiga_install_begin` records the system
@@ -329,7 +342,8 @@ Esc. Menus are opened by holding the right button, moving and releasing. From
 **A "Recoverable Alert 0100 0023" when ScreenMode opens (CaffeineOS).**
 Reported on one system with exec.library 45.20 (#85); not seen here with OS 3.2
 (AmiKit on an A1200 and in an emulator). It comes with either of amigentd's patches,
-the screen text or the debug log, and not with both left out. Until the cause is known, start amigentd with
+the screen text or the debug log, and not with both left out. The cause is not yet
+known, and 1.9.0 does not fix it. Until then, start amigentd with
 `NOTEXT NODEBUG` there: everything else works, the agent takes pictures instead of
 reading the text, and there is no debug log.
 

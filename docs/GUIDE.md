@@ -251,13 +251,13 @@ starts the old one again.
 |---|---|
 | `amiga_exec`, `amiga_job`, `amiga_start` | run commands, long jobs and programs |
 | `amiga_jobs`, `amiga_job_output` | the background jobs with number and return code; what a job printed so far |
-| `amiga_list`, `amiga_read_text`, `amiga_write_text` | read directories and files; `amiga_list(protection=True)` with the protection flags |
-| `amiga_put`, `amiga_get` | copy files and directory trees in both directions; `amiga_put(preview=True)` shows the plan first, `speed` limits the line |
+| `amiga_list`, `amiga_read_text`, `amiga_write_text` | read directories, read and write files; `amiga_list(protection=True)` with the protection flags. `encoding="base64"` for binary data, `offset` and `length` read a part, `expected_offset` appends a block at exactly that place; up to 65535 bytes a call (amigentd 1.9.0) |
+| `amiga_put`, `amiga_get` | copy files and directory trees in both directions; `amiga_put(preview=True)` shows the plan first, `speed` limits the line; from 256 KB on a file is checked before it replaces the old one, see [Big files](#big-files) |
 | `amiga_replace_file` | replace one file: backup, copy, check, and the old one back if that fails |
 | `amiga_mkdir`, `amiga_move`, `amiga_delete` | manage files |
 | `amiga_screen_text` | the text on the screen, window by window, with positions; far cheaper than a picture |
 | `amiga_click_text` | click on visible text, such as a button label |
-| `amiga_screenshot` | look at the screen, a part of it or one window (`window=`), PNG or JPEG; or only what changed. A program's own view (LoadView) is pictured as the monitor shows it; `copper="auto"` or a program name rebuilds the display of a program that drives the chipset itself (ProTracker, games) from its copper list. Exact colours; an amigentd before 1.8.0 sends graphics card screens with 256 |
+| `amiga_screenshot` | look at the screen, a part of it or one window (`window=`), PNG or JPEG; or only what changed. A program's own view (LoadView) is pictured as the monitor shows it; `copper="auto"` or a program name rebuilds the display of a program that drives the chipset itself (ProTracker, games) from its copper list. Exact colours at the picture's own size (from 1.9.0 also with more than 256 of them; a picture that has to be made smaller is reduced to 256); an amigentd before 1.8.0 sends graphics card screens with 256 |
 | `amiga_screenshot_color` | a region in full colour, for small text and exact colours |
 | `amiga_wait_change` | wait until something on the screen, or in a window, changes, matches a checksum or has been still for a while, without sending pictures |
 | `amiga_wait_window`, `amiga_wait_text` | wait on the Amiga until a window or a text appears or goes |
@@ -278,7 +278,7 @@ starts the old one again.
 | `amiga_arexx`, `amiga_rexx_ports` | ARexx commands to any program with an ARexx port |
 | `amiga_arexx_sample` | one ARexx command every few seconds, sent on the Amiga itself, all results in one reply |
 | `amiga_opus` | Directory Opus 5 through its own ARexx port, without clicking: list, open and read windows, select entries, run Opus commands such as Copy. Needs RexxMast. DOpus4Vamp, a Directory Opus 4 for the Vampire, has its own shell command `DOpusCmd` for this: run it with `amiga_job`, and with `-p DOPUS.2` while Opus 5 runs as well |
-| `amiga_play_mod` | On amigentd 1.8+, play a local MOD in an already running HippoPlayer with RexxMast. Reports verified playback only if HippoPlayer reports both playing and the requested full path. Never saves a playlist; may add one in-memory entry. |
+| `amiga_play_mod` | play a MOD from the Amiga's disk in a HippoPlayer that is already running; it says "playing" only when the player itself reports this very file. It doesn't stop another track and saves no playlist, but may add the MOD to the list in memory. Needs RexxMast and amigentd 1.8.0 |
 | `amiga_break` | Ctrl-C (or D, E, F) for a running command or a job by its number |
 | `amiga_status`, `amiga_inventory` | memory, volumes, installed programs and versions, the CPU and FPU ("68040 with FPU (68040.library loaded)"); after a crash the guru in words and what happened before |
 | `amiga_report` | a report about a problem for the user to attach: versions, connection, last calls and errors with times, system data, a screenshot if wanted; a preview first, names, addresses and paths as placeholders, never keys |
@@ -347,19 +347,28 @@ the picture.
 Packing: when the Amiga packs much faster than its network carries (a PiStorm
 or a 68080 behind a plipbox, say), replies, files and screen tiles travel
 packed. Amigent measures both and decides; `amiga_link("off")` or
-`AMIGENT_COMPRESS=off` switches it off, `fast` or `best` on. For large files, `python -m amigent.transfer` can resume an
-interrupted copy. Run the same command to continue after a restart. With
-staging support, Amigent keeps the original until the uploaded size and CRC-32
-match. The destination volume needs space for both files during replacement.
-The Mac or PC remembers the staging directory for the next attempt. If the
-Amiga keeps an old file open after publication, the upload reports the
-directory containing the recovery copy. Older daemons resume in place.
-Files from 256 KB on take this staged way, smaller ones go together in one
-batch as before. A download from the Amiga keeps the old local file until the
-new one is complete and checked; a file that grows meanwhile (a log) comes as
-it was when the copy began. New local files get the usual permissions, a
-replaced one keeps its own, and a symbolic link at the destination stays: the
-file it points to is replaced.
+`AMIGENT_COMPRESS=off` switches it off, `fast` or `best` on.
+
+#### Big files
+
+With amigentd 1.9.0 a file from 256 KB on goes into a scratch folder next to its
+target first. Only when its size and CRC-32 are right does it replace the old
+file, which keeps its protection bits and comment. This holds for `amiga_put` and
+for *Send file* in the remote desktop; smaller files go together in one batch.
+
+- **The line dropped, or something restarted?** Repeat the same copy. The PC
+  remembers the scratch folder, checks what is already there and sends the rest.
+- **Room:** the volume needs space for the old and the new file at the same time.
+- **The old file is in use?** Then the new content is written into it in place. If
+  a copy of the old file has to stay, the answer names its folder.
+- **From the Amiga to the PC** the old local file stays until the new one is
+  complete and checked. A file that grows meanwhile, such as a log, comes as it was
+  when the copy began. A replaced file keeps its permissions, and a symbolic link
+  stays: the file it points to is replaced.
+- **Without an AI agent:** `python -m amigent.transfer <address> <file> <target>`, for
+  example `python -m amigent.transfer 192.168.1.50 disk.hdf Work:disk.hdf`, copies one
+  file and goes on after an interruption when you run it again, with an older amigentd
+  as well (there without the scratch folder). Use the Python that Amigent is installed in.
 
 Preview of a copy: `amiga_put(local, target, preview=True)` changes nothing
 and shows what the copy would do: new, changed, unchanged and
@@ -840,7 +849,8 @@ text follow the documentation and WarpOS 4.0; reports from owners are welcome.
   *Keyboard shortcuts* in the ⋯ menu lists what the PC keyboard does.
 - **Files.** *Send file* in the toolbar, or drag files onto the screen. You
   choose the target folder on the Amiga; the transfer is checked with a checksum
-  and asks before replacing a file. *Get file* lists the Amiga's folders with
+  and asks before replacing a file. A big file that broke off goes on when you send
+  it again, see [Big files](#big-files). *Get file* lists the Amiga's folders with
   their files; select one and *Get* saves it in the PC's downloads.
 - **Clipboard.** In the *Programs* tab and the ⋯ menu: *Amiga → PC* copies the Amiga's clipboard to the PC, *PC →
   Amiga* puts the PC's clipboard on the Amiga's, to paste there with Right
@@ -905,6 +915,11 @@ and a capture device for access to the camera.
 signed app, `--install` builds an unsigned one with the Xcode tools.
 
 ### Replay of a hang
+
+The recording has to run before the hang: ask your AI agent to start the watchdog
+("keep the last pictures while I try this"). It takes a picture every two seconds
+and keeps the last 30, unless you ask for something else, until you stop it or the
+AI app ends.
 
 While `amiga_watchdog` runs, the last pictures before a hang go to the PC's disk.
 When the Amiga stops answering, the remote desktop offers them with *Show the last
@@ -1270,7 +1285,8 @@ An Amiga's entry in `amigas.json` can also hold `"gdb"`, `"winuae"`,
 `"devpack"` (the folder with vbcc and the NDK, for `amiga_build`).
 
 On the Amiga, `amigentd` takes `SETUP`, `KEY=file`, `PORT=number`, `QUIET`,
-`TLSONLY`, `ALLOWPOKE` (writing memory), `ALLOWDISKS` (reading disks block by block),
+`TLSONLY`, `NOTEXT` (don't note the text programs draw; the agent then takes pictures),
+`NODEBUG` (don't record kprintf output), `ALLOWPOKE` (writing memory), `ALLOWDISKS` (reading disks block by block),
 `HANDSKEY=keys` (the hands-off hotkey, default `ctrl alt h`), `PRESENCE=seconds`
 (default 3) and `CX_PRIORITY=number` from the command line or, started from Workbench,
 from the tool types of its icon. It answers ARexx on the port `AMIGENT` (`STATUS`,
@@ -1308,7 +1324,8 @@ and its benchmarks keep the monitor still), and not at all after the key P
   get in at all until it is mended at the Amiga; see
   [PROTOCOL.md](PROTOCOL.md#tls) for how. Without TLS the connection is
   unencrypted, and someone who can read your network traffic could read the key
-  too.
+  too. When an encrypted connection fails, the monitor window and
+  `T:amigent-tls.err` on the Amiga have the reason (amigentd 1.9.0).
 - `AMIGENT_REQUIRE_TLS=1` makes the PC side refuse anything but TLS with the
   pinned certificate: no pin, `AMIGENT_TLS=off`, a failed handshake or another
   certificate end the attempt before a byte reaches a plain port. There is no

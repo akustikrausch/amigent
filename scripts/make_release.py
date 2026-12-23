@@ -106,12 +106,13 @@ the old one starts again. One side alone keeps working as before, the new
 features need both. From 1.5.0 on Amigent tells you when a new release is
 out and offers the update.
 
-Requirements: AmigaOS 2.04 or newer (encryption needs OS 3.0 and AmiSSL),
+Requirements: AmigaOS 2.04 or newer (encryption needs OS 3.0 and AmiSSL 5),
 any CPU from the 68000 on (a Vampire's 68080 runs the plain amigentd), or
 AmigaOS 4 on PowerPC (amigentd.os4); a TCP/IP stack with bsdsocket.library. On the PC or Mac: Python 3.10 or newer.
 
 Tool types of the icon: SETUP (accept the first install from the PC),
 KEY=<file> (default S:amigent.key), PORT=<n> (default 6801), QUIET, TLSONLY,
+NOTEXT (don't note the text programs draw), NODEBUG (no debug log),
 ALLOWPOKE (let the agent write memory; off unless given), ALLOWDISKS (let
 the agent read disks block by block, for disk maps and images; off unless
 given), HANDSKEY=<keys> (the hotkey that keeps every AI agent's hands off,
@@ -207,7 +208,7 @@ A faster remote desktop
 - The Amiga now tells the PC the moment its picture changes, instead of being
   asked again and again. On an accelerated Amiga in a home network the
   picture changes about eight times as often as with 1.8.0 while text
-  scrolls, and a new window is complete in half the time.
+  scrolls, and a new window is complete sooner.
 - A plain 68000 at 7 MHz has much more time for its programs while you watch:
   a text that took 45 s to run through a window with 1.8.0 takes 5 s
   (measured in an emulator at that speed).
@@ -218,11 +219,11 @@ A faster remote desktop
   on the screen moves by itself, as with 1.8.0.
 - Screenshots for the AI agent keep all colours of a graphics card screen.
 - Programs that paint many labels into an off-screen picture and then copy
-  it to their window are no longer slowed down by amigentd's screen text.
+  it to their window lose less time to amigentd's screen text.
   With 1.8.0 one such repaint took 35 s on a 14 MHz 68020 (as reported).
-  A test program like it needs about a third less time per repaint than
-  with 1.8.0, on a PiStorm A1200 and in an emulated 14 MHz A1200; not yet
-  checked with the reported program or on a real 14 MHz A1200.
+  A test program like it needs about a quarter to a third less time per
+  repaint than with 1.8.0, on a PiStorm A1200 and in an emulated 14 MHz
+  A1200; not yet checked with the reported program or on a real 14 MHz A1200.
 
 On a PiStorm
 - amigent-monitor shows the Emu68 version, the Pi model, the temperature
@@ -237,9 +238,16 @@ When the Amiga hangs
   switched on beforehand: ask your AI agent to start the watchdog.
 - Keys and text are never recorded, and everything stays on the PC.
 
-Music
+Copying files
+- From 256 KB on, a file is checked on the Amiga by size and checksum before
+  it replaces the old one. If the line drops, repeat the copy and it goes on
+  from the part that is already there.
+
+HippoPlayer and Directory Opus
 - Your AI agent can play a MOD from the Amiga's disk in a running HippoPlayer,
   and says it plays only when the player itself confirms it.
+- It works in the windows of a running Directory Opus 5 through ARexx: open,
+  read, select, copy.
 
 Encrypted connections
 - amigentd sets up every TLS connection in its own process, and a new
@@ -247,7 +255,13 @@ Encrypted connections
 - When an encrypted connection fails, the reason is in the monitor window and
   in T:amigent-tls.err.
 
-Thanks to AmanitaHouse for the work on encrypted connections.
+Known issue
+- CaffeineOS (exec 45.20): a "Recoverable Alert 0100 0023" was reported when
+  ScreenMode opens. The cause is not yet known. Start amigentd there with
+  NOTEXT NODEBUG; only the screen text and the debug log are missing then.
+
+Thanks to AmanitaHouse for the work on encrypted connections and to reinauer
+for the verified file transfers.
 
 
 TUNED FOR SLOW AMIGAS AND SLOW NETWORKS
@@ -306,9 +320,9 @@ REQUIREMENTS
 
 AmigaOS 2.04 or newer, any CPU from the 68000 on, or AmigaOS 4 on PowerPC; a
 network connection (a plipbox on the parallel port is enough). Encrypted
-connections need OS 3.0 and AmiSSL 5.1 or newer. Updating on the Amiga needs
-ARexx (RexxMast). On the PC: Windows, macOS or Linux with Python 3.10 or
-newer.
+connections need OS 3.0 and AmiSSL 5 (5.1 or newer; with AmiSSL 6, install
+AmiSSL 5.27 as well). Updating on the Amiga needs ARexx (RexxMast). On the PC:
+Windows, macOS or Linux with Python 3.10 or newer.
 
 
 SECURITY
@@ -538,17 +552,24 @@ programs on the Amiga.
 
 @{b}New in this version@{ub}
 
+- The remote desktop is quicker: the Amiga tells the PC when its picture
+  changes. Needs 1.9.0 on both sides.
+- A 68000 keeps much more time for its programs while you watch.
 - The remote desktop plays the last pictures before a hang on a
   timeline: last change, last click, changes of control, last answer.
   The watchdog has to run beforehand; ask your AI agent to start it.
-- The AI agent can play a MOD in a running HippoPlayer.
+- Files from 256 KB on are checked before they replace the old one, and
+  a copy that broke off goes on when it is repeated.
+- The AI agent can play a MOD in a running HippoPlayer and work in the
+  windows of a running Directory Opus 5.
 - Every encrypted connection is set up in its own process.
 - When an encrypted connection fails, the reason is in the monitor
   window and in T:amigent-tls.err.
 - amigent-monitor shows the PiStorm: Emu68 version, Pi model,
   temperature and throttling (see @{"amigent-monitor" link MONITOR}).
+  With Emu68 1.0.4 the last two say "unknown".
 - Programs that paint many labels into an off-screen picture and copy
-  it to their window are no longer slowed down by the screen text.
+  it to their window lose less time to the screen text.
 
 All tools are listed in the guide on the project page.
 """),
@@ -598,7 +619,8 @@ More in the FAQ on the project page.
 AmigaOS 2.04 or newer, any CPU from the 68000 on, or AmigaOS 4 on
 PowerPC; a network connection with a TCP/IP stack that has
 bsdsocket.library (a plipbox on the parallel port is enough).
-Encrypted connections need OS 3.0 and AmiSSL 5.1 or newer.
+Encrypted connections need OS 3.0 and AmiSSL 5 (5.1 or newer; with
+AmiSSL 6, install AmiSSL 5.27 as well).
 Amigent-Update needs ARexx (RexxMast).
 
 On the PC or Mac: Windows, macOS or Linux with Python 3.10 or newer.

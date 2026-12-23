@@ -157,7 +157,10 @@ working as before; the new features need both.
     "Open the remote desktop."
     "Install the newest HippoPlayer from Aminet, so I can take it back if it doesn't work."
     "Build my program, run it on the Amiga and show me its debug output."
+    "Keep the last pictures while I try this program, it may freeze the Amiga."
     "The Amiga froze. What was it?"
+    "Play the MOD Work:Music/intro.mod in HippoPlayer."
+    "Copy the files I selected in Directory Opus to the other window."
     "Which AHI driver is really loaded?"
     "Find out whether my program leaks memory."
     "Windows stutter when I drag them. Find out what holds things up."
@@ -183,8 +186,12 @@ feel quick, for the AI agent and for you at the mouse:
   little of the CPU, and while a program is at work Amigent leaves it the larger share.
   On a 7 MHz 68000 (an emulator running at that speed) a text that takes 2.7 s to run
   through a window takes 5 s while you watch and move the mouse; with 1.8.0 it took 45 s.
+- **Reading text costs programs less.** amigentd notes the text programs draw.
+  Up to 1.8.0 that could hold up a program that paints many labels off-screen
+  and then copies them to its window; 1.9.0 looks only at the part being painted.
 - **Files go in one go.** Whole folders travel in a single stream, and files
-  that are already there stay where they are.
+  that are already there stay where they are. A big file goes on where it stopped
+  after a dropped line.
 - **Text where text is enough.** The AI agent reads what programs write on
   the screen as text, a few hundred bytes, and takes a picture only of the
   part where it needs one. It waits on the Amiga itself for a window or a
@@ -216,7 +223,10 @@ change is noticed. Version 1.9.0 against 1.8.0, on the same accelerated A1200 wi
 
 ![Before 1.9.0 the PC asked for the whole screen every half second, so a change waited for the next question; from 1.9.0 one question stays open and the Amiga answers when something changes](https://raw.githubusercontent.com/akustikrausch/amigent/main/docs/screenshots/how-it-waits.svg)
 
-Both halves have to be 1.9.0 for this. All numbers, how they were taken and how to repeat them are in
+Both halves have to be 1.9.0 for this. A second measurement, both versions in turns,
+gave 10.9 against 1.3 picture changes a second and a new window after 0.53 s against
+0.73 s. The price: the scrolling text itself took 5.5 s instead of 4.7 s while watched.
+All numbers, how they were taken and how to repeat them are in
 [docs/PERFORMANCE.md](https://github.com/akustikrausch/amigent/blob/main/docs/PERFORMANCE.md).
 
 ## Good to know
@@ -235,8 +245,8 @@ Both halves have to be 1.9.0 for this. All numbers, how they were taken and how 
 - **Watching from the Amiga?** `amigent-monitor` in the Amigent folder opens a
   window there that lists, line by line, what the agent is doing. On a PiStorm
   with Emu68 its side panel also shows the Emu68 version, the Pi model, the
-  temperature and whether the Pi is throttled, read every ten seconds; what it
-  cannot read it shows as "unknown". P stops and resumes these readings.
+  temperature and whether the Pi is throttled. Temperature and throttling need an
+  Emu68 with `mailbox.resource`; with Emu68 1.0.4 they say "unknown".
 - **Several agents, one Amiga?** They take turns. Looking is always free; for an
   install or a test run an agent takes a turn, the others wait in line and are
   told who has the Amiga and why. You go first: the agents hold back while you
@@ -247,6 +257,12 @@ Both halves have to be 1.9.0 for this. All numbers, how they were taken and how 
   back completely, and fetch programs from Aminet straight from the PC.
 - **Big copies?** The agent shows the plan first, and copies can be limited
   in speed; on a slow line they give way while you use the remote desktop.
+- **Safe copies.** From 256 KB on, a file is checked on the Amiga by size and
+  checksum before it replaces the old one. If the line drops or something restarts,
+  repeat the copy and it goes on from the part that is already there.
+- **Music and Directory Opus?** The agent plays a MOD in a running HippoPlayer, and
+  works in the windows of a running Directory Opus 5: open, read, select, copy.
+  Both go through ARexx, without the mouse.
 - **Which output is the picture on?** With a graphics card, a chipset screen in
   front is on the Amiga's own video output; Amigent says so.
 
@@ -256,15 +272,23 @@ Both halves have to be 1.9.0 for this. All numbers, how they were taken and how 
   holds a lock, how much CPU each task takes, and what a guru code means.
 - **After a freeze or a restart**, amigentd's flight recorder shows the agent
   what ran, what waited and what ran short in the minutes before; after a warm
-  restart it still has them, and the kprintf log goes on. The agent can also
-  keep the last pictures before a hang on the PC. A disk that
+  restart it still has them, and the kprintf log goes on. A disk that
   stops answering no longer holds amigentd up; the agent names the handler.
+- **What was on the screen before the hang?** Ask the agent to start the watchdog
+  before you try what freezes the Amiga. The remote desktop then plays the last
+  pictures on a timeline (⋯ → *Replay of a hang…*). Keys and text are not recorded,
+  and everything stays on your PC. See
+  [Replay of a hang](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#replay-of-a-hang).
 - **Slower than before?** `amiga_benchmark` measures CPU, memory, disk,
   graphics and network and keeps a history, so a change shows up in numbers.
 - **A WHDLoad game running?** It switches the Amiga's system off, and the
   network with it. Amigent says so instead of reporting a crash, and with a USB
   HDMI capture stick it shows the Amiga's own video output meanwhile. See
   [Programs without the OS](https://github.com/akustikrausch/amigent/blob/main/docs/GUIDE.md#programs-without-the-os).
+- **CaffeineOS shows "Recoverable Alert 0100 0023"?** A known, open issue
+  ([#85](https://github.com/akustikrausch/amigent/issues/85)), reported when ScreenMode
+  opens. Start amigentd with `NOTEXT NODEBUG` there; see the
+  [FAQ](https://github.com/akustikrausch/amigent/blob/main/docs/FAQ.md).
 - **After a big OS update**, `amigent-repair` puts back what the update removed.
 
 ### Developing and testing

@@ -5,7 +5,7 @@ Versions follow [semver](https://semver.org). The number lives in
 
 ## 1.9.0 (unreleased)
 
-- amigentd: its screen text no longer slows down a program that paints its window
+- amigentd: its screen text slows down much less a program that paints its window
   into one off-screen bitmap with many labels and then copies it (#93). Every Text,
   RectFill and blit looked through all text kept for that bitmap; on a 14 MHz 68020
   one repaint took 35–40 s instead of about 1.5 s (as reported, with 1.8.0). The text
@@ -96,8 +96,8 @@ Versions follow [semver](https://semver.org). The number lives in
   timeline with the last change of the picture, the last click, changes of control and
   the last answer. It offers them while the Amiga does not answer and when it is back;
   ⋯ → *Replay of a hang…* has the older ones. Gaps are shown with their length and
-  reason, also in a recording of only two pictures, and what was not recorded is said. Keys and text are never recorded, and
-  everything stays on the PC.
+  reason, also in a recording of only two pictures, and what was not recorded is said.
+  Keys and text are never recorded, and everything stays on the PC.
 - `amiga_watchdog` also notes exact times, looks that brought no picture, the last
   click and changes of control with a hang. The time of a picture is when it had
   arrived, no longer when it was asked for.
