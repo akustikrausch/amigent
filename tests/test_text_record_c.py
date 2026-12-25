@@ -24,7 +24,9 @@ SOURCE = ROOT / "src/native/amiga/daemon/amigentd.c"
 PRELUDE = r"""#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-typedef long LONG; typedef unsigned long ULONG;  /* pointers travel in ULONG registers */ typedef short WORD; typedef unsigned short UWORD;
+#include <stdint.h>
+/* pointers travel in ULONG registers, and long is too small for one on Windows */
+typedef intptr_t LONG; typedef uintptr_t ULONG; typedef short WORD; typedef unsigned short UWORD;
 typedef unsigned char UBYTE; typedef void *APTR; typedef short BOOL; typedef char *STRPTR;
 #define TRUE 1
 #define FALSE 0
@@ -288,9 +290,15 @@ def run(tmp_path_factory):
     src = d / "text.c"
     src.write_text(program(SOURCE.read_text()))
     exe = d / "text"
-    subprocess.run(["gcc", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                    "-Wno-pointer-to-int-cast", "-Wno-int-to-pointer-cast", "-o", str(exe), str(src)],
-                   check=True)
+    flags = ["-O1", "-g", "-Wno-pointer-to-int-cast", "-Wno-int-to-pointer-cast"]
+    # MinGW comes without the sanitizers' libraries
+    probe = subprocess.run(["gcc", "-fsanitize=address,undefined", "-x", "c", "-o", str(d / "probe"), "-"],
+                           input="int main(void){return 0;}", capture_output=True, text=True)
+    if probe.returncode == 0:
+        flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    done = subprocess.run(["gcc", *flags, "-o", str(exe), str(src)], capture_output=True, text=True)
+    if done.returncode:
+        pytest.fail(done.stderr[-3000:])
 
     def go(mode, size, rows_n, cols, paints):
         out = subprocess.run([str(exe), str(mode), str(size), str(rows_n), str(cols), str(paints)],

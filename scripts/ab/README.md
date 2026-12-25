@@ -51,12 +51,12 @@ Same Amiga, same screen mode, same WiFi, same PC, client windows at 1:1 scale
 1. Copy `abscene` to the Amiga, for example `RAM:abscene`.
 2. Baseline without any client: `abscene SCENE text SECONDS 60 LOG RAM:base-text.log`
    (and the same for every scene). Nothing connected to the screen meanwhile.
-3. For each client (Amigent 1.8.0, the Amigent 1.8.1 candidate, the other client):
+3. For each client (Amigent 1.8.0, Amigent 1.9.0, the other client):
    - start the client, show the Amiga 1:1, bring its window to the front;
    - start abscene with the scene, for example
-     `abscene SCENE text SECONDS 70 LEFT 300 TOP 150 LOG RAM:amigent181-text-1.log`;
+     `abscene SCENE text SECONDS 70 LEFT 300 TOP 150 LOG RAM:amigent190-text-1.log`;
    - on the PC: `abcap.exe locate` (must find the strip), then
-     `abcap.exe run --window "<title part>" --scene text --seconds 60 --keys 300-700 --out amigent181-text-1.csv`;
+     `abcap.exe run --window "<title part>" --scene text --seconds 60 --keys 300-700 --out amigent190-text-1.csv`;
    - fetch the log next to the CSV with the same name.
 4. Scenes and PC input:
 
