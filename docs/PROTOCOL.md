@@ -630,6 +630,8 @@ MOVE_REL and SCREEN_FRONT says a person at a remote desktop did it; see
   gameport.device sees the pins and makes the usual input event from them. A
   client that goes, and amigentd that quits, let go of them.
 - RAWKEY passes rawkey and qualifier as they are, see `devices/inputevent.h`.
+  The release of a key keeps Shift, Ctrl, Alt and Amiga only while that key itself
+  is down (rawkeys `0x60` to `0x67`), or they would stay held afterwards.
   From 1.4.0, Ctrl and both Amiga keys (`0x63`, `0x66`, `0x67`) pressed within
   five seconds and all still down restart the Amiga with `ColdReboot()`, as
   the keyboard would (Kickstart 2.0 and newer); flush the disks first.

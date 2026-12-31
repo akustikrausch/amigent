@@ -763,10 +763,23 @@ static void note_reset_chord(UBYTE code, BOOL down)
         ColdReboot();
 }
 
+/* The modifier keys, raw keys $60 to $67, are the qualifier bits 0 to 7 in the
+ * same order. Caps Lock (bit 2) is a state and not a key that is held. */
+#define HELD_QUALIFIERS 0x00FB
+
 static void key(UBYTE code, BOOL down, UWORD qualifier)
 {
     struct InputEvent ev;
 
+    if (down)
+        keys_down[code >> 3 & 15] |= 1 << (code & 7);
+    else {
+        keys_down[code >> 3 & 15] &= ~(1 << (code & 7));
+        /* input.device (V50) takes the qualifiers of the last key event for the
+         * keys held down. A combination or a capital sends no modifier key of its
+         * own, so its release names only those that are down themselves. */
+        qualifier &= ~HELD_QUALIFIERS | keys_down[0x60 >> 3];
+    }
     memset(&ev, 0, sizeof(ev));
     ev.ie_Class = IECLASS_RAWKEY;
     ev.ie_Code = code | (down ? 0 : IECODE_UP_PREFIX);
@@ -777,10 +790,6 @@ static void key(UBYTE code, BOOL down, UWORD qualifier)
     ev.ie_position.ie_dead.ie_prev2DownCode = prev_code[1];
     ev.ie_position.ie_dead.ie_prev2DownQual = prev_qual[1];
     write_event(&ev);
-    if (down)
-        keys_down[code >> 3 & 15] |= 1 << (code & 7);
-    else
-        keys_down[code >> 3 & 15] &= ~(1 << (code & 7));
     if (down) {
         prev_code[1] = prev_code[0];
         prev_qual[1] = prev_qual[0];
